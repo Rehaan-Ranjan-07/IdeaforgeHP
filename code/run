@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Placeholder entry point (the serve protocol in kit/interface/SPEC.md, section 3).
+
+    /data/code/run serve
+
+1. load() runs once. Then READY is printed (flushed).
+2. The first stdin line is the metadata CSV header. Each later line is the
+   metadata row of one image: /data/dataset/images/<filename>.
+3. For each row, exactly one flushed stdout line:
+       RESULT,<filename>,match,<lat>,<lon>,<confidence>
+       RESULT,<filename>,no_match,,,
+4. Exit 0 when stdin closes. Logs go to stderr only.
+
+As shipped, every image is answered no_match (valid, scores 0). A real
+solution replaces only load() and localize_one().
+"""
+import csv
+import math
+import sys
+
+MAP = "/data/map"
+MODELS = "/data/models"
+PREPROCESS = "/data/preprocess"
+IMAGES = "/data/dataset/images"
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def load():
+    """Runs one time, before READY. Return the data that localize_one() needs."""
+    return {}
+
+
+def localize_one(image_path, meta, state):
+    """Return (lat, lon, confidence) or None for no_match.
+
+    image_path: 16-bit grayscale PNG, 320x256.
+    meta: the metadata row as a dict of strings (see kit/interface/metadata.schema.json).
+    """
+    return None
+
+
+def parse_row(header, line):
+    """Parse one CSV line into a dict. Return None if there is no usable filename."""
+    try:
+        fields = next(csv.reader([line]), [])
+    except csv.Error as e:
+        log(f"bad CSV row skipped ({e}): {line!r}")
+        return None
+    meta = dict(zip(header, fields))
+    name = (meta.get("filename") or "").strip()
+    if not name:
+        log(f"row without filename skipped: {line!r}")
+        return None
+    meta["filename"] = name
+    return meta
+
+
+def answer(meta, state):
+    name = meta["filename"]
+    try:
+        fix = localize_one(f"{IMAGES}/{name}", meta, state)
+        if fix is not None:
+            lat, lon, conf = (float(v) for v in fix)
+            if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(conf)):
+                raise ValueError(f"non-finite fix {fix!r}")
+            return f"RESULT,{name},match,{lat:.8f},{lon:.8f},{min(max(conf, 0.0), 1.0):.3f}"
+    except Exception as e:  # one bad image must not end the run
+        log(f"{name}: {e!r}")
+    return f"RESULT,{name},no_match,,,"
+
+
+def main():
+    if sys.argv[1:] != ["serve"]:
+        sys.exit("usage: run serve")
+    state = load()
+    print("READY", flush=True)
+    try:
+        header = next(csv.reader([sys.stdin.readline()]), [])
+    except csv.Error as e:
+        log(f"bad header: {e}")
+        header = []
+    header = [h.strip() for h in header]
+    if not header:
+        log("empty header; no rows can be parsed")
+    for line in iter(sys.stdin.readline, ""):
+        line = line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        meta = parse_row(header, line)
+        if meta is None:
+            continue
+        print(answer(meta, state), flush=True)
+
+
+if __name__ == "__main__":
+    main()
