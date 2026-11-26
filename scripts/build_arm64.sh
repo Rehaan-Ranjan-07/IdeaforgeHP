@@ -13,7 +13,7 @@ set -euo pipefail
 # shellcheck source=_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 
-TAG="idea4g:dev"
+TAG="ideaforgehp:dev"
 ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in

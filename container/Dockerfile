@@ -1,8 +1,8 @@
-# Our team image: the environment only. Built FROM the official base.
+# Team image: the environment only. Built FROM the official base.
 #
 # The submission is linux/arm64, built FROM uav-geoloc-base:jp6-arm64 and
 # identified by that base's layer chain ID, so no other base can stand in
-# for it. BASE_IMAGE selects it and TARGETARCH switches the arch-specific
+# for it. x86 is development-only. BASE_IMAGE selects it and TARGETARCH switches the arch-specific
 # steps; an amd64 branch remains for a development build but is inert
 # unless TARGETARCH=amd64, and no image built that way can be submitted.
 # Build it with the wrapper, which passes every pin for you:
@@ -45,8 +45,7 @@ ARG OPENCV_VERSION="4.10.0.84"
 
 # 0. Survive a flaky resolver or link. Every step below downloads, and a
 #    build that dies forty minutes in because one DNS lookup stuttered
-#    costs us hours we will not have in the 24-48 h window after the map
-#    release. apt gives up after one failure by default; so does pip, more
+#    costs us hours we may not have. apt gives up after one failure by default; so does pip, more
 #    or less. These settings affect the BUILD ONLY -- the evaluation runs
 #    with --network none and never resolves anything (SPEC section 2).
 RUN set -eu; \

@@ -53,9 +53,8 @@ MSG
 # The published base's apt sources are ports.ubuntu.com alone, so
 # archive.ubuntu.com went with the retired x86 twin. download-r2.pytorch.org
 # stays: container/Dockerfile keeps its dormant amd64 branch, because that file
-# ships as the submission's container/Dockerfile and must go on describing
-# the image that was frozen. tests/test_build_contract.py holds the two in
-# step, so this list shrinks only when the Dockerfile does.
+# stays in the image definition and must go on describing the image that
+# was frozen, so this list shrinks only when the Dockerfile does.
 BUILD_HOSTS="developer.download.nvidia.com pypi.jetson-ai-lab.io \
 download-r2.pytorch.org pypi.org files.pythonhosted.org ports.ubuntu.com"
 
