@@ -1,0 +1,8 @@
+# Regexes (case-insensitive, one per line) that must never appear in tracked
+# files outside kit/. The mid-term guidelines forbid revealing the real name of
+# the IIT anywhere in the report, file names, code comments, logs or image
+# metadata. Lines starting with # are ignored.
+indian\s+institute\s+of\s+technology
+\biit[\s_\-]*(bombay|delhi|madras|kanpur|kharagpur|roorkee|guwahati|hyderabad|indore|mandi|jodhpur|patna|bhubaneswar|gandhinagar|ropar|tirupati|palakkad|dharwad|bhilai|goa|jammu|dhanbad|varanasi)\b
+\biit(b|d|m|k|kgp|r|g|h|i|j|p|bbs|gn|rpr|tp|pkd|dh|bhilai|goa|jammu|ism|bhu)\b
+\b(bombay|madras|kharagpur|roorkee|guwahati|kanpur|bhubaneswar|gandhinagar|dhanbad)\b
