@@ -34,7 +34,7 @@ done
 need_docker
 if (( ARM64 )); then
     need_qemu_arm64
-    IMAGE="${IMAGE:-idea4g:dev2}"
+    IMAGE="${IMAGE:-ideaforgehp:dev}"
     EXTRA+=(--platform linux/arm64 --cpu)
     note "arm64 QEMU smoke test: CPU only, slow, no GPU/TensorRT/latency meaning"
 else

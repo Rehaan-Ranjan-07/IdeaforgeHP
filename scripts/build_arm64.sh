@@ -13,7 +13,7 @@ set -euo pipefail
 # shellcheck source=_lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 
-TAG="idea4g:dev"
+TAG="ideaforgehp:dev"
 ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -26,8 +26,6 @@ done
 need_docker
 need_qemu_arm64
 need_arm64_base
-
-need_working_dns "$ARM64_BASE"
 
 note "checking the base is the published one"
 python3 "$KIT/tools/freeze.py" --check-base "$ARM64_BASE"
