@@ -1,0 +1,10 @@
+{
+ "image": "uav-geoloc-base:jp6-arm64",
+ "platform": "linux/arm64",
+ "file": "uav-geoloc-base_jp6-arm64.tar.gz",
+ "file_sha256": "81efc39a80360761b8df4de842352a63953ba75ed164a1584afa8bef1086117f",
+ "config_digest": "sha256:dbf4b41b2484417a4f3f0d15a20cc7bd8fafce39ee5bfd48dae3c95467e9bb4d",
+ "layers": 24,
+ "chain_id": "sha256:9e762e22b018abc8541ed2e26e91efc19c584881a49566173be416a4ab080ae9",
+ "source_commit": "f28389a"
+}

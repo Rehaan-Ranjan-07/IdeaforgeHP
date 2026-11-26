@@ -1,0 +1,3 @@
+# buildx layer cache and exported image tars (build.sh)
+base/.buildx-cache/
+*.tar
