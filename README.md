@@ -12,7 +12,7 @@ Idea4G reference repo.
 |---|---|
 | `container/` | Image build context: `Dockerfile`, `requirements.txt`, `gpu_check.py` |
 | `kit/` | Organizers' kit: base image files, harness, interface spec, `tools/freeze.py` (see `kit/README.md`) |
-| `scripts/` | Wrappers: `build_arm64.sh`, `eval_pc.sh`, `setup_docker_dns.sh` |
+| `scripts/` | Wrappers: `build_arm64.sh`, `eval_pc.sh` |
 | `code/` | Our solution; `code/run` is the entry point (currently a placeholder to be replaced) |
 | `models/` | Weights and large files (gitignored, see `models/README.md`) |
 
@@ -41,7 +41,7 @@ scripts/build_arm64.sh            # builds ideaforgehp:dev from container/ (slow
 scripts/build_arm64.sh --tag X    # another tag
 ```
 
-The script checks Docker, QEMU, the base and DNS first. The build has no GPU:
+The script checks Docker, QEMU, and the base first. The build has no GPU:
 nothing in the Dockerfile may call CUDA, build TensorRT engines or compile
 from source.
 
