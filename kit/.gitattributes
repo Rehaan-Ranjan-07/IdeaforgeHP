@@ -1,0 +1,3 @@
+# All files in the kit run or are parsed in Linux containers. A CRLF
+# checkout on Windows breaks shebangs and versions.env values.
+* text=auto eol=lf
