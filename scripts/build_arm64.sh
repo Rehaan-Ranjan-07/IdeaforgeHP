@@ -27,8 +27,6 @@ need_docker
 need_qemu_arm64
 need_arm64_base
 
-need_working_dns "$ARM64_BASE"
-
 note "checking the base is the published one"
 python3 "$KIT/tools/freeze.py" --check-base "$ARM64_BASE"
 
