@@ -1,0 +1,23 @@
+name: guidelines
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Checks themselves work
+        run: python3 -m unittest discover tests -v
+      - name: Guideline checks
+        run: python3 scripts/check_guidelines.py --base-ref origin/${{ github.base_ref }}
