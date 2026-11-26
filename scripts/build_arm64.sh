@@ -33,7 +33,7 @@ note "checking the base is the published one"
 python3 "$KIT/tools/freeze.py" --check-base "$ARM64_BASE"
 
 note "building $TAG FROM $ARM64_BASE (emulated: this is slow)"
-kit_build starter-arm64 --context "$ROOT/docker" --tag "$TAG" ${ARGS[@]+"${ARGS[@]}"}
+kit_build starter-arm64 --context "$ROOT/container" --tag "$TAG" ${ARGS[@]+"${ARGS[@]}"}
 
 cat >&2 <<MSG
 --> built $TAG
