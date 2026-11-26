@@ -8,6 +8,7 @@ This is the final submission repo.
 
 - Never commit or push directly to `main`. Every change goes through a branch and a pull request.
 - Branches must not remain on GitHub after merge: delete the remote branch when its PR is merged (e.g. `gh pr merge --delete-branch`, or enable "Automatically delete head branches" in the repo settings).
+- Never modify anything under `kit/`. It is provided by the company and must stay exactly as shipped. Make changes in `container/`, `scripts/`, `code/`, `models/` or the docs instead, and ask first if a task seems to need a `kit/` change.
 
 ## Build and test commands
 
