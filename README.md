@@ -56,6 +56,11 @@ proves only that the image starts and answers; a score of 0 on synthetic data
 means nothing. Pass `--map DIR --dataset DIR` for real data. Output goes to
 `runs/<timestamp>/`.
 
+On a Jetson both scripts run natively (no QEMU): `build_arm64.sh` builds on
+the device and `eval_pc.sh --arm64` runs the image on the GPU. A Jetson whose
+15 W mode is not nvpmodel mode 2 (an Orin Nano 8 GB uses mode 0) needs
+`--any-power-mode`; its latency is only a proxy for the Orin NX 16 GB.
+
 ## On a Jetson Orin
 
 After `docker save` / `docker load` of the image:

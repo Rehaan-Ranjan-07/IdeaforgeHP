@@ -1,6 +1,7 @@
 """Ground height from public elevation tiles (e.g. Copernicus GLO-30, EPSG:4326 GeoTIFFs)."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -11,14 +12,15 @@ class DEM:
         import rasterio
         self.tiles = []
         for p in paths:
-            ds = rasterio.open(p)
-            # heights are looked up by lon/lat below: a projected file (e.g. a map copy in UTM metres) or a multi-band
-            # image would give silent nonsense -> skip it loudly
-            if ds.count != 1 or ds.crs is None or not ds.crs.is_geographic:
-                print(f"WARNING: skipping {Path(p).name} in the DEM folder ({ds.count} bands, {ds.dtypes[0]}, "
-                      f"CRS {ds.crs}): expected a single-band lat/lon elevation tile (e.g. Copernicus GLO-30)", flush=True)
-                continue
-            self.tiles.append((ds.bounds, ds.read(1).astype(np.float32), ~ds.transform, ds.nodata))
+            with rasterio.open(p) as ds:
+                # heights are looked up by lon/lat below: a projected file (e.g. a map copy in UTM metres) or a
+                # multi-band image would give silent nonsense -> skip it loudly
+                if ds.count != 1 or ds.crs is None or not ds.crs.is_geographic:
+                    print(f"WARNING: skipping {Path(p).name} in the DEM folder ({ds.count} bands, {ds.dtypes[0]}, "
+                          f"CRS {ds.crs}): expected a single-band lat/lon elevation tile (e.g. Copernicus GLO-30)",
+                          file=sys.stderr, flush=True)
+                    continue
+                self.tiles.append((ds.bounds, ds.read(1).astype(np.float32), ~ds.transform, ds.nodata))
         if paths and not self.tiles:
             raise ValueError("no elevation tiles found (expected single-band height GeoTIFFs, e.g. Copernicus GLO-30)")
 

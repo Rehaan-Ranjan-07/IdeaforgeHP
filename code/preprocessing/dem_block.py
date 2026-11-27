@@ -32,7 +32,9 @@ CLI (decisions for a whole flight, no images needed):
 from __future__ import annotations
 
 import argparse
+import csv
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -123,7 +125,7 @@ class DemBlock:
     def _warn(self, k, msg):
         if k not in self._warned:
             self._warned.add(k)
-            print(msg, flush=True)
+            print(msg, file=sys.stderr, flush=True)
 
     # ---- 1 + 2: heights and gate
     def heights(self, meta, anchor=None):
@@ -215,7 +217,6 @@ class DemBlock:
 
 # ============================================================================= CLI: per-flight decisions
 def main():
-    import pandas as pd
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dem", required=True)
     ap.add_argument("--meta", required=True)
@@ -229,18 +230,30 @@ def main():
     a = ap.parse_args()
     tl = tuple(float(v) for v in a.takeoff.split(",")) if a.takeoff else None
     blk = DemBlock(a.dem, a.dem_type, a.e_abs, a.tol, tl, h_off=a.h_off, h_full=a.h_full)
-    m = pd.read_csv(a.meta)
     rows = []
-    for _, r in m.iterrows():
-        hd = blk.heights(r.to_dict())
-        rel = blk.relief(*hd["anchor"], max(hd["h"], 1.0), float(r.cam_fx), 320, 256) if hd["H_amsl"] else None
-        rows.append(dict(filename=r.filename, alt=hd["alt"], dz=hd["dz"], w=hd["w"], h=hd["h"], relief=rel,
-                         mode="terrain" if hd["gate"].terrain_ortho(hd["alt"], hd["w"], rel) else "flat",
-                         e=hd["gate"].e))
-    d = pd.DataFrame(rows)
-    d.to_csv(a.out, index=False)
-    print(f"{len(d)} frames: ramp {a.h_off:.0f}->{a.h_full:.0f} m, e={d.e.iloc[0]:.1f} m | DEM used (w>0): {(d.w > 0).sum()} "
-          f"| full (w=1): {(d.w >= 1).sum()} | terrain ortho: {(d['mode'] == 'terrain').sum()} -> {a.out}")
+    with open(a.meta, newline="") as f:
+        for r in csv.DictReader(f):
+            meta = {}
+            for k, v in r.items():  # numeric columns -> float; blank or text values are left out
+                try:
+                    meta[k] = float(v)
+                except (TypeError, ValueError):
+                    pass
+            hd = blk.heights(meta)
+            rel = (blk.relief(*hd["anchor"], max(hd["h"], 1.0), meta["cam_fx"], 320, 256)
+                   if hd["H_amsl"] is not None else None)
+            rows.append(dict(filename=r["filename"], alt=hd["alt"], dz=hd["dz"], w=hd["w"], h=hd["h"], relief=rel,
+                             mode="terrain" if hd["gate"].terrain_ortho(hd["alt"], hd["w"], rel) else "flat",
+                             e=hd["gate"].e))
+    if not rows:
+        sys.exit(f"no rows in {a.meta}")
+    with open(a.out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    print(f"{len(rows)} frames: ramp {a.h_off:.0f}->{a.h_full:.0f} m, e={rows[0]['e']:.1f} m "
+          f"| DEM used (w>0): {sum(r['w'] > 0 for r in rows)} | full (w=1): {sum(r['w'] >= 1 for r in rows)} "
+          f"| terrain ortho: {sum(r['mode'] == 'terrain' for r in rows)} -> {a.out}")
 
 
 if __name__ == "__main__":

@@ -6,11 +6,14 @@
 #                      [--arm64] [--cpu] [--limit N] [--shuffle SEED]
 #                      [--run-preprocess] [extra evaluate.py options]
 #
-#   --arm64   run the Jetson image under QEMU on the CPU (a smoke test:
-#             it proves the image starts and answers, nothing more). This is
-#             the normal way to use this script: the x86 development twin is
-#             retired, so --image has no default without --arm64.
+#   --arm64   run the Jetson image (default tag ideaforgehp:dev). On an x86 PC
+#             it runs under QEMU on the CPU (a smoke test: it proves the image
+#             starts and answers, nothing more). On a Jetson it runs natively
+#             on the GPU. The x86 development twin is retired, so --image has
+#             no default without --arm64.
 #   --cpu     no GPU. Required on a machine without an NVIDIA GPU.
+#   On a Jetson that is not in nvpmodel mode 2 (for example an Orin Nano, whose
+#   15 W mode is mode 0), add --any-power-mode; its latency is only a proxy.
 #
 # With no --map/--dataset it makes a synthetic sample set, which tests the
 # interface and not a method: every answer scores 0 by construction. Point
@@ -26,13 +29,16 @@ while [[ $# -gt 0 ]]; do
         --map)     MAP="$2"; shift 2 ;;
         --dataset) DATASET="$2"; shift 2 ;;
         --arm64)   ARM64=1; shift ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) EXTRA+=("$1"); shift ;;
     esac
 done
 
 need_docker
-if (( ARM64 )); then
+if (( ARM64 )) && native_arm64; then
+    IMAGE="${IMAGE:-ideaforgehp:dev}"
+    note "native arm64 run on this Jetson (GPU)"
+elif (( ARM64 )); then
     need_qemu_arm64
     IMAGE="${IMAGE:-ideaforgehp:dev}"
     EXTRA+=(--platform linux/arm64 --cpu)
@@ -72,9 +78,24 @@ python3 "$KIT/harness/evaluate.py" \
 # change in our own wiring cannot hide a contract break.
 echo
 note "independent re-check of $OUT/results.csv"
-python3 "$KIT/interface/validate_output.py" "$OUT/results.csv" --metadata "$DATASET/metadata.csv"
-if grep -qi "lat_gtruth" "$DATASET/metadata.csv"; then
-    python3 "$KIT/harness/score.py" "$OUT/results.csv" "$DATASET/metadata.csv"
+# Check only the images the harness ran (timing.csv), so --limit N does not
+# count the rest as missing. The subset carries lat_gtruth: it stays under
+# runs/, whose metadata.csv files are gitignored.
+META="$OUT/metadata.csv"
+python3 - "$DATASET/metadata.csv" "$OUT/timing.csv" "$META" <<'PY'
+import csv, sys
+src, timing, dst = sys.argv[1:]
+with open(timing, newline="") as f:
+    ran = {r["filename"] for r in csv.DictReader(f)}
+with open(src, newline="") as f, open(dst, "w", newline="") as g:
+    rd = csv.DictReader(f)
+    w = csv.DictWriter(g, fieldnames=rd.fieldnames)
+    w.writeheader()
+    w.writerows(r for r in rd if r["filename"] in ran)
+PY
+python3 "$KIT/interface/validate_output.py" "$OUT/results.csv" --metadata "$META"
+if grep -qi "lat_gtruth" "$META"; then
+    python3 "$KIT/harness/score.py" "$OUT/results.csv" "$META"
 else
     note "no ground truth in $DATASET/metadata.csv: not scored"
 fi
