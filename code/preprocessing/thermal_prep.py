@@ -13,6 +13,7 @@ OpenCV 4.10.0). The weights and camera maps are read from /data/models/preproces
 (read-only, offline); nothing is downloaded.
 """
 import os
+import warnings
 
 import cv2
 import numpy as np
@@ -63,8 +64,11 @@ class ThermalPrep:
         g = cv2.GaussianBlur(x, (0, 0), 1.5)
         gm = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
         hpm = np.where(gm > np.percentile(gm, 60), np.nan, hp)
-        col = np.nan_to_num(np.nanmedian(hpm, axis=0))
-        row = np.nan_to_num(np.nanmedian(hpm, axis=1))
+        # A row or column with only edge pixels is all NaN: its correction is 0, so the warning is noise.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            col = np.nan_to_num(np.nanmedian(hpm, axis=0))
+            row = np.nan_to_num(np.nanmedian(hpm, axis=1))
         col -= cv2.GaussianBlur(col[None], (0, 0), 4)[0]
         row -= cv2.GaussianBlur(row[None], (0, 0), 4)[0]
         return x - col[None, :] - row[:, None]

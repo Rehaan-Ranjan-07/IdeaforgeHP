@@ -35,7 +35,10 @@ MSG
     exit 1
 }
 
+native_arm64() { [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; }
+
 need_qemu_arm64() {
+    native_arm64 && return 0   # a Jetson builds and runs arm64 natively
     grep -qs . /proc/sys/fs/binfmt_misc/qemu-aarch64 && return 0
     cat >&2 <<'MSG'
 ERROR: arm64 emulation is not registered, so an arm64 build or run will
