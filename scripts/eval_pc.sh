@@ -78,9 +78,24 @@ python3 "$KIT/harness/evaluate.py" \
 # change in our own wiring cannot hide a contract break.
 echo
 note "independent re-check of $OUT/results.csv"
-python3 "$KIT/interface/validate_output.py" "$OUT/results.csv" --metadata "$DATASET/metadata.csv"
-if grep -qi "lat_gtruth" "$DATASET/metadata.csv"; then
-    python3 "$KIT/harness/score.py" "$OUT/results.csv" "$DATASET/metadata.csv"
+# Check only the images the harness ran (timing.csv), so --limit N does not
+# count the rest as missing. The subset carries lat_gtruth: it stays under
+# runs/, whose metadata.csv files are gitignored.
+META="$OUT/metadata.csv"
+python3 - "$DATASET/metadata.csv" "$OUT/timing.csv" "$META" <<'PY'
+import csv, sys
+src, timing, dst = sys.argv[1:]
+with open(timing, newline="") as f:
+    ran = {r["filename"] for r in csv.DictReader(f)}
+with open(src, newline="") as f, open(dst, "w", newline="") as g:
+    rd = csv.DictReader(f)
+    w = csv.DictWriter(g, fieldnames=rd.fieldnames)
+    w.writeheader()
+    w.writerows(r for r in rd if r["filename"] in ran)
+PY
+python3 "$KIT/interface/validate_output.py" "$OUT/results.csv" --metadata "$META"
+if grep -qi "lat_gtruth" "$META"; then
+    python3 "$KIT/harness/score.py" "$OUT/results.csv" "$META"
 else
     note "no ground truth in $DATASET/metadata.csv: not scored"
 fi
