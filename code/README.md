@@ -1,9 +1,9 @@
 # code/
 
-`run` is a placeholder for the `serve` protocol (`kit/interface/SPEC.md`,
-section 3). It prints `READY`, then answers `RESULT,<filename>,no_match,,,`
-for every metadata row on stdin, and exits 0 when stdin closes. Logs go to
-stderr.
+`run` implements the `serve` protocol (`kit/interface/SPEC.md`, section 3).
+It prints `READY`, then answers one `RESULT` line for every metadata row on
+stdin, and exits 0 when stdin closes. Logs go to stderr. Until the matcher is
+written, every answer is `RESULT,<filename>,no_match,,,`.
 
 To plug in a solution, replace only `load()` (once, before `READY`) and
 `localize_one(image_path, meta, state)` (return `(lat, lon, confidence)` or
