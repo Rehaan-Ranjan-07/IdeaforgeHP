@@ -16,12 +16,19 @@ solution replaces only load() and localize_one().
 """
 import csv
 import math
+import os
 import sys
+import tempfile
+import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # makes code/preprocessing importable
+
+# The harness mounts these paths; the environment overrides exist for development only.
 MAP = "/data/map"
-MODELS = "/data/models"
+MODELS = os.environ.get("MODELS_DIR", "/data/models")
 PREPROCESS = "/data/preprocess"
-IMAGES = "/data/dataset/images"
+IMAGES = os.environ.get("IMAGES_DIR", "/data/dataset/images")
+DEM_DIR = os.path.join(MODELS, "dem")  # Copernicus GLO-30 GeoTIFF tiles (offline, read-only)
 
 
 def log(msg):
@@ -29,8 +36,68 @@ def log(msg):
 
 
 def load():
-    """Runs one time, before READY. Return the data that localize_one() needs."""
-    return {}
+    """Runs one time, before READY. Return the data that localize_one() needs.
+
+    Builds the preprocessing chain (code/preprocessing): thermal denoiser and the DEM block.
+    If it cannot be built (missing weights, missing library), the error is logged to stderr and
+    every image is answered no_match, so the protocol still holds.
+    """
+    state = {"prep": None, "dem": None}
+    try:
+        import numpy as np
+        from preprocessing.dem_block import DemBlock
+        from preprocessing.thermal_prep import ThermalPrep
+
+        t = time.perf_counter()
+        state["prep"] = ThermalPrep(os.path.join(MODELS, "preprocessing", "camera_maps.npz"),
+                                    os.path.join(MODELS, "preprocessing", "restormer_thermal_merged.pth"))
+        dem_dir = DEM_DIR
+        if not (os.path.isdir(dem_dir) and any(f.lower().endswith(".tif") for f in os.listdir(dem_dir))):
+            log(f"WARNING: no DEM tiles in {dem_dir}; heights fall back to the metadata altitude")
+            dem_dir = tempfile.mkdtemp(prefix="nodem_", dir="/tmp")  # empty folder = no DEM
+        state["dem"] = DemBlock(dem_dir, "dsm")
+        # Warm-up on a dummy frame (CUDA init, kernel selection), so the first image is not slow.
+        rng = np.random.default_rng(0)
+        frame = rng.normal(30000, 400, (256, 320)).clip(0, 65535).astype(np.uint16)
+        state["dem"].process(state["prep"](frame)[0], WARMUP_META)
+        log(f"preprocessing ready on {state['prep'].dev} in {time.perf_counter() - t:.1f} s")
+    except Exception as e:
+        log(f"preprocessing unavailable, answering no_match: {e!r}")
+        state["prep"] = state["dem"] = None
+    return state
+
+
+WARMUP_META = dict(alt=900.0, lat_sc=19.02, lon_sc=73.01, yaw=0.0, pitch=0.0, roll=0.0, cam_fx=400.0,
+                   cam_fy=400.0, cam_cx=160.0, cam_cy=128.0, cam_k1=0.0, cam_k2=0.0, cam_k3=0.0,
+                   cam_p1=0.0, cam_p2=0.0, alt_takeoff_pt_dem=500.0)
+
+
+def numeric(meta):
+    """Metadata strings -> floats (blank or non-numeric values are dropped)."""
+    out = {}
+    for k, v in meta.items():
+        try:
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def preprocess(image_path, meta, state):
+    """Raw 16-bit frame -> denoised -> DEM-gated, rectified north-up image (dict from DemBlock.process)."""
+    import cv2
+
+    img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    if img is None or img.ndim != 2:
+        raise ValueError(f"cannot read a 16-bit grayscale image at {image_path}")
+    t0 = time.perf_counter()
+    denoised, info = state["prep"](img)
+    t1 = time.perf_counter()
+    out = state["dem"].process(denoised, numeric(meta))
+    t2 = time.perf_counter()
+    log(f"{meta['filename']}: denoise {1e3 * (t1 - t0):.0f} ms, dem block {1e3 * (t2 - t1):.0f} ms "
+        f"({out['mode']}, h={out['h']:.0f} m, {info['day_night']})")
+    return out
 
 
 def localize_one(image_path, meta, state):
@@ -39,6 +106,10 @@ def localize_one(image_path, meta, state):
     image_path: 16-bit grayscale PNG, 320x256.
     meta: the metadata row as a dict of strings (see kit/interface/metadata.schema.json).
     """
+    if state["prep"] is None:
+        return None
+    pre = preprocess(image_path, meta, state)  # noqa: F841  (input to the matcher, not yet written)
+    # TODO: match `pre["ortho"]` / `pre["mask"]` / `pre["window"]` against the map in /data/map.
     return None
 
 
