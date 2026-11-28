@@ -1,23 +1,13 @@
 # models/
 
-Weights and other large files. The harness mounts this folder read-only at
-`/data/models`, and `kit/tools/freeze.py` freezes it with `code/` and
-`preprocess/`. It is optional — weights can also live in `code/` or in the
-team image — but keeping them here means a weights change needs no image
-rebuild.
+Weights and other large files for development. The contents are gitignored
+(too large, not source); keep them backed up outside this repo and note where
+each file came from for the technical report (every public pretrained model
+and dataset, with its licence, must be declared).
 
-The contents are gitignored (they are large and they are not source). Keep
-them backed up somewhere that is not this repo, and record in
-`docs/decisions.md` where each file came from.
+The final containers must be self-contained: weights go inside the image
+before submission. Nothing is downloaded at run time (offline rule).
 
-The team image sets `HF_HOME=/data/models/hf` and
-`TORCH_HOME=/data/models/torch`, so a cache downloaded during development
-can be copied in here unchanged.
-
-**Nothing is downloaded at run time: the evaluation runs with
-`--network none`.** Everything a model needs must be in this folder, in
-`code/`, in `preprocess/` or in the image, before the freeze.
-
-**No TensorRT engines here.** An engine built on a different GPU or
-TensorRT version does not load, so engines are built during the `serve`
-start-up, into `/tmp`.
+No TensorRT engines here. Engines are tied to the GPU and TensorRT version, so
+each container builds its own from the shared artefacts before the first image
+is processed.
