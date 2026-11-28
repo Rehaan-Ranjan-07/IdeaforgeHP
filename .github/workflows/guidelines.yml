@@ -38,7 +38,14 @@ jobs:
           REPO: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          prs=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[].number')
+          # GitHub links a merge commit to its PR a few seconds after the push,
+          # so retry before flagging.
+          prs=""
+          for i in 1 2 3 4 5 6 7 8; do
+            prs=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '.[].number')
+            [ -n "$prs" ] && break
+            sleep 15
+          done
           if [ -z "$prs" ]; then
             echo "::error::Commit $SHA on $BRANCH was pushed directly and is not part of any pull request. Direct pushes to $BRANCH are not allowed."
             exit 1
