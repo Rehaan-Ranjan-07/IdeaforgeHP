@@ -25,7 +25,9 @@ ideaForge runs our preprocessing pipeline on the GPU evaluation server, then eva
 
 Both must run **fully offline** (no downloads at run time) and return "no match" when not confident.
 
-## Deliverables (use this layout exactly)
+## Deliverables (final layout: use exactly)
+
+This repo is for development only. The submission is assembled later by adding the finished containers directly in this layout; do not scaffold these folders or placeholder deliverables in the repo unless asked.
 
 | Path | Contents |
 |---|---|
@@ -95,5 +97,6 @@ Data handling: supplied imagery is for this competition only, must not be redist
 
 ## Repo notes
 
-- Do not commit weights, maps, datasets, images, archives or engines (see `.gitignore`); `scripts/check_guidelines.py` and CI (`.github/workflows/guidelines.yml`) enforce the basics. These checks and `container/`, `code/`, `evidence/` still reflect the mid-term setup and are being replaced by the end-term layout above.
+- Do not commit weights, maps, datasets, images, archives or engines (see `.gitignore`); `scripts/check_guidelines.py` and CI (`.github/workflows/guidelines.yml`) enforce the basics.
+- The mid-term setup (env-only image, `code/run serve`, kit harness, evidence/) was removed; it remains in git history if needed.
 - Checks: `python3 -m unittest discover tests` and `python3 scripts/check_guidelines.py`.
