@@ -95,3 +95,7 @@ venv/
 #     Moved out of models/ so they are not frozen into the submission;
 #     feat/exp-samf-eloftr expects them back at models/ to run. ---
 /models_exp/
+
+# --- kit/ was the organizers' mid-term material. Kept locally for
+#     reference only; not tracked. The end-term guidelines are authoritative. ---
+/kit/
