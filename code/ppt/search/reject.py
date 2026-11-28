@@ -43,7 +43,7 @@ import numpy as np
 RULES = ("tile", "relgap", "absgap", "off")
 COARSE_RULES = ("relgap", "absgap")   # decided from the coarse scores, before the precise check
 DEFAULT_RULE = "relgap"   # relgap pipeline repository (29 Nov 2026)
-THRESHOLDS = dict(tile=4 / 9, relgap=0.227, absgap=0.023)
+THRESHOLDS = dict(tile=4 / 9, relgap=0.197, absgap=0.023)
 
 
 def coarse_stat(scores, rule: str = DEFAULT_RULE) -> float:

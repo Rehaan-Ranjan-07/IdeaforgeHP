@@ -11,7 +11,7 @@ from ppt.search import reject
 def test_defaults_are_the_validated_thresholds():
     assert reject.DEFAULT_RULE == "relgap"          # relgap pipeline repository
     assert reject.threshold("tile") == pytest.approx(4 / 9)
-    assert reject.threshold("relgap") == 0.227 and reject.threshold("absgap") == 0.023
+    assert reject.threshold("relgap") == 0.197 and reject.threshold("absgap") == 0.023
     assert np.isnan(reject.threshold("off"))
 
 

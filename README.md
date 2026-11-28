@@ -81,7 +81,7 @@ python scripts/evaluate.py --pred pred.csv --meta ../data/test_sets/rajasthan_29
     --reject relgap --out-dir evaluation
 ```
 
-- **Defaults:** `--reject relgap` (threshold 0.227), `--fine-stage rank1`, no height sweep, Sobel 3×3, top 4 coarse
+- **Defaults:** `--reject relgap` (threshold 0.197), `--fine-stage rank1`, no height sweep, Sobel 3×3, top 4 coarse
   peaks logged.
 - **`pred.csv`:** one row per frame: status (`ok` / `refused` / `no_match`), answer, would-be answer, relgap,
   re-check and refinement details, timings, and every coarse peak.

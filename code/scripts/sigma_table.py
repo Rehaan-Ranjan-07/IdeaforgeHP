@@ -1,7 +1,7 @@
 """Height x error-in-sigma table of a run, in the format of the earlier reports (rows = height band, % of frames;
 within-sigma columns cumulative; > 8 sigma = wrong). One table answering every frame, one with the refusal rule.
 
-    python scripts/sigma_table.py --pred pred.csv --meta meta.csv [--reject relgap --reject-thr 0.227] [--out table.md]
+    python scripts/sigma_table.py --pred pred.csv --meta meta.csv [--reject relgap --reject-thr 0.197] [--out table.md]
 """
 from __future__ import annotations
 

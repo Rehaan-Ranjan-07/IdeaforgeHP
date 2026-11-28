@@ -50,7 +50,7 @@ DATASETS = {   # name: metadata csv, frames folder, map file(s), DEM folder (Non
 }
 # --map-cache: windows read from the hashed pre-shrunk map copies (ppt.maps.cache), SHA-256 checked at the start of every run
 COMMON = ["--area-radius", "5000", "--edge-ksize", "3", "--topk", "4", "--fine-stage", "rank1", "--map-cache", "--resume"]
-PIPELINES = {"relgap": ["--reject", "relgap", "--reject-thr", "0.227", "--height-temps", "none"]}
+PIPELINES = {"relgap": ["--reject", "relgap", "--reject-thr", "0.197", "--height-temps", "none"]}
 ORDER = [("rajasthan_290", "relgap"), ("changsha_360", "relgap"), ("rajasthan_178", "relgap"), ("rajasthan_32", "relgap")]
 RULE = {"relgap": "relgap"}
 
