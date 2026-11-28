@@ -1,0 +1,180 @@
+"""Precise whole-picture search of one flattened frame against the map (used by the near mode and by the precise checks
+of the whole-area mode), plus the tilt / position refinement of an answer.
+
+Coordinates: the reference map has its own local frame (N, E metres); prior_ne is where we think the UAV is in that
+frame. Results report the estimated UAV position in that frame.
+"""
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..photo.camera import Camera
+from ..photo.geometry import ground_to_pixel
+from ..photo.rectify import Window, footprint_window, rectify
+
+# agreeing blocks needed for the tilt refinement (env PPT_REFINE_MIN_BLOCKS for experiments)
+_REFINE_MIN_BLOCKS = int(os.environ.get("PPT_REFINE_MIN_BLOCKS", "15"))
+
+
+@dataclass
+class Frame:
+    img: np.ndarray
+    cam: Camera
+    att: tuple            # observed attitude in the adapter's convention (yaw, pitch, roll) deg
+    h: float              # altitude above ground used for rectification (m)
+    adapter: object       # geometry.FixedMountAdapter (problem-statement mounting)
+
+
+def reference_window(frame: Frame, prior_ne, gsd, search_m, max_off_nadir_deg, R_bore=None) -> Window:
+    """Map-frame window covering the (observed-attitude) footprint around the prior, plus margin."""
+    R = frame.adapter.R_nc(*frame.att, R_bore)
+    w = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg, margin_m=search_m, include_uav=True)
+    return w.shifted(-prior_ne[0], -prior_ne[1])
+
+
+def localize_dense(frame: Frame, ref_sampler, prior_ne, gsd: float, search_m: float = 30.0,
+                   max_off_nadir_deg: float = 60.0, ref_cache: dict | None = None, rotations=(0.0,),
+                   scales=(1.0,), R_bore=None, crop_test: bool = False, refine: bool = False,
+                   ground_z_fn=None, refine_prior_deg: float = 3.0, refine_max_dev_deg: float = 4.0,
+                   crop_later: bool = False, try_search: str = "grid", refine_min_h: float = 0.0,
+                   deadline: float | None = None, **dense_kw) -> dict:
+    """Whole-picture search (ppt.matching.dense, CFOG edge directions): slide the flattened frame over the map
+    window and take the best-scoring position. Works where point matchers find too few shared spots
+    (plain scrub, heat vs daylight). Returns dict(est_n, est_e, dense_score, dense_ratio, success).
+    crop_later=True (with crop_test off): keep what the crop test needs in out["_crop_args"] so the caller can run
+    it later only if this answer matters (crop_from_state). try_search: "grid" (every turn x scale try) or "c2f"
+    (coarse-to-fine walk over the same tries, ppt.matching.dense._c2f_order)."""
+    from ..matching.dense import crop_consistency, match_dense
+    search_gsd = dense_kw.pop("search_gsd", None)
+    if search_gsd and gsd < 0.9 * float(search_gsd) and ref_cache is None:
+        # TWO-RESOLUTION search (speed, 2026-11-09 night): at low altitude the photo's ground pixel is fine (0.5 m at
+        # 100 m) and the fixed metre search margin costs many pixels (late frames on the Jetson-like run were the low
+        # ones). 1) every turn try + the crop test at search_gsd over the whole window (crop limits are metres);
+        # 2) the winning turn only, at the photo's own resolution, in a small window around that answer -> precise
+        # position and fine score.
+        common = dict(max_off_nadir_deg=max_off_nadir_deg, R_bore=R_bore, ground_z_fn=ground_z_fn,
+                      refine_prior_deg=refine_prior_deg, refine_max_dev_deg=refine_max_dev_deg, refine_min_h=refine_min_h,
+                      deadline=deadline)
+        c = localize_dense(frame, ref_sampler, prior_ne, float(search_gsd), search_m=search_m, rotations=rotations,
+                           scales=scales, crop_test=crop_test, refine=False, crop_later=crop_later,
+                           try_search=try_search, **common, **dense_kw)
+        if not c.get("success"):
+            return c
+        # DOUBTFUL coarse answer (crop spread > 3 m at search_gsd; true dev answers: <= 3.2 m at p99) -> run the FULL
+        # original search for this photo (every turn at full resolution, whole window): doubtful photos behave exactly
+        # as without the speed-up; ~2% of dev answers take this path.
+        if crop_test is not False and crop_test is not None and c.get("crop_max_m", 0.0) > 3.0 * float(search_gsd) and not (
+                deadline is not None and time.perf_counter() > deadline):
+            full = localize_dense(frame, ref_sampler, prior_ne, gsd, search_m=search_m, rotations=rotations,
+                                  scales=scales, crop_test=crop_test, refine=refine, crop_later=crop_later,
+                                  try_search=try_search, **common, **dense_kw)
+            full["search_gsd"], full["full_fallback"] = float(search_gsd), True
+            return full
+        fine_m = 3.0 * float(search_gsd) + 5.0
+        f = localize_dense(frame, ref_sampler, (c["est_n"], c["est_e"]), gsd, search_m=fine_m,
+                           rotations=(c["dense_rot"],), scales=(c["dense_scale"],), crop_test=False, refine=refine,
+                           try_search="grid", **common, **dense_kw)
+        out = dict(c)
+        out["search_gsd"] = float(search_gsd)
+        if f.get("success") and np.hypot(f["est_n"] - c["est_n"], f["est_e"] - c["est_e"]) <= fine_m:
+            for k in ("est_n", "est_e", "dense_score", "refined", "refine_dev_deg", "refine_rms_px",
+                      "refine_rms_fixed_px", "refined_h", "n_blocks", "est_ppt_n", "est_ppt_e"):
+                if k in f:
+                    out[k] = f[k]
+            out["coarse_score"] = c["dense_score"]
+        return out
+    if ref_cache is not None and "win" in ref_cache:
+        ref_win, ref_img, ref_valid = ref_cache["win"], ref_cache["img"], ref_cache["valid"]
+    else:
+        ref_win = reference_window(frame, prior_ne, gsd, search_m, max_off_nadir_deg, R_bore)
+        ref_img, ref_valid = ref_sampler(ref_win)
+        if ref_cache is not None:
+            ref_cache.update(win=ref_win, img=ref_img, valid=ref_valid)
+    R = frame.adapter.R_nc(*frame.att, R_bore)
+    win = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg)
+    q, qmask = rectify(frame.img, frame.cam, R, frame.h, win, max_off_nadir_deg)
+    qmask &= (q > 0) if q.ndim == 2 else (q.max(-1) > 0)
+    out = dict(method="ppt", matcher="dense", success=False)
+    # map-side features + FFTs ONCE per photo, shared by the search, the crop test and the block matches (they each
+    # recomputed them before: ~6% of the time; same numbers)
+    dense_kw = dict(dense_kw)
+    if np.any(ref_valid) and "Rdesc" not in dense_kw:
+        from ..matching.dense import RefFFT, cfog
+        f = dense_kw.get("feat") or cfog
+        dense_kw["Rdesc"] = f(ref_img, ref_valid, dense_kw.get("n_orient", 9),
+                              float(np.hypot(dense_kw.get("sigma_grad", 1.0), dense_kw.get("ref_blur", 0.0))),
+                              dense_kw.get("sigma_space", 2.5))
+        dense_kw["ref_fft"] = RefFFT(dense_kw["Rdesc"], ref_valid)
+    m = match_dense(q, qmask, ref_img, ref_valid, win.origin_px, rotations, scales, search=try_search,
+                    deadline=deadline, **dense_kw)
+    late = lambda: deadline is not None and time.perf_counter() > deadline  # noqa: E731
+    if m is None:
+        return out
+    est = ref_win.px_to_ne(m["uav_ref_px"])[0]
+    out.update(est_n=float(est[0]), est_e=float(est[1]), dense_score=m["score"], dense_ratio=m["ratio"],
+               dense_rot=m["rot"], dense_scale=m["scale"], dense_second=m["second"], success=True)
+    if len(m.get("tries", ())) > 1:  # every turn/scale try: (rot, scale, score, dn, de metres from the answer)
+        t = np.array(m["tries"], float)
+        dne = ref_win.px_to_ne(t[:, 3:5]) - est[None]
+        out["dense_tries"] = [(float(a), float(b), round(float(c), 4), round(float(n), 1), round(float(e), 1))
+                              for (a, b, c), (n, e) in zip(t[:, :3], dne)]
+    if crop_test is not False and crop_test is not None and not (
+            not isinstance(crop_test, bool) and m["score"] < float(crop_test)):
+        # do 4 overlapping parts of the frame land in the same place? (metres). crop_test may be a score threshold:
+        # then the (costly) test runs only for answers that pass it.
+        if late():                 # no time left to verify
+            out.update(crop_max_m=np.inf, crop_med_m=np.inf, out_of_time=True)
+        else:
+            mx, md = crop_consistency(q, qmask, ref_img, ref_valid, win.origin_px, m, **dense_kw)
+            out.update(crop_max_m=mx * gsd, crop_med_m=md * gsd)
+    elif crop_later:
+        out["_crop_args"] = (q, qmask, ref_img, ref_valid, win.origin_px, m, dense_kw, gsd)
+    # refine_min_h: skip the tilt refinement below this height - a 0.5 deg tilt error moves the answer by
+    # h * 0.0087 (< 3 m below 300 m vs sigma >= 8 m) and the 36 block searches were ~45% of the time
+    if refine and frame.h >= refine_min_h and not late():  # tilt + position from block matches (out of time: skip)
+        from ..matching.dense import block_matches
+        fp, rp = block_matches(q, qmask, ref_img, ref_valid, win.origin_px, m, local_px=16, **dense_kw)
+        out["n_blocks"] = int(len(fp))
+        if len(fp) >= _REFINE_MIN_BLOCKS:
+            uv, _ = ground_to_pixel(win.px_to_ne(fp), frame.cam, R, frame.h)
+            out["corr_src_px"], out["corr_ground_ne"] = uv, ref_win.px_to_ne(rp)
+            _refine_answer(out, frame, ground_z_fn, refine_prior_deg, refine_max_dev_deg)
+    return out
+
+
+def crop_from_state(out: dict) -> dict:
+    """Run the deferred crop test of a localize_dense(..., crop_later=True) answer (updates and returns out)."""
+    from ..matching.dense import crop_consistency
+    args = out.pop("_crop_args", None)
+    if args is not None:
+        q, qmask, ref_img, ref_valid, origin, m, kw, gsd = args
+        mx, md = crop_consistency(q, qmask, ref_img, ref_valid, origin, m, **kw)
+        out.update(crop_max_m=mx * gsd, crop_med_m=md * gsd)
+    return out
+
+
+def _refine_answer(res, frame, ground_z_fn, prior_deg, max_dev_deg, min_gain: float = 0.7):
+    from ..photo.refine import refine_pose
+    res["est_ppt_n"], res["est_ppt_e"] = res["est_n"], res["est_e"]
+    src, gne = res.get("corr_src_px"), res.get("corr_ground_ne")
+    if src is None or len(src) < _REFINE_MIN_BLOCKS:
+        res["refined"] = False
+        return
+    gz = ground_z_fn(gne, (res["est_n"], res["est_e"])) if ground_z_fn is not None else None
+    R0 = frame.adapter.R_nc(*frame.att)
+    r = refine_pose(src, gne, frame.cam, R0, (res["est_n"], res["est_e"]), frame.h, ground_z=gz, prior_deg=prior_deg)
+    dev = float(np.linalg.norm(r["d_angles_deg"][:2])) if r else np.inf
+    res["refine_dev_deg"] = dev
+    if r:
+        res["refine_rms_px"], res["refine_rms_fixed_px"] = r["rms_px"], r["rms_fixed_px"]
+    # Accept a tilt correction only if it explains the matched spots clearly better than the readings
+    # do (a real tilt error), not marginally (buildings / relief break the flat-ground model either way).
+    supported = bool(r and r["ok"] and dev <= max_dev_deg and r["rms_px"] < min_gain * r["rms_fixed_px"])
+    res["refined"] = supported
+    if supported:
+        res["est_n"], res["est_e"] = float(r["ne"][0]), float(r["ne"][1])
+        res["refined_h"] = r["h"]

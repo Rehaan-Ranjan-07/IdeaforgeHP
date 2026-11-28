@@ -1,0 +1,11 @@
+# Python 3.11. The whole-area (5 km) mode needs torch WITH CUDA (tested with torch 2.14.1+cu126 from the PyTorch cu126
+# index; on a Jetson use NVIDIA's JetPack torch). Without CUDA it falls back to the CPU (same scores, much slower).
+# On Windows with Smart App Control, install rasterio / pyproj from the conda "defaults" channel instead of pip.
+numpy==2.4.6
+opencv-python==5.0.0.93
+scipy==1.17.1
+pandas==3.1.1
+rasterio==1.4.4
+pyproj==3.7.2
+torch==2.14.1
+pytest==9.2.0
