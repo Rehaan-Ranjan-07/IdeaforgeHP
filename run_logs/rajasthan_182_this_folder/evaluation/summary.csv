@@ -1,0 +1,2 @@
+frames,rule,threshold,wrong,right,score_answer_all,score_with_rule,score_best_possible,refused,refused_wrong,refused_right,refused_between,wrong_answered,right_share_of_answered_before,right_share_of_answered_after,auc,youden_J,youden_threshold,youden_wrong_refused,youden_right_refused,score_at_youden
+182,relgap,0.227,26,148,0.4043956043956044,0.5362637362637362,0.6901098901098901,59,26,31,2,0,81.31868131868131,95.1219512195122,0.9641372141372141,0.8310810810810811,0.19544740973312416,1.0,0.16891891891891891,0.567032967032967

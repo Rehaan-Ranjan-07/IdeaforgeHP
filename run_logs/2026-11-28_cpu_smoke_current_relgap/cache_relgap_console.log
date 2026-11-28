@@ -1,0 +1,9 @@
+Warning 3: Cannot find gdalvrt.xsd (GDAL_DATA is not defined)
+map cache OK: BAND.base.tif -> BAND.base.x2.tif (1.12 m), BAND.base.x4.tif (2.24 m), BAND.base.x8.tif (4.48 m) [source sha256 77023e1e9cac]
+map cache OK: BAND.base.relief.tif -> BAND.base.relief.x2.tif (1.12 m), BAND.base.relief.x4.tif (2.24 m), BAND.base.relief.x8.tif (4.48 m) [source sha256 61a5bc74e024]
+NOTE: the height sweep is tile rule only; --height-temps ignored with reject rule 'relgap'.
+mode: whole-area +-5000 m, top 4 | CFOG sobel3 | fine stage: rank1 | height sweep: off | map cache: on (verified) | refusal: relgap <= 0.227 | DEM: C:/Users/amogh/Desktop/ideaforge_pipeline/data/dem_rajasthan
+device: CPU only (no CUDA device visible)
+  1/1 992c11 alt 1173 m: ok (rel gap 0.545), 18.8 s
+wrote C:/Users/amogh/AppData/Local/Temp/claude/1dcd0e4c482156fa/5b4093fd-118f-4db4-a70c-8fd6e7475400/scratchpad/cache_relgap.csv: 1 frames, answered 1, refused 0, no match 0, median 18.8 s/frame
+score answering every frame 1.000 (wrong 0) | score as output 1.000 (wrong 0, refused 0: 0 wrong, 0 within 2 sigma)

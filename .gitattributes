@@ -1,0 +1,7 @@
+# Normalise text files to LF in the repository; shell scripts must stay LF (they run on Linux / vast.ai)
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.jsonl text

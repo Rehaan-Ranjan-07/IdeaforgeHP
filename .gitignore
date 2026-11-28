@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Large / organiser data: never committed (see README "Data")
+*.tif
+*.tiff
+*.zip
+*.part
+data/maps/
+data/frames/
+**/map_cache/
+inputs/
+upload/
+
+# Run outputs that belong in a results archive, not in git
+results/
+*.tar.gz
+predictions.csv
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,69 @@
+{
+ "code_zip": "ideaforge_relgap_vastai.zip",
+ "data": {
+  "DATA_rajasthan_290_frames_raw16bit_png.zip": {
+   "bytes": 27509424,
+   "sha256": "1cf4ad5b368b3a1f7f201aee5e41f49a01ca51cd80ce5fce5f96995412835784",
+   "files": 290,
+   "tops": [
+    "rajasthan_290_frames"
+   ]
+  },
+  "DATA_rajasthan_satellite_map_2tiles_0p56m_fullres_2.5GB.zip": {
+   "bytes": 2501087580,
+   "sha256": "3f63dbfb053ae87d1546223025b18cf82523fed2db6b62421f0b3f7c009e8ac7",
+   "files": 2,
+   "tops": [
+    "rajasthan_map"
+   ]
+  },
+  "DATA_rajasthan_DEM_copernicus_glo30_N26_N27_E071.zip": {
+   "bytes": 84439149,
+   "sha256": "2762411ecac579f4213f44fed010c316c367295fd0cd38d59ed77e94d7e20457",
+   "files": 2,
+   "tops": [
+    "rajasthan_dem"
+   ]
+  },
+  "DATA_changsha_satellite_map_ref-007_0p6m.zip": {
+   "bytes": 595093867,
+   "sha256": "99e15a71da49524519f613b014a6b51a39399d63f092cee4a135eeeff5ca4eed",
+   "files": 1,
+   "tops": [
+    "changsha_map"
+   ]
+  },
+  "DATA_changsha_360_frames_700_2000m_320x256_png.zip": {
+   "bytes": 17432035,
+   "sha256": "fb7791e80abf1e56f8ea363b7271c2c856805f00be45af80369624ed7fc65ae4",
+   "files": 360,
+   "tops": [
+    "changsha_360_frames"
+   ]
+  },
+  "DATA_rajasthan_210_frames_100_500m_2000plus_raw16bit_png.zip": {
+   "bytes": 21159969,
+   "sha256": "82c3297d8b1cd6cee5ae3c1413d7792805e48814f1e7fbb5f7ee228cbbcb82bc",
+   "files": 210,
+   "tops": [
+    "rajasthan_210_frames"
+   ]
+  },
+  "DATA_rajasthan_map_cache_x2x4x8.zip": {
+   "bytes": 754541219,
+   "sha256": "09bcab7e6cc079586796501cf2892eff1426336d7cb00753f72923d31c05fa33",
+   "files": 8,
+   "tops": [
+    "rajasthan_map"
+   ]
+  },
+  "DATA_changsha_map_cache_x2x4x8.zip": {
+   "bytes": 211560686,
+   "sha256": "2aa74f78f0ae2fa35a5d9f46c8afbfeaad968c5bbf46c3f5a8b5d56e4ba96c5a",
+   "files": 4,
+   "tops": [
+    "changsha_map"
+   ]
+  }
+ }
+}
