@@ -18,7 +18,7 @@ class Checks(unittest.TestCase):
         for d in ("container", "code", "scripts", "kit/base"):
             (self.tmp / d).mkdir(parents=True)
         for f in ("container/Dockerfile", "container/requirements.txt", "code/run",
-                  "scripts/forbidden_terms.txt", ".gitignore", "kit/base/versions.env"):
+                  "scripts/forbidden_terms.txt", ".gitignore"):
             shutil.copy(REPO / f, self.tmp / f)
         subprocess.run(["git", "init", "-q", str(self.tmp)], check=True)
 
