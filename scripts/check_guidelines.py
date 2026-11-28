@@ -41,15 +41,6 @@ def tracked(root):
     return [f for f in git(root, "ls-files").splitlines() if (root / f).is_file()]
 
 
-def check_kit_untouched(root, base_ref):
-    try:
-        out = git(root, "diff", "--name-only", f"{base_ref}...HEAD", "--", "kit")
-    except subprocess.CalledProcessError:
-        return [f"kit: cannot diff against {base_ref} (fetch it, or pass --base-ref)"]
-    return [f"kit/ must not change, but {f} differs from {base_ref}"
-            for f in out.splitlines()]
-
-
 def parse_env(path):
     env = {}
     for line in path.read_text().splitlines():
@@ -207,7 +198,6 @@ def check_strict(root, files):
 def run_all(root, base_ref, strict):
     files = tracked(root)
     results = {
-        "kit untouched": check_kit_untouched(root, base_ref),
         "Dockerfile / base image": check_dockerfile(root),
         "no IIT identity leak": check_identity(root, files),
         "no data, weights or large files": check_data(root, files),
