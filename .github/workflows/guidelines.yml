@@ -2,7 +2,7 @@ name: guidelines
 
 on:
   pull_request:
-    branches: [main]
+    branches: [jetson, gpu]
 
 permissions:
   contents: read

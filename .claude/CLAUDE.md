@@ -6,10 +6,12 @@ Team code: **5624**. Today's end-term work targets the UAV Visual Geo-Localisati
 
 ## Workflow
 
-- Branches: `main` is the primary branch and holds Jetson container development. A second long-lived branch for the GPU container (planned name `gpu`) receives everything from `main` through PRs, and holds both containers.
-- Never commit or push directly to `main` or the GPU branch. Every feature and update goes through a feature branch and a PR.
-- Delete the branch when its PR merges (`gh pr merge --delete-branch`). No stale branches on GitHub.
-- Check that CI passes before merging.
+- Two long-lived branches, both only changed through PRs:
+  - `jetson` is the default and primary branch: Jetson container development, shared pipeline code and preprocessing.
+  - `gpu` is branched from `jetson` and holds the GPU container. It is kept up to date by PRs from `jetson` into `gpu` (jetson flows into gpu, never the other way), so it contains both containers and is the complete submission.
+- Never commit or push directly to `jetson` or `gpu`. GitHub cannot enforce this (branch protection needs a paid plan), so it is a rule we follow ourselves. Every feature and update goes through a feature branch and a PR: feature PRs target `jetson`; GPU-only work targets `gpu`.
+- Merged PR branches are deleted automatically (repo setting) and must not linger. There is no `main` branch any more.
+- Check that CI passes before merging. CI runs on PRs into `jetson` and `gpu`.
 - Do not add Claude attribution lines to commits or PRs.
 - Jetson-only dev ends when the real hardware is available. Real timing and memory tests happen on a Jetson Orin NX.
 
