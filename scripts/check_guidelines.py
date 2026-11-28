@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the repo against the mid-term submission guidelines.
 
-    python3 scripts/check_guidelines.py [--base-ref origin/main] [--strict]
+    python3 scripts/check_guidelines.py [--base-ref origin/jetson] [--strict]
 
 Default mode checks what must hold on every PR. --strict also requires every
 mid-term artefact to exist and to be free of placeholders (run it before
@@ -212,7 +212,7 @@ def run_all(root, base_ref, strict):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base-ref", default="origin/main")
+    ap.add_argument("--base-ref", default="origin/jetson")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     a = ap.parse_args()
