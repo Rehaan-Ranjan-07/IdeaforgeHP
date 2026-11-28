@@ -31,9 +31,6 @@ uav-geoloc-base*.tar.gz
 # (code/preprocess is a FILE, not matched by this directory pattern)
 /preprocess/
 
-# --- The submission. Written once, backed up off-repo, never committed ---
-/frozen/
-
 # --- Compiled inference artefacts. An engine is tied to the GPU and the
 #     TensorRT version that built it, so it is never portable and never
 #     shipped: engines are built during the serve start-up, into /tmp.
@@ -61,11 +58,6 @@ uav-geoloc-base*.tar.gz
 /runs/**/metadata.csv
 /runs/**/offsets.csv
 
-# --- The run folder that evidence/reproduce.sh makes. It unpacks the
-#     frozen solution and is large; the four required artefacts are
-#     copied up into evidence/ itself, where they ARE committed. ---
-/evidence/run_*/
-
 # --- Python ---
 __pycache__/
 *.py[cod]
@@ -75,17 +67,8 @@ venv/
 .venv-report/
 *.egg-info/
 
-# The base image checksum sidecar: a download artifact, and the
-# authoritative value already lives in kit/base/published.json.
-*.sha256
-
 # Claude Code session state (worktrees, caches): never part of a freeze.
 .claude/
-
-# --- Local build and packaging artefacts. The ZIP is rebuilt by
-#     scripts/midterm_package.sh; build/ is its staging area. ---
-/build/
-/*.zip
 
 # --- Experimental map preprocessing (coarse-stage pyramids, ~2 GB).
 #     Output of code on feat/exp-samf-eloftr, not part of any submission. ---
