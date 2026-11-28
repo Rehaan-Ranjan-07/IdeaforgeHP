@@ -1,26 +1,97 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code in this repository. Source of truth: the **ideaForge End-Term Submission Guidelines** (PDF). If anything here or in the repo disagrees with it, the PDF wins. `kit/` is old mid-term material: gitignored, local reference only, ignore it, never commit or recreate it.
+
+Team code: **5624**. Today's end-term work targets the UAV Visual Geo-Localisation Challenge.
 
 ## Workflow
 
-This is the final submission repo.
+- Branches: `main` is the primary branch and holds Jetson container development. A second long-lived branch for the GPU container (planned name `gpu`) receives everything from `main` through PRs, and holds both containers.
+- Never commit or push directly to `main` or the GPU branch. Every feature and update goes through a feature branch and a PR.
+- Delete the branch when its PR merges (`gh pr merge --delete-branch`). No stale branches on GitHub.
+- Check that CI passes before merging.
+- Do not add Claude attribution lines to commits or PRs.
+- Jetson-only dev ends when the real hardware is available. Real timing and memory tests happen on a Jetson Orin NX.
 
-- Never commit or push directly to `main`. Every change goes through a branch and a pull request.
-- Branches must not remain on GitHub after merge: delete the remote branch when its PR is merged (e.g. `gh pr merge --delete-branch`, or enable "Automatically delete head branches" in the repo settings).
-- `kit/` is the organizers' mid-term material. It is no longer tracked by git (gitignored) and is kept on the local disk for reference only. Ignore it: the end-term guidelines are authoritative. Never recreate or commit it.
+## What is graded
 
-## Build and test commands
+Final = 80% of the problem score: **60% blind dataset score** (Jetson run) + **20% final presentation**. The blind set is UAV images (thermal LWIR) not seen by the team. The reference region (~100 km x 100 km) is released 24-36 h before the deadline; all deliverables are due at the deadline. Exact dates come from ideaForge (Discord or reviews; their decision is final).
 
-There is no linter or unit-test suite; checks are the build and the harness smoke test. Run from the repo root.
+ideaForge runs our preprocessing pipeline on the GPU evaluation server, then evaluates on two platforms:
+- **Jetson Orin NX 16 GB, 15 W mode**: timed run, produces the final score.
+- **GPU server (x86_64 + NVIDIA GPU)**: accuracy only, not timed. Exact specs are shared by **4 Dec 2026**.
 
-- Load the base (once): `sha256sum uav-geoloc-base_jp6-arm64.tar.gz` (compare with `file_sha256` in `kit/base/published.json`), `docker load -i uav-geoloc-base_jp6-arm64.tar.gz`, then `python3 kit/tools/freeze.py --check-base` (must print `BASE OK`).
-- x86 hosts, arm64 emulation: `docker run --privileged --rm tonistiigi/binfmt --install arm64`.
-- Build the image: `scripts/build_arm64.sh [--tag TAG]` (default tag `ideaforgehp:dev`, context `container/`).
-- Smoke test: `scripts/eval_pc.sh --arm64 --limit 3` (this is also the way to run a single quick check; `--limit N` caps the images).
-- Validate an output file: `python3 kit/interface/validate_output.py runs/<ts>/results.csv --metadata <dataset>/metadata.csv`; score with `python3 kit/harness/score.py <results.csv> <metadata.csv>`.
-- On a Jetson: `docker run --rm --runtime nvidia --entrypoint python3 <image> /opt/base/first_boot_check.py` and `/opt/starter/gpu_check.py`.
+Both must run **fully offline** (no downloads at run time) and return "no match" when not confident.
 
-## Architecture
+## Deliverables (use this layout exactly)
 
-The image is the environment only: the published base plus pinned torch, OpenCV and `container/requirements.txt`. The harness (`kit/harness/evaluate.py`) mounts `code/` at `/data/code`, `models/` at `/data/models`, `preprocess/` at `/data/preprocess` and the map at `/data/map`, offline (`--network none`, read-only root, `/tmp` scratch), then starts `/data/code/run serve`. `code/run` is currently a placeholder to be replaced with the real `load()` / `localize_one()`. Rebuild the image only when `container/requirements.txt` changes. `kit/` is the organizers' material and `kit/base/versions.env` holds the pins; do not edit the Dockerfile ARG defaults. Contract: `kit/interface/SPEC.md`.
+| Path | Contents |
+|---|---|
+| `container_jetson/` | Dockerfile (Jetson base image), entry-point script, source, models, build/run README |
+| `container_gpu/` | Dockerfile (x86_64 standard CUDA base image), entry-point script, source, models, build/run README |
+| `preprocessing/` | Automatic reference-preprocessing code, weights, config, single-command runner, README with expected runtime and resource needs |
+| `report/5624_endterm_report.pdf` | Technical report, about 10 pages |
+| `presentation/5624_endterm_presentation.pdf` | Final slides |
+
+Extra files carry no penalty. ideaForge builds and runs everything from our READMEs without our help, so the READMEs must be complete.
+
+### Containers (both)
+- **Self-contained**: models, code, weights, libraries and TensorRT engines are all inside the image. Keep only what is essential: no `.claude/`, `.github/`, `tests/`, `evidence/` or `kit/`.
+- Single entry point taking: preprocessed reference folder, input folder, output path.
+- Process images **one at a time, in the listed order**. Each image is answered **within 30 s**, otherwise it counts as "no match".
+- Output: one row per image with name, status, latitude, longitude (if matched) and optional confidence (not scored). A missing or malformed row counts as "no match".
+- Platform-specific files (e.g. TensorRT engines) are built **inside the container from the shared artefacts, before the first image is processed**. Engines are never committed.
+- The GPU container runs the **same pipeline** as Jetson: same models, weights, thresholds and decision logic, same entry-point arguments, input handling and output format. Only platform-required build or runtime differences are allowed (CUDA/TensorRT versions, engine builds). ideaForge may ask us to explain result differences. The Jetson base image cannot be used for the GPU container.
+- Keep shared pipeline code in one place so the two containers cannot drift.
+
+### Preprocessing pipeline
+- Runs from a **single command**: raw reference folder in, artefacts folder out.
+- Fully automatic: no manual steps, annotation or interactive input.
+- Includes every model, weight and dependency it needs.
+- Must fit the GPU evaluation server's specs. May train or adapt models on the region.
+- Produces artefacts **both containers can load**. ideaForge runs it on the GPU server; we do not upload preprocessed artefacts.
+- Writes its own logs.
+
+### Report
+Method in full detail, data and licences used (every public pretrained model and dataset), internal benchmarks on public or test data, and known limitations.
+
+## Scoring
+
+Error = WGS84 geodesic distance (m) between predicted and true position, compared with `sigma = sqrt(8^2 + (3*GSD)^2)`, where `GSD = h/f` (`h` altitude above take-off, minimum 100 m; `f` focal length in pixels from the supplied intrinsics).
+
+| Error | Points |
+|---|---|
+| up to 1 sigma | +10 |
+| 1-2 sigma | +6 |
+| 2-4 sigma | +3 |
+| 4-8 sigma | 0 |
+| over 8 sigma | -20 |
+| no match | 0 |
+
+`accuracy score = total points / (10 x number of test images)`; negative counts as 0; `final dataset score = 60 x accuracy score`. A wrong answer costs twice what a perfect one earns, so a reliable reject step matters. Boundary errors take the better range.
+
+Ties (differences within statistical uncertainty) are broken in order by: (1) lower Jetson blind-run compute time, (2) lower SSD storage (Docker image + reference artefacts), (3) lower preprocessing wall-clock time on the GPU server.
+
+## Rules of engagement
+
+Solutions must be automatic, self-contained and reproducible on the target hardware. ideaForge may inspect code and logs and re-run anything. A violation means disqualification.
+
+Allowed:
+- Any method or model, including pretrained models and datasets whose licence permits non-commercial research use, declared in the report.
+- Synthetic training data (EO-to-thermal translation, views generated from the supplied satellite reference).
+- Public datasets (elevation models, Sentinel-2, OpenStreetMap) if declared and their terms allow it.
+- Training or adapting models on the released region inside the automatic preprocessing pipeline.
+
+Not allowed:
+- Network access during preprocessing or evaluation.
+- Manual annotation or labelling of the reference region.
+- Reverse-engineering ground truth from file names, ordering, timestamps or similar.
+- Using one test image to answer another (no tracking, filtering or cross-image statistics); each image is answered on its own.
+- Using reference or training imagery of the evaluation region other than what ideaForge supplies and declared public datasets.
+
+Data handling: supplied imagery is for this competition only, must not be redistributed (never commit maps, datasets or ground truth) and must be deleted afterwards. Derived indexes and model weights may be kept.
+
+## Repo notes
+
+- Do not commit weights, maps, datasets, images, archives or engines (see `.gitignore`); `scripts/check_guidelines.py` and CI (`.github/workflows/guidelines.yml`) enforce the basics. These checks and `container/`, `code/`, `evidence/` still reflect the mid-term setup and are being replaced by the end-term layout above.
+- Checks: `python3 -m unittest discover tests` and `python3 scripts/check_guidelines.py`.
