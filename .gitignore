@@ -1,0 +1,3 @@
+__pycache__/
+*.pyc
+code/ppt/preprocess/weights/restormer_thermal_merged.pth
