@@ -21,7 +21,8 @@ import cv2
 import numpy as np
 
 from ..matching.dense import RefFFT, _turn, cfog, match_translation
-from .pipeline import Frame, crop_from_state, localize_dense, reference_window
+from .pipeline import Frame, crop_from_state, finish_from_state, localize_dense, reference_window
+from .. import fast as _fast
 from ..photo.rectify import footprint_window, rectify
 
 
@@ -375,6 +376,169 @@ def score_map_gpu(spec, templates, min_overlap=0.85, band_bits=None):
     return best, best_tag
 
 
+# ----------------------------------------------------------------------------- FAST: GPU-resident coarse templates
+_GK = {}
+
+
+def _gk(sigma, dev):
+    """Gaussian kernel tensor, cached per (sigma, device) (the original uploads it on every call)."""
+    import torch
+    key = (round(float(sigma), 6), str(dev))
+    if key not in _GK:
+        _GK[key] = torch.from_numpy(_gauss1d(sigma)).to(dev)
+    return _GK[key]
+
+
+def cfog_batch_t(imgs, masks, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5):
+    """CFOG features of B same-size (h, w) images in one pass, left on the GPU: torch (B, h, w, C). Per image the same
+    maths as cfog_torch(img, mask, as_tensor=True) (1-99 % stretch over the valid pixels, median fill, blur, Sobel, 9
+    unsigned directions, blur, orientation smoothing, L2 norm, mask); the percentiles / median come from torch.nanquantile
+    on the GPU (no CPU round trip, no sync): equal to numpy's up to float rounding."""
+    import torch
+    import torch.nn.functional as F
+    from ..device import device
+    from ..matching import dense as _dense
+    dev = device()
+    a = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(i, np.float32) for i in imgs]))).to(dev)   # (B, h, w)
+    mk = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(m, bool) for m in masks]))).to(dev)
+    B = a.shape[0]
+    nan = torch.tensor(float("nan"), device=dev)
+    qs = torch.tensor([0.01, 0.99], device=dev, dtype=torch.float32)
+    lohi = torch.nan_to_num(torch.nanquantile(torch.where(mk, a, nan).reshape(B, -1), qs, dim=1), nan=0.0)   # (2, B)
+    lo, hi = lohi[0].double(), lohi[1].double()
+    t = ((a.double() - lo[:, None, None]) / (hi - lo).clamp(min=1e-6)[:, None, None]).clamp_(0.0, 1.0).float()
+    med = torch.nan_to_num(torch.nanquantile(torch.where(mk, t, nan).reshape(B, -1), 0.5, dim=1), nan=0.0)
+    t = torch.where(mk, t, med[:, None, None])[:, None]                                                      # (B, 1, h, w)
+
+    def blur(x, sigma):
+        k = _gk(sigma, dev)
+        c, r = x.shape[1], (len(k) - 1) // 2
+        x = F.pad(x, (r, r, 0, 0), mode="reflect")
+        x = F.conv2d(x, k.view(1, 1, 1, -1).repeat(c, 1, 1, 1), groups=c)
+        x = F.pad(x, (0, 0, r, r), mode="reflect")
+        return F.conv2d(x, k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)
+
+    ksize = _dense.EDGE["ksize"]
+    th = torch.arange(n_orient, device=dev, dtype=torch.float32) * np.pi / n_orient
+    with torch.no_grad():
+        t = blur(t, sigma_grad)
+        if ksize == 3:
+            sob = torch.tensor([[-1.0, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]], device=dev)
+            tp = F.pad(t, (1, 1, 1, 1), mode="reflect")
+            gx = F.conv2d(tp, sob.view(1, 1, 3, 3))
+            gy = F.conv2d(tp, sob.t().contiguous().view(1, 1, 3, 3))
+        else:
+            (xk, yk), (xk2, yk2) = _dense.deriv_kernels(ksize)
+
+            def sep(x, kx, ky):
+                rx, ry = (len(kx) - 1) // 2, (len(ky) - 1) // 2
+                x = F.conv2d(F.pad(x, (rx, rx, 0, 0), mode="reflect"), torch.from_numpy(kx).to(dev).view(1, 1, 1, -1))
+                return F.conv2d(F.pad(x, (0, 0, ry, ry), mode="reflect"), torch.from_numpy(ky).to(dev).view(1, 1, -1, 1))
+            gx, gy = sep(t, xk, yk), sep(t, xk2, yk2)
+        ch = (gx * torch.cos(th).view(1, -1, 1, 1) + gy * torch.sin(th).view(1, -1, 1, 1)).abs()
+        ch = blur(ch, sigma_space)
+        ch = 0.25 * torch.roll(ch, 1, 1) + 0.5 * ch + 0.25 * torch.roll(ch, -1, 1)
+        ch = ch / (torch.linalg.vector_norm(ch, dim=1, keepdim=True) + 1e-6)
+        ch = ch * mk[:, None].float()
+    return ch.permute(0, 2, 3, 1)                                                                         # (B, h, w, C)
+
+
+def templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma):
+    """Coarse templates for every (band, turn), built on the GPU in one batch per band (FAST coarse_gpu). Same templates as the
+    loop in _coarse_search_bands, but features, zero-mean and energy stay on the GPU. Returns a list of
+    (Qz (h, w, C) tensor, qmf (h, w) tensor, (rot, band height), (ux, uy) ints, band index, n_q, e_q)."""
+    import torch
+    import torch.nn.functional as tF
+    from ..device import device
+    dev = device()
+    out = []
+    for b, hb in enumerate(bands):
+        qc, mc, uc = shrink(q, qm, uav, (hb / fx) / (g_c / K))
+        turned = [_turn(qc, mc, uc, rot, 1.0) for rot in rotations]
+        if K > 1:
+            h, w = (mc.shape[0] // K) * K, (mc.shape[1] // K) * K
+            Q = cfog_batch_t([t[0][:h, :w] for t in turned], [t[1][:h, :w] for t in turned], sigma_space=pool_sigma)
+            Q = tF.avg_pool2d(Q.permute(0, 3, 1, 2), K, K)
+            Q = (Q / (Q.norm(dim=1, keepdim=True) + 1e-6)).permute(0, 2, 3, 1)               # pool_feat, per cell renorm
+            cells = [cv2.resize(t[1][:h, :w].astype(np.float32), (w // K, h // K), interpolation=cv2.INTER_AREA) > 0.999
+                     for t in turned]
+            u = (np.asarray(uc, float) + 0.5) / K - 0.5
+        else:
+            Q = cfog_batch_t([t[0] for t in turned], [t[1] for t in turned])
+            cells = [t[1] for t in turned]
+            u = np.asarray(uc, float)
+        Mf = torch.from_numpy(np.ascontiguousarray(np.stack(cells), np.float32)).to(dev)     # (B, h, w)
+        n_q_t = Mf.sum((1, 2))
+        mean = (Q * Mf[..., None]).sum((1, 2)) / n_q_t.clamp(min=1)[:, None]
+        Qz = (Q - mean[:, None, None, :]) * Mf[..., None]
+        e_q_t = (Qz.double() ** 2).sum((1, 2, 3))
+        n_q, e_q = n_q_t.cpu().numpy(), e_q_t.cpu().numpy()                                  # one sync per band
+        for i, rot in enumerate(rotations):
+            out.append((Qz[i], Mf[i], (rot, float(hb)), (int(round(u[0])), int(round(u[1]))), b, float(n_q[i]), float(e_q[i])))
+    return out
+
+
+def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
+    """score_map_gpu for GPU-resident templates (templates_gpu): the same maths, without the per-template syncs
+    (n_q / e_q are precomputed) and with the three inverse FFTs (correlation, map energy, overlap) in one batched call."""
+    import torch
+    from ..device import device
+    dev = device()
+    H, W = spec["H"], spec["W"]
+    HP, WP = spec.get("P", (H, W))
+    bb = None if band_bits is None else torch.from_numpy(np.ascontiguousarray(band_bits, np.int32)).to(dev)
+    band_off = {}
+
+    def _off(band):
+        if band not in band_off:
+            band_off[band] = ((bb >> int(band)) & 1) == 0
+        return band_off[band]
+
+    if "FRc" not in spec:
+        FR = spec.pop("FR")
+        for i in range(len(FR)):
+            FR[i] = torch.conj_physical_(FR[i])
+        spec["FRc"] = FR
+    FRc = spec["FRc"]
+    best = torch.full((H, W), -1.0, device=dev)
+    best_tag = torch.full((H, W), -1, dtype=torch.int16, device=dev)
+    for j, (Qz, qmf, tag, uxy, band, n_q, e_q) in enumerate(templates):
+        h, w = qmf.shape
+        if n_q < 50 or h > H or w > W:
+            continue
+        acc = None
+        for c in range(Qz.shape[-1]):
+            FQ = _rfft2_small(Qz[..., c].contiguous(), HP, WP)
+            if acc is None:
+                acc = FQ.mul_(FRc[c])
+            else:
+                acc.addcmul_(FRc[c], FQ)
+            del FQ
+        acc = torch.conj_physical_(acc)
+        Fm = _rfft2_small(qmf, HP, WP).conj()
+        inv = torch.fft.irfft2(torch.stack([acc, spec["FE"] * Fm, spec["FM"] * Fm]), s=(HP, WP))[:, : H - h + 1, : W - w + 1]
+        del acc, Fm
+        num, e_r, ov = inv[0], inv[1], inv[2] / n_q
+        sc = num / torch.sqrt((e_q * e_r).clamp(min=1e-9))
+        sc.masked_fill_(ov < min_overlap, -1.0)
+        del inv, num, e_r, ov
+        ux, uy = int(uxy[0]), int(uxy[1])
+        x0, y0 = max(0, -ux), max(0, -uy)
+        x1, y1 = min(sc.shape[1], W - ux), min(sc.shape[0], H - uy)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        ys, xs = slice(y0 + uy, y1 + uy), slice(x0 + ux, x1 + ux)
+        S = sc[y0:y1, x0:x1]
+        if bb is not None:
+            S = S.masked_fill(_off(band)[ys, xs], -1.0)
+        reg = best[ys, xs]
+        upd = S > reg
+        reg.copy_(torch.where(upd, S, reg))
+        best_tag[ys, xs].masked_fill_(upd, j)
+        del sc, S, upd
+    return best, best_tag
+
+
 def peaks_gpu(score, k, nms_px):
     """Top-k peaks (x, y, value, index) of a GPU score map, at least nms_px apart."""
     import torch
@@ -558,8 +722,11 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
         R = cfog_torch(ref, rv, as_tensor=True)
         del ref
     t_feat = time.perf_counter() - t0 - t_map
+    _sync = (lambda: torch.cuda.synchronize()) if __import__("os").environ.get("PPT_PROFILE") else (lambda: None)
+    _sync(); t_a = time.perf_counter()
     tmpl = []
-    for b, hb in enumerate(bands):
+    fast_gpu = bool(_fast.ON.get("coarse_gpu"))
+    for b, hb in enumerate([] if fast_gpu else bands):
         qc, mc, uc = shrink(q, qm, uav, (hb / fx) / (g_c / K))
         for rot in rotations:
             qq, mm = _turn(qc, mc, uc, rot, 1.0)
@@ -571,11 +738,16 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
             qmf = mm.astype(np.float32)
             Qz = (Q - Q[mm].mean(0)) * qmf[..., None] if mm.any() else Q
             tmpl.append((Qz, qmf, (rot, float(hb)), (int(round(u[0])), int(round(u[1]))), b))
+    if fast_gpu:
+        tmpl = templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma)
+    _sync(); t_b = time.perf_counter()
     spec = ref_spectra_gpu(R, rv)
     del R                                                    # free the features before scoring (GPU memory)
     torch.cuda.empty_cache()
-    score, tag = score_map_gpu(spec, tmpl, band_bits=band_bits)
+    _sync(); t_c = time.perf_counter()
+    score, tag = (score_map_gpu_t if fast_gpu else score_map_gpu)(spec, tmpl, band_bits=band_bits)
     del spec
+    _sync(); t_d = time.perf_counter()
     nms_px = max(3, int(round(max(150.0, fp_m / 3) / g_c)))
     peaks = peaks_gpu(score, topk, nms_px)
     cands = []
@@ -587,7 +759,8 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     torch.cuda.empty_cache()
     info = dict(coarse_gsd=g_c, frame_px=qm.shape, window_px=rv.shape, footprint_m=fp_m, t_map=t_map, t_feat=t_feat,
                 bands_h=[round(float(b), 1) for b in bands], t_total=time.perf_counter() - t0, pool=K,
-                tol=round(tol, 4), unc=round(unc, 4))
+                tol=round(tol, 4), unc=round(unc, 4), t_tmpl=t_b - t_a, t_spec=t_c - t_b, t_score=t_d - t_c,
+                n_tmpl=len(tmpl))
     return cands, info
 
 
@@ -640,7 +813,8 @@ def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotat
                 recheck_ms=(time.perf_counter() - tr) * 1000)
     if action == "moved":
         return dict(ne=(float(rc_ne[0]), float(rc_ne[1])), est=(float(rc_ne[0]), float(rc_ne[1])), fine_score=rc_score,
-                    crop_max_m=rc_crop, band_h=b.get("band_h", np.nan), source="recheck")
+                    crop_max_m=rc_crop, band_h=b.get("band_h", np.nan), source="recheck",
+                    turn_rot=float(d.get("dense_rot", np.nan)))
     return b
 
 
@@ -667,7 +841,8 @@ def _winner_log(b, cands):
     est = b.get("est", (np.nan, np.nan))
     return dict(coarse_rank=rank, source=b.get("source", "candidate"), coarse_score=float(b.get("score", np.nan)),
                 fine_score=float(b.get("fine_score", np.nan)), crop_max_m=float(b.get("crop_max_m", np.nan)),
-                est=(float(est[0]), float(est[1])), fine_rot=float(b.get("fine_rot", np.nan)))
+                est=(float(est[0]), float(est[1])), fine_rot=float(b.get("fine_rot", np.nan)),
+                turn_rot=float(b.get("turn_rot", np.nan)))
 
 
 def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIONS, try_search="c2f", scales=(1.0,),
@@ -722,7 +897,8 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             continue
         d = localize_dense(Fc, ref_sampler, c["ne"], Fc.h / Fc.cam.fx, search_m=fine_m,
                            max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rotations,
-                           scales=tuple(scales), feat=features, try_search=try_search)
+                           scales=tuple(scales), feat=features, try_search=try_search,
+                           keep_state=bool(_fast.ON.get("reuse_refine") and rank1))
         c.update(fine_ok=bool(d.get("success")), fine_score=d.get("dense_score", np.nan),
                  crop_max_m=d.get("crop_max_m", np.inf), est=(d.get("est_n", np.nan), d.get("est_e", np.nan)),
                  fine_rot=d.get("dense_rot", np.nan), fine_scale=d.get("dense_scale", np.nan),
@@ -737,6 +913,8 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
                 c.update(est=(float(c["ne"][0]), float(c["ne"][1])), fine_score=-np.inf, fine_rot=np.nan,
                          fine_scale=np.nan)
             d.pop("_crop_args", None)
+            if "_state" in d:
+                c["_d"] = d                        # FAST reuse_refine: the precise check's answer + its window / features
             break
         # lazy crop test: only the first candidate (coarse order) that passes the score bar while no earlier one passes
         # can still win, so only it needs the (costly) test
@@ -781,10 +959,15 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         # (identical answer). A re-check winner: full turn walk.
         wr, ws = b.get("fine_rot", np.nan), b.get("fine_scale", np.nan)
         same = np.isfinite(wr) and np.isfinite(ws)
-        d = localize_dense(Fb, ref_sampler, b["ne"], Fb.h / Fb.cam.fx, search_m=fine_m,
-                           max_off_nadir_deg=max_off_nadir_deg, rotations=(float(wr),) if same else rotations,
-                           scales=(float(ws),) if same else tuple(scales), crop_test=bool(need_crop),
-                           feat=features, refine=bool(refine), try_search=try_search, ground_z_fn=ground_z_fn)
+        if same and "_d" in b and rank1:
+            # FAST reuse_refine: the window, flattened frame and features of the winner's precise check are still
+            # here (the re-check did not move it) -> same numbers as the one-try localize_dense below, nothing re-read
+            d = finish_from_state(b["_d"], crop=bool(need_crop), refine=bool(refine), ground_z_fn=ground_z_fn)
+        else:
+            d = localize_dense(Fb, ref_sampler, b["ne"], Fb.h / Fb.cam.fx, search_m=fine_m,
+                               max_off_nadir_deg=max_off_nadir_deg, rotations=(float(wr),) if same else rotations,
+                               scales=(float(ws),) if same else tuple(scales), crop_test=bool(need_crop),
+                               feat=features, refine=bool(refine), try_search=try_search, ground_z_fn=ground_z_fn)
         shift = float(np.hypot(d["est_n"] - est[0], d["est_e"] - est[1])) if d.get("success") else np.nan
         accepted = bool(d.get("success")) and shift <= fine_m
         # observability: what the refinement saw and did (est before = the winner's precise / re-check position)

@@ -41,7 +41,8 @@ def localize_dense(frame: Frame, ref_sampler, prior_ne, gsd: float, search_m: fl
                    scales=(1.0,), R_bore=None, crop_test: bool = False, refine: bool = False,
                    ground_z_fn=None, refine_prior_deg: float = 3.0, refine_max_dev_deg: float = 4.0,
                    crop_later: bool = False, try_search: str = "grid", refine_min_h: float = 0.0,
-                   deadline: float | None = None, **dense_kw) -> dict:
+                   deadline: float | None = None, keep_state: bool = False, defer_refine: bool = False,
+                   **dense_kw) -> dict:
     """Whole-picture search (ppt.matching.dense, CFOG edge directions): slide the flattened frame over the map
     window and take the best-scoring position. Works where point matchers find too few shared spots
     (plain scrub, heat vs daylight). Returns dict(est_n, est_e, dense_score, dense_ratio, success).
@@ -133,17 +134,49 @@ def localize_dense(frame: Frame, ref_sampler, prior_ne, gsd: float, search_m: fl
             out.update(crop_max_m=mx * gsd, crop_med_m=md * gsd)
     elif crop_later:
         out["_crop_args"] = (q, qmask, ref_img, ref_valid, win.origin_px, m, dense_kw, gsd)
+    # position of the precise match BEFORE the tilt refinement (new key, observability + tile re-anchor)
+    out["est0_n"], out["est0_e"] = out["est_n"], out["est_e"]
+    # FAST (ideaforge_newprep_fast): everything the refinement / crop test of this answer needs, kept so it can be run later
+    # from the SAME map window + features (finish_from_state) instead of reading the window and recomputing them
+    state = dict(frame=frame, q=q, qmask=qmask, ref_img=ref_img, ref_valid=ref_valid, win=win, ref_win=ref_win, R=R,
+                 m=m, dense_kw=dense_kw, gsd=gsd)
+    if keep_state:
+        out["_state"] = state
     # refine_min_h: skip the tilt refinement below this height - a 0.5 deg tilt error moves the answer by
     # h * 0.0087 (< 3 m below 300 m vs sigma >= 8 m) and the 36 block searches were ~45% of the time
-    if refine and frame.h >= refine_min_h and not late():  # tilt + position from block matches (out of time: skip)
-        from ..matching.dense import block_matches
-        fp, rp = block_matches(q, qmask, ref_img, ref_valid, win.origin_px, m, local_px=16, **dense_kw)
-        out["n_blocks"] = int(len(fp))
-        if len(fp) >= _REFINE_MIN_BLOCKS:
-            uv, _ = ground_to_pixel(win.px_to_ne(fp), frame.cam, R, frame.h)
-            out["corr_src_px"], out["corr_ground_ne"] = uv, ref_win.px_to_ne(rp)
-            _refine_answer(out, frame, ground_z_fn, refine_prior_deg, refine_max_dev_deg)
+    if refine and not defer_refine and frame.h >= refine_min_h and not late():  # tilt + position from block matches (out of time: skip)
+        _refine_from_state(out, state, ground_z_fn, refine_prior_deg, refine_max_dev_deg)
     return out
+
+
+def _refine_from_state(out, st, ground_z_fn, refine_prior_deg, refine_max_dev_deg):
+    """Tilt + position refinement of the answer in `out` from its saved state (the code that used to be inline)."""
+    from ..matching.dense import block_matches
+    fp, rp = block_matches(st["q"], st["qmask"], st["ref_img"], st["ref_valid"], st["win"].origin_px, st["m"],
+                           local_px=16, **st["dense_kw"])
+    out["n_blocks"] = int(len(fp))
+    if len(fp) >= _REFINE_MIN_BLOCKS:
+        frame, R = st["frame"], st["R"]
+        uv, _ = ground_to_pixel(st["win"].px_to_ne(fp), frame.cam, R, frame.h)
+        out["corr_src_px"], out["corr_ground_ne"] = uv, st["ref_win"].px_to_ne(rp)
+        _refine_answer(out, frame, ground_z_fn, refine_prior_deg, refine_max_dev_deg)
+
+
+def finish_from_state(out, crop: bool = False, refine: bool = True, ground_z_fn=None, refine_prior_deg: float = 3.0,
+                      refine_max_dev_deg: float = 4.0, refine_min_h: float = 0.0) -> dict:
+    """Run the crop test and / or the tilt refinement of a localize_dense(..., keep_state=True) answer later, from the
+    same map window, flattened frame and features (nothing is re-read or recomputed). Same numbers as a new
+    localize_dense call with the answer's own turn / scale as the only try. Returns a copy of `out`."""
+    from ..matching.dense import crop_consistency
+    st = out["_state"]
+    o = {k: v for k, v in out.items() if k not in ("_state", "_crop_args")}
+    if crop:
+        mx, md = crop_consistency(st["q"], st["qmask"], st["ref_img"], st["ref_valid"], st["win"].origin_px, st["m"],
+                                  **st["dense_kw"])
+        o.update(crop_max_m=mx * st["gsd"], crop_med_m=md * st["gsd"])
+    if refine and st["frame"].h >= refine_min_h:
+        _refine_from_state(o, st, ground_z_fn, refine_prior_deg, refine_max_dev_deg)
+    return o
 
 
 def crop_from_state(out: dict) -> dict:

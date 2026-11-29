@@ -445,3 +445,59 @@ def block_matches(q, qmask, ref, rmask, uav_px, best, grid: int = 6, frac: float
             flat.append(Ainv[:, :2] @ c + Ainv[:, 2])
             refp.append(c + np.array([dxf, dyf]))
     return np.array(flat).reshape(-1, 2), np.array(refp).reshape(-1, 2)
+
+
+def match_masks(Q, masks, ref_fft, min_overlap: float = 0.5, exclude_px: int = 5):
+    """FAST (ideaforge_newprep_fast): match several masked parts of ONE feature frame Q (h, w, C) against the map window in
+    one batched FFT pass (the 9 tile votes, the 4 crop-test parts). Same maths as match_translation(None, m, None, None,
+    Qdesc=Q, min_overlap, ref_fft, exclude_px) for every mask m, GPU only. Returns a list of result dicts (or None where
+    match_translation would return None), in the order of `masks`."""
+    import torch
+    H, W = ref_fft.H, ref_fft.W
+    h, w = Q.shape[:2]
+    out = [None] * len(masks)
+    if ref_fft.FR is None or ref_fft.dev != "cuda" or H < h or W < w:
+        return out
+    ok = [i for i, m in enumerate(masks) if float(m.sum()) >= 50]
+    if not ok:
+        return out
+    dev = "cuda"
+    Qt = torch.as_tensor(np.ascontiguousarray(Q, np.float32), device=dev)                     # (h, w, C)
+    M = torch.as_tensor(np.stack([np.ascontiguousarray(masks[i], np.float32) for i in ok]), device=dev)   # (T, h, w)
+    n_q = M.sum((1, 2))                                                                       # (T,)
+    Qm = Qt[None] * M[..., None]                                                              # (T, h, w, C)
+    mean = (Qm * M[..., None]).sum((1, 2)) / n_q[:, None]                                     # (T, C)
+    Qz = (Qm - mean[:, None, None, :]) * M[..., None]
+    e_q = (Qz * Qz).sum((1, 2, 3))                                                            # (T,)
+    P = ref_fft.P
+    FQ = torch.fft.rfft2(Qz.permute(0, 3, 1, 2), s=P)                                         # (T, C, Hp, Wp/2+1)
+    Fm = torch.fft.rfft2(M, s=P)                                                              # (T, Hp, Wp/2+1)
+    inv = lambda F: torch.fft.irfft2(F, s=P)[..., : H - h + 1, : W - w + 1]  # noqa: E731
+    num = inv((ref_fft.FR[None] * FQ.conj()).sum(1))
+    e_r = inv(ref_fft.FE[None] * Fm.conj())
+    ov = inv(ref_fft.FM[None] * Fm.conj())
+    score = num / torch.sqrt(torch.clamp(e_q[:, None, None] * e_r, min=1e-9))
+    score = torch.where(ov / n_q[:, None, None] < min_overlap, torch.full_like(score, -1.0), score)
+    T = score.shape[0]
+    flat = score.reshape(T, -1)
+    k = flat.argmax(1)
+    sm_all = score.double().cpu().numpy()
+    ks = k.cpu().numpy()
+    for t, i in enumerate(ok):
+        sm = sm_all[t]
+        iy, ix = divmod(int(ks[t]), sm.shape[1])
+        best = float(sm[iy, ix])
+        s2 = sm.copy()
+        s2[max(0, iy - exclude_px): iy + exclude_px + 1, max(0, ix - exclude_px): ix + exclude_px + 1] = -1.0
+        second = float(s2.max())
+        dx, dy = float(ix), float(iy)
+        if 0 < ix < sm.shape[1] - 1:
+            l, c, r = sm[iy, ix - 1], sm[iy, ix], sm[iy, ix + 1]
+            den = l - 2 * c + r
+            dx += 0.5 * (l - r) / den if abs(den) > 1e-9 else 0.0
+        if 0 < iy < sm.shape[0] - 1:
+            u, c, d = sm[iy - 1, ix], sm[iy, ix], sm[iy + 1, ix]
+            den = u - 2 * c + d
+            dy += 0.5 * (u - d) / den if abs(den) > 1e-9 else 0.0
+        out[i] = dict(dx=dx, dy=dy, score=best, second=second, ratio=best / max(second, 1e-6), score_map=sm)
+    return out

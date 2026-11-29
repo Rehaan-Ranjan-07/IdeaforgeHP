@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 from ppt.search import reject  # noqa: E402
 from ppt.search.locate import Locator  # noqa: E402
 from ppt.preprocess import DEFAULT_STEPS, Preprocessor, parse_steps  # noqa: E402
+from ppt import fast  # noqa: E402
 
 
 def main():
@@ -87,10 +88,14 @@ def main():
     ap.add_argument("--preprocess", default=DEFAULT_STEPS, help="NEW pre-processing (29 Nov 2026), comma list of steps in this "
                     "order: restormer (denoise, raw grid), madcow (MaDCoW-rect + Wallis, mapped back to the raw grid), demgate "
                     "(DEM 2 height gate). Default: all three. 'none' = the original pre-processing (raw frame, height = alt - dz)")
+    ap.add_argument("--fast", default="all", help="speed optimizations (ideaforge_newprep_fast, ppt/fast.py): 'none' = "
+                    "the original pipeline, 'exact' (answers unchanged), 'all', or a comma list of: " + ", ".join(fast.FLAGS)
+                    + " (a leading '-' removes one, e.g. all,-sweep_narrow)")
     ap.add_argument("--trace", default="", help="observability: write a JSON line per frame with every stage (coarse peaks "
                     "and bands, precise check, re-check, refinement, height sweep, tile votes, timings, GPU memory) "
                     "to this .jsonl file (appended; resume-safe)")
     a = ap.parse_args()
+    fast.set_flags(a.fast)
     temps = () if a.height_temps.strip().lower() in ("", "none", "off") else tuple(float(v) for v in a.height_temps.split(","))
 
     off = [float(v) for v in a.map_offset.split(",")] if a.map_offset else None
@@ -120,6 +125,7 @@ def main():
 
     import torch
     cuda = torch.cuda.is_available()
+    print(f"fast flags: {fast.tag()}", flush=True)
     print(f"device: {torch.cuda.get_device_name(0) if cuda else 'CPU only (no CUDA device visible)'}", flush=True)
 
     meta = pd.read_csv(a.meta)
@@ -135,17 +141,39 @@ def main():
     todo = [r for r in meta.itertuples(index=False) if r.filename not in have]
     tf = open(a.trace, "a", encoding="utf-8") if a.trace else None
     try:
-        for k, r in enumerate(todo, start=len(rows)):
+        def load(r):    # read + pre-process one frame (Restormer -> MaDCoW); returns (image, seconds)
+            tl = time.perf_counter()
+            im = cv2.imread(str(Path(a.images) / r.filename), cv2.IMREAD_UNCHANGED)  # raw 16-bit, single channel
+            if im is None:
+                raise FileNotFoundError(f"cannot read {Path(a.images) / r.filename}")
+            if pre is not None:
+                im = pre(im, r._asdict())
+            return im, time.perf_counter() - tl
+
+        ex = None
+        nxt = None
+        if fast.ON.get("prefetch") and todo:
+            from concurrent.futures import ThreadPoolExecutor
+            ex = ThreadPoolExecutor(1)       # frame k+1 is read + pre-processed while the GPU matches frame k
+            nxt = ex.submit(load, todo[0])
+        n0 = len(rows)
+        for i, r in enumerate(todo):
+            k = n0 + i
             t0 = time.perf_counter()
             if cuda:
                 torch.cuda.reset_peak_memory_stats()
-            img = cv2.imread(str(Path(a.images) / r.filename), cv2.IMREAD_UNCHANGED)  # raw 16-bit, single channel
-            if img is None:
-                raise FileNotFoundError(f"cannot read {Path(a.images) / r.filename}")
-            if pre is not None:
-                img = pre(img, r._asdict())
+            if ex is not None:
+                img, t_prep = nxt.result()
+                t_wait = time.perf_counter() - t0
+                if i + 1 < len(todo):
+                    nxt = ex.submit(load, todo[i + 1])
+            else:
+                img, t_prep = load(r)
+                t_wait = t_prep
             o = loc.locate(img, r._asdict())
+            o["t_prep"], o["t_prep_wait"] = t_prep, t_wait
             o["wall_s"] = time.perf_counter() - t0
+            o["fast"] = fast.tag()
             o["gpu_peak_mb"] = torch.cuda.max_memory_allocated() / 2**20 if cuda else np.nan
             trace = o.pop("trace", None)
             if tf is not None:   # one JSON line per frame: the CSV row + the full stage trace

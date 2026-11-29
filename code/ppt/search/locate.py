@@ -45,7 +45,8 @@ from ..maps.geo import LocalFrame, open_map
 from ..photo.geometry import FixedMountAdapter
 from . import reject as _reject
 from .area import AREA_COARSE_ROTATIONS, FINE_ROTATIONS, FINE_WINDOW_M, RECHECK_MARGIN
-from .pipeline import Frame, localize_dense
+from .pipeline import Frame, finish_from_state, localize_dense
+from .. import fast as _fast
 
 # Problem-statement mounting: image right = UAV left, image down = UAV front (verified on the dev set)
 R_BC_PS = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], float)
@@ -251,37 +252,85 @@ class Locator:
             return replace(F_raw, h=float(hfn(np.asarray(ne_map, float).reshape(1, 2))[0]))
         return frame_fn, hfn
 
-    def _height_sweep(self, img, m, fr, sampler, res, frame_fn, fine_m):
+    def _height_sweep(self, img, m, fr, sampler, res, frame_fn, fine_m, turn=None):
         """Height-scale sweep at the answer (module docstring, step 2b). Returns (res, frame_fn, log columns): res with
         the position and precise score of the best temperature, frame_fn of that altitude scale (unchanged when no
-        temperature could be matched)."""
+        temperature could be matched).
+        FAST flags (ppt.fast): sweep_hill = temperatures visited as a hill-climb from 20 C; sweep_narrow = only the turns
+        next to `turn` (the turn the fine stage found); sweep_refine_winner = the tilt refinement only for the winning
+        temperature (the winner is picked by the precise score, which the refinement does not change)."""
         from .area import features
         t0 = time.perf_counter()
         z0 = float(m["alt_takeoff_pt_dem"]) if "alt_takeoff_pt_dem" in m and m["alt_takeoff_pt_dem"] == m["alt_takeoff_pt_dem"] else 0.0
         ane = np.array([res["est_n"], res["est_e"]], float)
         gzf = self.ground_z_fn(fr)
-        best, scores = None, []
-        for T in self.height_temps:
+        rots = self.fine_kw["rotations"]
+        if _fast.ON.get("sweep_narrow") and turn is not None and np.isfinite(turn):
+            i = int(np.argmin(np.abs(np.asarray(rots, float) - turn)))
+            rots = tuple(rots[max(0, i - 1): i + 2])                # the found turn and its two neighbours (2 deg steps)
+        lazy = bool(_fast.ON.get("sweep_refine_winner"))
+        got = {}                                                    # T -> (score, f, d, ffn)
+
+        def run(T):
+            if T in got:
+                return got[T][0]
             f = height_factor(T, z0)
             ffn = self._frame_fn(img, dict(m, alt=float(m["alt"]) * f), fr)[0]
             F = ffn(ane)
             s = np.nan
+            d = None
             if np.isfinite(F.h) and F.h >= 20.0:
                 d = localize_dense(F, sampler, tuple(ane), F.h / F.cam.fx, search_m=fine_m, max_off_nadir_deg=self.mo,
-                                   crop_test=False, rotations=self.fine_kw["rotations"], scales=(1.0,), feat=features,
-                                   try_search="c2f", refine=True, ground_z_fn=gzf)
+                                   crop_test=False, rotations=rots, scales=(1.0,), feat=features,
+                                   try_search="c2f", refine=not lazy, ground_z_fn=gzf, keep_state=lazy,
+                                   defer_refine=lazy)
                 if d.get("success"):
                     s = float(d["dense_score"])
-                    if best is None or s > best[0]:
-                        best = (s, T, f, d, ffn)
+            got[T] = (s, f, d, ffn)
+            return s
+
+        temps = self.height_temps
+        if _fast.ON.get("sweep_hill") and 20.0 in temps:
+            order = sorted(temps)
+            i0 = order.index(20.0)
+            # 20, then 10 and 30; up the ladder only while the next temperature beats the one below it
+            run(order[i0])
+            if i0 - 1 >= 0:
+                run(order[i0 - 1])
+            j = i0 + 1
+            prev = order[i0]
+            while j < len(order):
+                run(order[j])
+                if not (got[order[j]][0] > got[prev][0]):
+                    break
+                prev = order[j]
+                j += 1
+        else:
+            for T in temps:
+                run(T)
+        scores, best = [], None
+        for T in temps:                                             # best = first maximum in temperature order (as before)
+            if T not in got:
+                scores.append([T, round(height_factor(T, z0), 5), None])
+                continue
+            s, f, d, ffn = got[T]
             scores.append([T, round(f, 5), round(s, 4) if np.isfinite(s) else None])
-        hs = dict(height_T=np.nan, height_f=1.0, height_scores=json.dumps(scores))
+            if np.isfinite(s) and d is not None and d.get("success") and (best is None or s > best[0]):
+                best = (s, T, f, d, ffn)
+        hs = dict(height_T=np.nan, height_f=1.0, height_scores=json.dumps(scores), height_nevals=len(got))
+        anchor = None
         if best is not None:
             s, T, f, d, ffn = best
+            if lazy:                                                # tilt refinement for the winner only
+                d = finish_from_state(d, crop=False, refine=True, ground_z_fn=gzf)
             res = dict(res, est_n=float(d["est_n"]), est_e=float(d["est_e"]), dense_score=s)
             frame_fn = ffn
             hs.update(height_T=T, height_f=round(f, 5))
+            if "est0_n" in d:                                       # the winner's precise-check position + turn
+                anchor = (np.array([d["est0_n"], d["est0_e"]], float), float(d["dense_rot"]))
+        got.clear()
         hs["t_height"] = time.perf_counter() - t0
+        hs["_anchor"] = anchor
         return res, frame_fn, hs
 
     def locate_area(self, img, m) -> dict:
@@ -309,8 +358,14 @@ class Locator:
         info.pop("_F0", None)
         fine_m = FINE_WINDOW_M   # the precise-check window of area_fine (fixed +-60 m), also used by the tile votes
         hs = dict(height_T=np.nan, height_f=1.0, height_scores="[]", t_height=np.nan)
+        anchor_ = None
         if self.sweep and res.get("success") and not self.no_fine:   # tile rule only: sweep on the single winner
-            res, frame_fn, hs = self._height_sweep(img, m, fr, sampler, res, frame_fn, fine_m)
+            wf_ = info.get("winner_final", {})
+            turn_ = wf_.get("fine_rot", np.nan)
+            if not np.isfinite(turn_):
+                turn_ = wf_.get("turn_rot", np.nan)
+            res, frame_fn, hs = self._height_sweep(img, m, fr, sampler, res, frame_fn, fine_m, turn=turn_)
+            anchor_ = hs.pop("_anchor", None)
         tile = dict(tile_cons=np.nan, tile_n=0)
         if self.reject_rule == "tile" and res.get("success"):
             from .tiles import answer_consensus, coarse_consensus
@@ -319,7 +374,8 @@ class Locator:
                 tile = coarse_consensus(frame_fn, sampler, (res["est_n"], res["est_e"]), res["coarse_rot"], max_off_nadir_deg=self.mo)
             else:
                 tile = answer_consensus(frame_fn, sampler, (res["est_n"], res["est_e"]), fine_m, self.fine_kw["rotations"],
-                                        max_off_nadir_deg=self.mo)
+                                        max_off_nadir_deg=self.mo,
+                                        anchor=anchor_ if _fast.ON.get("tile_reanchor") else None)
             tile["t_tile"] = time.perf_counter() - tt
             rej = _reject.decide(tile["tile_cons"], "tile", self.reject_thr)
             tile["tile_votes"] = json.dumps(tile["tile_votes"])

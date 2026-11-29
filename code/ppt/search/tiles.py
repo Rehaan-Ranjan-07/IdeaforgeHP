@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..matching.dense import RefFFT, _turn, match_translation
+from ..matching.dense import RefFFT, _turn, match_masks, match_translation
+from .. import fast as _fast
 from ..scoring import ps_sigma
 from .pipeline import localize_dense, reference_window
 
@@ -43,6 +44,7 @@ def tile_votes(frame, ref_sampler, est_ne, rot, gsd, max_off_nadir_deg=60.0, sea
     y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
     th, tw = max(8, int((y1 - y0) * frac)), max(8, int((x1 - x0) * frac))
     out = []
+    masks = []
     for yc in np.linspace(y0 + th / 2, y1 - th / 2, grid):
         for xc in np.linspace(x0 + tw / 2, x1 - tw / 2, grid):
             ya, xa = int(round(yc - th / 2)), int(round(xc - tw / 2))
@@ -50,16 +52,21 @@ def tile_votes(frame, ref_sampler, est_ne, rot, gsd, max_off_nadir_deg=60.0, sea
             m[ya:ya + th, xa:xa + tw] = mm[ya:ya + th, xa:xa + tw]
             if m.sum() < min_fill * th * tw:
                 continue
-            r = match_translation(None, m, None, None, Qdesc=Q, min_overlap=0.5, ref_fft=rf, exclude_px=5)
-            if r is None:
-                continue
-            ne = win.px_to_ne(np.asarray(uav, float) + np.array([r["dx"], r["dy"]]))[0]
-            out.append([float(ne[0] - est_ne[0]), float(ne[1] - est_ne[1]), float(r["score"]), float(r["ratio"])])
+            masks.append(m)
+    if _fast.ON.get("batch_tiles") and rf.dev == "cuda":
+        rs = match_masks(Q, masks, rf, min_overlap=0.5, exclude_px=5)       # the tiles in one batched FFT pass
+    else:
+        rs = [match_translation(None, m, None, None, Qdesc=Q, min_overlap=0.5, ref_fft=rf, exclude_px=5) for m in masks]
+    for r in rs:
+        if r is None:
+            continue
+        ne = win.px_to_ne(np.asarray(uav, float) + np.array([r["dx"], r["dy"]]))[0]
+        out.append([float(ne[0] - est_ne[0]), float(ne[1] - est_ne[1]), float(r["score"]), float(r["ratio"])])
     return out
 
 
 def answer_consensus(frame_fn, ref_sampler, answer_ne, fine_m, rotations, max_off_nadir_deg=60.0,
-                     tol_sigma=TILE_TOL_SIGMA, min_height_m=20.0):
+                     tol_sigma=TILE_TOL_SIGMA, min_height_m=20.0, anchor=None):
     """Tile consensus of an answer: repeat the precise check at the answer (same frame with the ground height there, same
     +-fine_m window, same turn walk) for its exact position and turn, then let the tiles vote around it.
     Returns dict(tile_cons, tile_n, tile_votes) (tile_cons 0.0 when nothing could be matched)."""
@@ -68,13 +75,18 @@ def answer_consensus(frame_fn, ref_sampler, answer_ne, fine_m, rotations, max_of
         return dict(tile_cons=0.0, tile_n=0, tile_votes=[])
     gsd = Fa.h / Fa.cam.fx
     from .area import features
-    d = localize_dense(Fa, ref_sampler, tuple(np.asarray(answer_ne, float)), gsd, search_m=fine_m,
-                       max_off_nadir_deg=max_off_nadir_deg, crop_test=False, rotations=rotations, scales=(1.0,),
-                       feat=features, try_search="c2f")
-    if not d.get("success"):
-        return dict(tile_cons=0.0, tile_n=0, tile_votes=[])
-    est = np.array([d["est_n"], d["est_e"]])
-    v = tile_votes(Fa, ref_sampler, est, float(d["dense_rot"]), gsd, max_off_nadir_deg)
+    if anchor is not None:
+        # FAST tile_reanchor: the height sweep's winner already gave this position + turn (its precise check, before the
+        # tilt refinement) -> no new precise check
+        est, rot = np.asarray(anchor[0], float), float(anchor[1])
+    else:
+        d = localize_dense(Fa, ref_sampler, tuple(np.asarray(answer_ne, float)), gsd, search_m=fine_m,
+                           max_off_nadir_deg=max_off_nadir_deg, crop_test=False, rotations=rotations, scales=(1.0,),
+                           feat=features, try_search="c2f")
+        if not d.get("success"):
+            return dict(tile_cons=0.0, tile_n=0, tile_votes=[])
+        est, rot = np.array([d["est_n"], d["est_e"]]), float(d["dense_rot"])
+    v = tile_votes(Fa, ref_sampler, est, rot, gsd, max_off_nadir_deg)
     if not v:
         return dict(tile_cons=0.0, tile_n=0, tile_votes=[])
     a = np.asarray(v, float)
