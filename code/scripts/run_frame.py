@@ -60,7 +60,7 @@ def main():
                     help="refusal rule: relgap (default) = refuse if the two best coarse scores have (s1-s2)/s1 <= 0.227; "
                     "tile = answer iff >= 4 of 9 tiles of the photo, each searched +-250 m on its own, land within "
                     "2 sigma of the answer (ppt.search.tiles); absgap = s1-s2 <= 0.023; off = answer every frame")
-    ap.add_argument("--reject-thr", type=float, default=None, help="threshold of the rule (default 4/9 tile, 0.227 "
+    ap.add_argument("--reject-thr", type=float, default=None, help="threshold of the rule (default 4/9 tile, 0.197 "
                     "relgap, 0.023 absgap)")
     ap.add_argument("--reject-skip-fine", action="store_true", help="gap rules only: skip the precise stage for frames "
                     "the rule refuses (faster; their would-be answer is then not logged)")

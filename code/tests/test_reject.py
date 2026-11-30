@@ -24,8 +24,8 @@ def test_relative_and_absolute_gap():
 
 
 def test_refuse_at_and_below_the_threshold():
-    assert reject.refuse(0.227, "relgap") and reject.refuse(0.10, "relgap")
-    assert not reject.refuse(0.2271, "relgap")
+    assert reject.refuse(0.197, "relgap") and reject.refuse(0.10, "relgap")
+    assert not reject.refuse(0.1971, "relgap")
     assert reject.refuse(0.30, "relgap", thr=0.30) and not reject.refuse(0.30, "relgap", thr=0.29)
     assert reject.refuse(0.023, "absgap") and not reject.refuse(0.024, "absgap")
     assert not reject.refuse(-1.0, "off")

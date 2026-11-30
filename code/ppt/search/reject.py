@@ -1,7 +1,7 @@
 """Refusal rules: decline a frame whose answer is doubtful.
 
-THIS REPOSITORY (relgap pipeline, 29 Nov 2026): the default is `relgap`, refuse if (s1 - s2) / s1 <= 0.227 of the two
-best coarse scores (see "Older rules" below). `tile` stays available with --reject tile.
+THIS REPOSITORY (relgap pipeline, 29 Nov 2026): the default is `relgap`, refuse if (s1 - s2) / s1 <= 0.197 of the two
+best coarse scores (default since 28 Nov 2026, was 0.227; see "Older rules" below). `tile` stays available with --reject tile.
 
 Tile rule (the default of the parent working copy, 27 Nov 2026): `tile`, tile consensus of the answer (ppt.search.tiles): the flattened photo is cut into 3 x 3
 tiles, each tile searches +-250 m around the answer on its own, and the frame is answered only if at least 4 of the 9
@@ -19,14 +19,17 @@ Scoring of the competition: error <= 1/2/4/8 sigma -> +10/+6/+3/0 points, more t
 (assumed). A wrong answer therefore costs more than refusing, so frames whose answer is doubtful are refused.
 
 Statistic (s1 >= s2 = the two best coarse-search peak scores of the frame, ppt.search.area.coarse_search):
-    relgap             relative gap (s1 - s2) / s1      refuse if <= 0.227
+    relgap             relative gap (s1 - s2) / s1      refuse if <= 0.197 (default; was 0.227)
     absgap             absolute gap  s1 - s2            refuse if <= 0.023
     off                answer every frame
 Where the thresholds come from (docs: reports/rejection_rule_record.md, reports/rejection_rule_report.md):
   * fitted on Rajasthan 182 (800-2000 m, start 1-5 km off, 5 km search, base CFOG, 16 candidates) only.
     0.227 is Youden's J point of the relative gap there (max true-positive rate - false-positive rate for "refuse a
     wrong frame") and also the points-aware choice (catch >= 80% of the wrong frames, maximum points).
-  * applied UNCHANGED to the other datasets (score before -> after):
+  * the default was lowered to 0.197 on 28 Nov 2026 (commit 78de434), near the points optimum on Rajasthan; on
+    Changsha 360 0.197 and 0.227 score about the same (0.380 vs ~0.38; design_decisions/changsha_all_runs_report.md).
+    The numbers below were measured at 0.227. Pass --reject-thr 0.227 to get the old rule.
+  * applied UNCHANGED to the other datasets (score before -> after, at 0.227):
         Rajasthan 182 (fit set)            0.361 -> 0.551   wrong answers 29 -> 1
         Changsha 360  (unseen, synthetic)   0.397 -> 0.676   wrong answers 62 -> 0
         Netherlands 874 (unseen, optical)   0.737 -> 0.883   wrong answers 73 -> 0
