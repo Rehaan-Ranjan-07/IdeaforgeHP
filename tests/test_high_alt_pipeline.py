@@ -33,15 +33,16 @@ CONSTANTS = json.loads((PKG / "constants.json").read_text())
 class Settings(unittest.TestCase):
     def test_run_tile_sh_settings(self):
         """--area-radius 5000 --edge-ksize 3 --topk 4 --fine-stage rank1 --map-cache --reject tile --height-temps 10,20,30,40,50
-        --preprocess restormer,madcow,demgate --fast all,cand_fallback,fallback_quick_vote"""
+        --preprocess restormer,madcow,demgate --fast all"""
         self.assertEqual(CONSTANTS["run_tile_sh"], dict(
             area_radius_m=5000.0, edge_ksize=3, topk=4, fine_stage="rank1", map_cache=True, reject="tile", height_temps_c=[10, 20, 30, 40, 50],
-            preprocess="restormer,madcow,demgate", fast="all,cand_fallback,fallback_quick_vote"))
+            preprocess="restormer,madcow,demgate", fast="all"))
 
     def test_run_frame_defaults(self):
         d = CONSTANTS["run_frame_defaults"]
-        self.assertEqual((d["area_pool"], d["search_m"], d["fallback_min_score"], d["fallback_gate"]), (2, 70.0, 0.1, 2 / 9))
-        self.assertTrue(all(d[k] in (None, False) for k in ("map_offset_ne", "reject_thr", "reject_skip_fine", "no_fine", "coarse_only", "fallback_thr")))
+        self.assertEqual((d["area_pool"], d["search_m"]), (2, 70.0))
+        self.assertTrue(all(d[k] in (None, False) for k in ("map_offset_ne", "reject_thr", "reject_skip_fine", "no_fine", "coarse_only")))
+        self.assertFalse(any(k.startswith("fallback") for k in d))          # the package has no fallback to coarse ranks 2..4
 
     def test_the_dem_is_this_pipelines_own_setting(self):
         self.assertEqual(CONSTANTS["serve"]["dem_folder"], "dem")
@@ -112,7 +113,6 @@ class PerImageState(unittest.TestCase):
         "ppt/scoring.py": {"POINT_BANDS"},                 # constants
         "ppt/search/reject.py": {"THRESHOLDS"},
         "ppt/search/area.py": {"_GK"},                     # Gaussian kernels by sigma: a pure function of its key
-        "ppt/search/pipeline.py": {"FLAT_CACHE"},          # the frame cache: reset at the start of every frame and after it
     }
 
     def test_module_level_mutable_state_is_the_audited_set(self):
@@ -132,11 +132,6 @@ class PerImageState(unittest.TestCase):
         found = {rel: names for rel, names in found.items() if names}
         self.assertEqual(found, self.AUDITED)
 
-    def test_the_frame_cache_is_reset_per_frame(self):
-        text = (PKG / "ppt" / "search" / "locate.py").read_text()
-        self.assertIn("FLAT_CACHE.reset()", text)                                 # first thing locate_area does
-        self.assertIn("self.flat_cache.reset()", (PKG / "localizer.py").read_text())
-
     def test_nothing_in_the_package_writes_to_disk(self):
         for f in PKG.rglob("*.py"):
             text = f.read_text()
@@ -149,15 +144,13 @@ class PerImageState(unittest.TestCase):
 
 def fake_modules(locator_cls, calls):
     """The heavy modules Localizer.load imports, replaced by stubs that record what they are given."""
-    flat = types.SimpleNamespace(reset=lambda: calls.append("flat_reset"))
     mods = {
-        "pipelines.high_alt.ppt.search.pipeline": types.SimpleNamespace(FLAT_CACHE=flat),
-        "pipelines.high_alt.timed": types.SimpleNamespace(TimedLocator=locator_cls),
+        "pipelines.high_alt.ppt.search.locate": types.SimpleNamespace(Locator=locator_cls),
         "pipelines.high_alt.ppt.preprocess": types.SimpleNamespace(
             Preprocessor=lambda steps: (lambda img, m: calls.append(("pre", dict(m))) or img),
             parse_steps=lambda s: tuple(x for x in s.split(",") if x)),
     }
-    return mods, flat
+    return mods
 
 
 class FakeLocator:
@@ -165,13 +158,6 @@ class FakeLocator:
 
     def __init__(self, maps, **kw):
         type(self).kw, type(self).maps = kw, maps
-        self.begun = []
-
-    def begin(self, t, deadline):
-        self.begun.append((t, deadline))
-
-    def end(self):
-        pass
 
     def locate(self, img, m):
         # the answer is a pure function of this row: the same whatever was asked before
@@ -188,7 +174,7 @@ class Wiring(unittest.TestCase):
         (self.root / "models").mkdir()
         self.calls = []
         self.cv2 = types.SimpleNamespace(IMREAD_UNCHANGED=-1, imread=lambda p, flag: object() if "missing" not in p else None)
-        mods, self.flat = fake_modules(FakeLocator, self.calls)
+        mods = fake_modules(FakeLocator, self.calls)
         mods["map_prep.highalt_prep"] = types.SimpleNamespace(used_maps=lambda: ["/m/a.tif", "/m/b.tif"])
         import map_prep
         self.patches = [mock.patch.dict(sys.modules, {**mods, "cv2": self.cv2}),
@@ -224,10 +210,11 @@ class Wiring(unittest.TestCase):
         self.assertEqual((kw["area_radius_m"], kw["topk"], kw["edge_ksize"], kw["reject_rule"], kw["fine_stage"], kw["map_cache"], kw["dem_gate"]),
                          (5000.0, 4, 3, "tile", "rank1", True, True))
         self.assertEqual(kw["height_temps_c"], (10.0, 20.0, 30.0, 40.0, 50.0))
-        self.assertEqual((kw["area_pool"], kw["search_m"], kw["fallback_min_score"], kw["fallback_gate"], kw["trace"]), (2, 70.0, 0.1, 2 / 9, False))
+        self.assertEqual((kw["area_pool"], kw["search_m"], kw["trace"]), (2, 70.0, False))
+        self.assertFalse(any(k.startswith("fallback") for k in kw))
         from pipelines.high_alt.ppt import fast
         self.assertEqual(fast.tag(), ",".join(k for k in fast.FLAGS if fast.ON.get(k)))
-        self.assertTrue(fast.ON["cand_fallback"] and fast.ON["fallback_quick_vote"] and fast.ON["tmpl_cache"])
+        self.assertTrue(all(fast.ON[k] for k in fast.FLAGS))               # "all"
 
     def test_no_dem_file_is_a_soft_fallback(self):
         _, err = self.load()
@@ -257,13 +244,6 @@ class Wiring(unittest.TestCase):
         self.assertTrue(math.isnan(row["alt_takeoff_pt_dem"]))
         self.assertEqual((row["cam_k1"], row["cam_k3"], row["cam_p1"], row["cam_p2"], row["cam_k2"]), (0.0, 0.0, 0.0, 0.0, 0.1))
 
-    def test_the_frame_cache_is_reset_after_every_frame_even_after_a_failure(self):
-        loc, _ = self.load()
-        with contextlib.redirect_stderr(stdio.StringIO()):
-            loc.localize_one("/i/a.png", self.meta())
-            loc.localize_one("/i/a.png", self.meta(alt=-1.0))
-        self.assertEqual(self.calls.count("flat_reset"), 2)
-
     def test_the_answer_does_not_depend_on_what_came_before(self):
         loc, _ = self.load()
         a, b = self.meta(), self.meta(filename="b.png", lat_sc=27.0, alt=700.0)
@@ -272,15 +252,6 @@ class Wiring(unittest.TestCase):
             second = [loc.localize_one("/i/b.png", b), loc.localize_one("/i/a.png", a)][::-1]
         for x, y in zip(first, second):
             self.assertEqual((x.lat, x.lon, x.confidence), (y.lat, y.lon, y.confidence))
-
-    def test_the_time_budget_is_the_given_one_or_85_percent_of_30_s(self):
-        loc, _ = self.load()
-        with contextlib.redirect_stderr(stdio.StringIO()):
-            loc.localize_one("/i/a.png", self.meta())
-            loc.localize_one("/i/a.png", self.meta(), max_seconds=5.0)
-        (t1, d1), (t2, d2) = loc.loc.begun
-        self.assertAlmostEqual(d1 - t1, 25.5, delta=0.5)
-        self.assertAlmostEqual(d2 - t2, 5.0, delta=0.5)
 
     def test_loading_never_touches_the_process_wide_dem_switch(self):
         (self.root / "models" / "dem").mkdir()
@@ -350,7 +321,7 @@ class BothPipelinesInOneProcess(unittest.TestCase):
                     mod = importlib.import_module(f"pipelines.{band}_alt")
                     if band == "high":
                         # the real high_alt.load() up to the point where it would need weights: everything it imports resolves, the DEM folder is seen
-                        for name in ("pipelines.high_alt.ppt.preprocess", "pipelines.high_alt.timed", "pipelines.high_alt.ppt.search.pipeline"):
+                        for name in ("pipelines.high_alt.ppt.preprocess", "pipelines.high_alt.ppt.search.locate"):
                             sys.modules[name] = mock.MagicMock(name=name)
                         sys.modules["pipelines.high_alt.ppt.preprocess"].parse_steps = lambda s: tuple(s.split(","))
                         with contextlib.redirect_stderr(stdio.StringIO()):
@@ -361,7 +332,7 @@ class BothPipelinesInOneProcess(unittest.TestCase):
                 self.assertNotIn("GEOLOC_PREP_DEM", os.environ)
                 self.assertFalse(sys.modules["uav_prep.prep_v2"].DEM_ON)
                 if "high" in order:
-                    kw = sys.modules["pipelines.high_alt.timed"].TimedLocator.call_args.kwargs
+                    kw = sys.modules["pipelines.high_alt.ppt.search.locate"].Locator.call_args.kwargs
                     self.assertEqual(kw["dem_dir"], tmp + "/models/dem")      # high_alt has its DEM, by its own setting
 
     def test_low_then_high(self):

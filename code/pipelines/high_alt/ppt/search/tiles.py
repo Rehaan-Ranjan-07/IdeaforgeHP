@@ -2,7 +2,7 @@
 
 The coarse and fine CFOG scores are one number for the whole photo, so one strong ridge or road can carry a look-alike.
 Here the flattened photo is cut into grid x grid overlapping tiles (frac of the frame side each) and EVERY TILE IS SEARCHED
-ON ITS OWN over a wide window (+-search_m, 4 sigma in tile_cache_sigma; was 250 m) around the answer. Each tile's best match is a vote for where the drone
+ON ITS OWN over a wide window (+-search_m, 250 m) around the answer. Each tile's best match is a vote for where the drone
 is. At the true place most tiles vote for the same spot; at a look-alike only the tiles holding the shared feature do and
 the rest scatter (spatial verification / Hough voting, as in keypoint matching with SIFT + RANSAC).
 
@@ -20,30 +20,21 @@ from ..scoring import ps_sigma
 from .pipeline import localize_dense, reference_window
 
 TILE_GRID = 3          # 3 x 3 tiles
-TILE_FRAC = 0.50       # tile side = 50% of the frame side (neighbours overlap; tile_cache_sigma, was 45%)
-TILE_SEARCH_SIGMA = 4.0  # each tile searches +-4 sigma (PS sigma at the frame's height) around the answer (was +-250 m)
+TILE_FRAC = 0.45       # tile side = 45% of the frame side (neighbours overlap)
+TILE_SEARCH_M = 250.0  # each tile searches +-250 m around the answer
 TILE_TOL_SIGMA = 2.0   # a vote agrees if it lands within 2 PS sigma of the answer
 
 
-def tile_votes(frame, ref_sampler, est_ne, rot, gsd, max_off_nadir_deg=60.0, search_m=None,
+def tile_votes(frame, ref_sampler, est_ne, rot, gsd, max_off_nadir_deg=60.0, search_m=TILE_SEARCH_M,
                grid=TILE_GRID, frac=TILE_FRAC, min_fill=0.5):
     """Votes of the grid x grid tiles of the flattened frame (turned by rot deg) in a +-search_m window around est_ne.
     Returns a list of [dn, de, score, ratio]: tile vote minus est_ne (map-frame metres), tile peak score, peak / second."""
     from .area import features, flatten
-    from .pipeline import FLAT_CACHE, _cache_on, turned_features
     q, qm, uav = flatten(frame, gsd, max_off_nadir_deg)
-    if _cache_on() and FLAT_CACHE.turn_store(q) is not None:
-        # FAST tmpl_cache: the turned frame + CFOG of this turn were already made by a precise check (same call)
-        qq, mm, Q = turned_features(q, qm, uav, rot, 1.0, features)
-        if not mm.any():
-            return []
-    else:
-        qq, mm = _turn(q, qm, uav, rot, 1.0)
-        if not mm.any():
-            return []
-        Q = features(qq, mm)
-    if search_m is None:                      # tile_cache_sigma: +-4 sigma at the frame's height
-        search_m = TILE_SEARCH_SIGMA * float(ps_sigma(frame.h, frame.cam.fx))
+    qq, mm = _turn(q, qm, uav, rot, 1.0)
+    if not mm.any():
+        return []
+    Q = features(qq, mm)
     win = reference_window(frame, est_ne, gsd, search_m, max_off_nadir_deg)
     ref, rv = ref_sampler(win)
     if not np.any(rv):
@@ -83,14 +74,13 @@ def answer_consensus(frame_fn, ref_sampler, answer_ne, fine_m, rotations, max_of
     if not np.isfinite(Fa.h) or Fa.h < min_height_m:
         return dict(tile_cons=0.0, tile_n=0, tile_votes=[])
     gsd = Fa.h / Fa.cam.fx
-    from .area import FINE_SIGMA, features
+    from .area import features
     if anchor is not None:
         # FAST tile_reanchor: the height sweep's winner already gave this position + turn (its precise check, before the
         # tilt refinement) -> no new precise check
         est, rot = np.asarray(anchor[0], float), float(anchor[1])
     else:
-        fm = fine_m if fine_m else FINE_SIGMA * float(ps_sigma(Fa.h, Fa.cam.fx))   # tile_cache_sigma: 2 sigma
-        d = localize_dense(Fa, ref_sampler, tuple(np.asarray(answer_ne, float)), gsd, search_m=fm,
+        d = localize_dense(Fa, ref_sampler, tuple(np.asarray(answer_ne, float)), gsd, search_m=fine_m,
                            max_off_nadir_deg=max_off_nadir_deg, crop_test=False, rotations=rotations, scales=(1.0,),
                            feat=features, try_search="c2f")
         if not d.get("success"):

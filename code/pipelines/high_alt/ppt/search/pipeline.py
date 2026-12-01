@@ -29,107 +29,6 @@ class Frame:
     adapter: object       # geometry.FixedMountAdapter (problem-statement mounting)
 
 
-class FlatCache:
-    """FAST tmpl_cache (ideaforge_sobel3_tile_cache): the frame side of every check, computed once per photo.
-
-    Flattened at gsd = h / fx, output pixel (col, row) has the ground point h * ((col - col0) / fx, -(row - row0) / fx, 1)
-    (NED, relative to the drone): its camera ray, and so the source pixel, does not depend on h. The footprint window in
-    pixels, the 60 deg off-nadir mask (radius fx * tan 60 px) and the drone pixel do not depend on h either. So the
-    flattened frame is the SAME picture for the coarse search, the precise check, the re-check, every height-sweep
-    temperature, the tile votes and every fallback candidate (they only differ in h, i.e. in the MAP window's pixel size
-    and place). This cache keeps that picture and every turned copy of it with its CFOG features; only the map side
-    (window read, map CFOG, map FFTs) is computed per check.
-
-    Guards (else the normal computation runs): gsd must be h / fx (rel. 1e-9), no boresight, and the footprint window of
-    the call must have the cached window's pixel size and drone pixel (1e-6 px). Answers equal the uncached code up to
-    float rounding (the window/remap coordinates are computed from h-scaled metres)."""
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.key, self.win, self.q, self.qmask, self.turns = None, None, None, None, {}
-        self.hits = self.misses = self.turn_hits = self.turn_misses = 0
-
-    @staticmethod
-    def _key(frame: Frame, R, max_off_nadir_deg):
-        c = frame.cam
-        cam = (getattr(c, "model", ""), c.width, c.height, float(c.fx), float(c.fy), float(c.cx), float(c.cy),
-               tuple(float(v) for v in np.ravel(getattr(c, "dist", ()))))
-        return (id(frame.img), frame.img.shape, cam, np.asarray(R, float).tobytes(), float(max_off_nadir_deg))
-
-    def flat(self, frame: Frame, gsd: float, max_off_nadir_deg: float, R_bore=None):
-        """(q, qmask, win, from_cache) of the frame flattened at gsd (cached when the guards hold)."""
-        R = frame.adapter.R_nc(*frame.att, R_bore)
-        win = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg)
-        ok = (R_bore is None and frame.h > 0 and abs(gsd * frame.cam.fx / frame.h - 1.0) < 1e-9)
-        if ok:
-            key = self._key(frame, R, max_off_nadir_deg)
-            w = self.win
-            if (key == self.key and w is not None and (w.width, w.height) == (win.width, win.height)
-                    and abs(w.col0 - win.col0) < 1e-6 and abs(w.row0 - win.row0) < 1e-6):
-                self.hits += 1
-                return self.q, self.qmask, win, True
-        q, qmask = rectify(frame.img, frame.cam, R, frame.h, win, max_off_nadir_deg)
-        qmask &= (q > 0) if q.ndim == 2 else (q.max(-1) > 0)
-        if ok:
-            self.misses += 1
-            q.setflags(write=False)              # shared by every check of the photo: nothing may change it in place
-            self.key, self.win, self.q, self.qmask, self.turns = key, win, q, qmask, {}
-        return q, qmask, win, False
-
-    def turn_store(self, q):
-        """The turn dict (rot, scale, feature settings) -> (turned q, mask, CFOG) for q, or None if q is not the cached one."""
-        return self.turns if (q is not None and q is self.q) else None
-
-    def stats(self) -> dict:
-        return dict(flat_hits=self.hits, flat_misses=self.misses, turn_hits=self.turn_hits, turn_misses=self.turn_misses)
-
-
-FLAT_CACHE = FlatCache()
-
-
-def _cache_on() -> bool:
-    from .. import fast as _fast
-    return bool(_fast.ON.get("tmpl_cache"))
-
-
-def flat_frame(frame: Frame, gsd: float, max_off_nadir_deg: float = 60.0, R_bore=None):
-    """Flattened frame at gsd -> (q, qmask, win). Through FLAT_CACHE when tmpl_cache is on (same numbers)."""
-    if _cache_on():
-        q, qm, win, _ = FLAT_CACHE.flat(frame, gsd, max_off_nadir_deg, R_bore)
-        return q, qm, win
-    R = frame.adapter.R_nc(*frame.att, R_bore)
-    win = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg)
-    q, qmask = rectify(frame.img, frame.cam, R, frame.h, win, max_off_nadir_deg)
-    qmask &= (q > 0) if q.ndim == 2 else (q.max(-1) > 0)
-    return q, qmask, win
-
-
-def turned_features(q, qmask, uav_px, rot, sc, feat, n_orient=9, sigma_grad=1.0, sigma_space=2.5):
-    """(turned q, turned mask, CFOG) of the flattened frame; cached per (turn, scale, feature settings) when q is the
-    cached flattened frame (tmpl_cache). The same calls as match_dense's tries, so the same numbers."""
-    from ..matching.dense import _turn, cfog
-    feat = feat or cfog
-    store = FLAT_CACHE.turn_store(q) if _cache_on() else None
-    key = (round(float(rot), 9), round(float(sc), 9), id(feat), int(n_orient), float(sigma_grad), float(sigma_space),
-           round(float(uav_px[0]), 6), round(float(uav_px[1]), 6))
-    if store is not None and key in store:
-        FLAT_CACHE.turn_hits += 1
-        return store[key]
-    qq, mm = _turn(q, qmask, uav_px, rot, sc)
-    Q = feat(qq, mm, n_orient, sigma_grad, sigma_space)
-    if store is not None:
-        FLAT_CACHE.turn_misses += 1
-        store[key] = (qq, mm, Q)
-    return qq, mm, Q
-
-
-def cfog_default():
-    from ..matching.dense import cfog
-    return cfog
-
-
 def reference_window(frame: Frame, prior_ne, gsd, search_m, max_off_nadir_deg, R_bore=None) -> Window:
     """Map-frame window covering the (observed-attitude) footprint around the prior, plus margin."""
     R = frame.adapter.R_nc(*frame.att, R_bore)
@@ -197,7 +96,9 @@ def localize_dense(frame: Frame, ref_sampler, prior_ne, gsd: float, search_m: fl
         if ref_cache is not None:
             ref_cache.update(win=ref_win, img=ref_img, valid=ref_valid)
     R = frame.adapter.R_nc(*frame.att, R_bore)
-    q, qmask, win = flat_frame(frame, gsd, max_off_nadir_deg, R_bore)   # FAST tmpl_cache: once per photo
+    win = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg)
+    q, qmask = rectify(frame.img, frame.cam, R, frame.h, win, max_off_nadir_deg)
+    qmask &= (q > 0) if q.ndim == 2 else (q.max(-1) > 0)
     out = dict(method="ppt", matcher="dense", success=False)
     # map-side features + FFTs ONCE per photo, shared by the search, the crop test and the block matches (they each
     # recomputed them before: ~6% of the time; same numbers)
@@ -209,13 +110,8 @@ def localize_dense(frame: Frame, ref_sampler, prior_ne, gsd: float, search_m: fl
                               float(np.hypot(dense_kw.get("sigma_grad", 1.0), dense_kw.get("ref_blur", 0.0))),
                               dense_kw.get("sigma_space", 2.5))
         dense_kw["ref_fft"] = RefFFT(dense_kw["Rdesc"], ref_valid)
-    turned = None
-    if _cache_on() and FLAT_CACHE.turn_store(q) is not None:   # FAST tmpl_cache: turned copies + CFOG once per photo
-        _f, _no, _sg, _ss = (dense_kw.get("feat") or cfog_default(), dense_kw.get("n_orient", 9),
-                             dense_kw.get("sigma_grad", 1.0), dense_kw.get("sigma_space", 2.5))
-        turned = lambda rot, sc: turned_features(q, qmask, win.origin_px, rot, sc, _f, _no, _sg, _ss)  # noqa: E731
     m = match_dense(q, qmask, ref_img, ref_valid, win.origin_px, rotations, scales, search=try_search,
-                    deadline=deadline, turned=turned, **dense_kw)
+                    deadline=deadline, **dense_kw)
     late = lambda: deadline is not None and time.perf_counter() > deadline  # noqa: E731
     if m is None:
         return out

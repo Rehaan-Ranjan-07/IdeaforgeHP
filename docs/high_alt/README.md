@@ -1,8 +1,9 @@
 # High-altitude pipeline (alt >= 500 m)
 
-Source: the "sobel3 / tile cache / sigma" package of the high-altitude method (its own README files: `README.md`, `README_CACHE.md`,
-`README_FAST.md`, `README_TILE_CACHE_SIGMA.md`). That package says it has not yet been run on a GPU or on real frames; neither has this
-port. Licences of everything below are **TO CONFIRM**.
+Source: the "sobel3 / tile / fast" package of the high-altitude method (`ideaforge_sobel3_tile_fast`, its own README files: `README.md`,
+`README_FAST.md`), the reference version of the high-altitude method. Its README reports 0.847 on the Rajasthan 290 development set with the tile rule
+and 1.75 s per frame on a GPU; neither has been reproduced on the Jetson, and neither has been run on real frames with this port. The later
+packages (frame cache `tmpl_cache`, fallback to coarse ranks 2..4, sigma-sized windows) are not part of the pipeline. Licences of everything below are **TO CONFIRM**.
 
 ## Map preparation (`code/map_prep/highalt_*.py`)
 
@@ -34,10 +35,10 @@ WGS84; confidence = the tile vote's share of agreeing tiles) or `None` (no_match
 with `alt >= 500` to it (`common.pipelines.BANDS`).
 
 Per frame: read the 16-bit frame, `Preprocessor` (Restormer, MaDCoW + Wallis, mapped back to the raw grid), then the source package's `Locator`:
-coarse CFOG (Sobel 3) FFT search over the +-5 km square around `lat_sc` / `lon_sc`, precise check (+-2 sigma, 11 turns), +-8 sigma re-check, tilt
-refinement with DEM terrain, height sweep (10 to 50 C), 3 x 3 tile vote (answer iff at least 4 of 9 tiles land within 2 sigma), and when rank 1 is
-refused, coarse ranks 2 to 4 with a quick tile vote first. Every setting is in `constants.json` (`run_tile_sh` = what the source's run script passed,
-`run_frame_defaults` = what its defaults gave for the rest). Sigma is `sqrt(8^2 + (3 h / fx)^2)` from the row's own `alt` and intrinsics.
+coarse CFOG (Sobel 3) FFT search over the +-5 km square around `lat_sc` / `lon_sc`, precise check of coarse rank 1 (+-60 m, 11 turns), +-250 m re-check, tilt
+refinement with DEM terrain, height sweep (10 to 50 C), 3 x 3 tile vote (answer iff at least 4 of 9 tiles land within 2 sigma). When rank 1 is refused the frame is
+no match: there is no fallback to coarse ranks 2 to 4. Every setting is in `constants.json` (`run_tile_sh` = what the source's run script passed,
+`run_frame_defaults` = what its defaults gave for the rest). The tile vote's tolerance is 2 sigma, sigma = `sqrt(8^2 + (3 h / fx)^2)` from the row's own `alt` and intrinsics.
 
 Layout: `ppt/` is the source package's core, moved (its imports are relative, so it is `pipelines.high_alt.ppt` and can never meet the other package
 called `ppt`, `third_party/newprep/dem/ppt`; `tests/test_high_alt_pipeline.py` imports both in one interpreter).
@@ -57,12 +58,12 @@ height gate and no terrain in the tilt refinement; it does not fail.
 
 ### Per-image rule
 Audited: the only state that outlives a frame is read-only (map reader, DEM tiles, weights) or a pure function of its key (Gaussian kernels, log-Gabor
-banks, device choice, speed flags, the CFOG kernel). The frame cache `FLAT_CACHE` is per photo: reset at the start of `locate_area` and after every frame.
+banks, device choice, speed flags, the CFOG kernel); the package keeps no frame cache.
 `tests/test_high_alt_pipeline.py` fails if a new module-level mutable appears. Nothing is written outside `/tmp` at serve.
 
-### Time guard
-The source has no time limit of its own. `timed.TimedLocator` leaves a fallback candidate out when the time left cannot cover a chain as long as everything
-the frame has used so far (budget 0.85 x 30 s, `serve.time_budget_fraction`). It only looks at this frame's clock. The threshold is a guess to tune on the Jetson.
+### Time
+The package's Locator has no time limit of its own and one chain per frame (no fallback candidates), so the Localizer adds no guard; `max_seconds` of
+`localize_one` is part of the pipeline interface and is not used here. The speed on the Orin NX is not measured.
 
 ### Weights and data expected
 `/data/models/thermal/restormer_thermal_merged.pth` (the low-altitude thermal weight, the same file), `/data/models/dem/*.tif` (optional, see above),

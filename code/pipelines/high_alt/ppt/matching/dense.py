@@ -300,7 +300,6 @@ def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), s
     if not np.any(rmask) or not np.any(qmask):
         return None
     deadline = kw.pop("deadline", None)    # perf_counter() time: stop trying further turns / scales after it
-    turned = kw.pop("turned", None)        # FAST tmpl_cache: fn(rot, sc) -> (turned q, mask, CFOG), cached per photo
     import time as _time
     # map descriptor once; ref_blur softens the (sharper) map to the heat camera's sharpness first
     # NOT kw.setdefault(..., f()): setdefault evaluates f() even when the caller passed the value (wasted work)
@@ -319,11 +318,8 @@ def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), s
         nonlocal best
         if deadline is not None and best is not None and _time.perf_counter() > deadline:
             return -np.inf                 # out of time: keep the best try so far
-        if turned is not None:
-            qq, mm, Q = turned(rot, sc)
-        else:
-            qq, mm = _turn(q, qmask, uav_px, rot, sc)
-            Q = feat(qq, mm, kw.get("n_orient", 9), kw.get("sigma_grad", 1.0), kw.get("sigma_space", 2.5))
+        qq, mm = _turn(q, qmask, uav_px, rot, sc)
+        Q = feat(qq, mm, kw.get("n_orient", 9), kw.get("sigma_grad", 1.0), kw.get("sigma_space", 2.5))
         m = match_translation(qq, mm, ref, rmask, **dict(kw, Qdesc=Q))
         if m is None:
             return -np.inf
