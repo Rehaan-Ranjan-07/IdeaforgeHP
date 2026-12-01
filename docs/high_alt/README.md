@@ -58,12 +58,26 @@ height gate and no terrain in the tilt refinement; it does not fail.
 
 ### Per-image rule
 Audited: the only state that outlives a frame is read-only (map reader, DEM tiles, weights) or a pure function of its key (Gaussian kernels, log-Gabor
-banks, device choice, speed flags, the CFOG kernel); the package keeps no frame cache.
+banks, device choice, speed flags, the CFOG kernel, the coarse search's GPU duty); the package keeps no frame cache.
 `tests/test_high_alt_pipeline.py` fails if a new module-level mutable appears. Nothing is written outside `/tmp` at serve.
 
 ### Time
 The package's Locator has no time limit of its own and one chain per frame (no fallback candidates), so the Localizer adds no guard; `max_seconds` of
 `localize_one` is part of the pipeline interface and is not used here. The speed on the Orin NX is not measured.
+
+### GPU pacing of the coarse search
+The coarse scoring loop (`ppt/search/area.py` `score_map_gpu_t`, and the map spectra before it) is seconds of unbroken full-grid FFTs and
+multiply-accumulates. On the test Orin NX (15 W mode) that sustained GPU memory traffic resets the board about one second into the loop, on the first
+high-altitude frame of every run. A plain 512 MB tensor copy in a loop, with none of our code, resets it the same way; a compute-only GPU load does not;
+and the same frame answers correctly when the GPU is held to about half load. `ppt/pace.py` therefore rests the GPU inside that loop: after each FFT
+and each multiply-accumulate it waits for the queued work and sleeps so that the GPU works for `constants.json` `serve.coarse_gpu_duty` of the wall
+time. It only waits and sleeps, so answers are the same at every value; the cost is time.
+
+- `0.5` (the value set): the GPU rests as long as it works, the load level that survived on the test board; the scoring loop takes about twice as long.
+- `1.0`: not paced (no synchronisation, no sleep), the source package's behaviour.
+
+Not yet measured: whether `0.5` is enough on the test board, the time it adds per frame, and whether a board without the fault needs it at all. If
+the evaluation board does not need it, `1.0` is the faster setting.
 
 ### Weights and data expected
 `/data/models/thermal/restormer_thermal_merged.pth` (the low-altitude thermal weight, the same file), `/data/models/dem/*.tif` (optional, see above),

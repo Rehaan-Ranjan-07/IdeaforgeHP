@@ -52,6 +52,66 @@ class Settings(unittest.TestCase):
                                            ).replace("any prep_v2 state", ""))
 
 
+    def test_the_coarse_gpu_duty_is_a_share_of_the_time(self):
+        """serve.coarse_gpu_duty paces the coarse scoring loop on the GPU (ppt/pace.py). 1.0 = not paced."""
+        from pipelines.high_alt.ppt import pace
+        duty = float(CONSTANTS["serve"]["coarse_gpu_duty"])
+        self.assertTrue(pace.MIN_DUTY <= duty <= 1.0, duty)
+
+
+class CoarsePacing(unittest.TestCase):
+    """ppt/pace.py with a scripted clock: the Pacer only waits and sleeps, by this call's own clock."""
+
+    def pacer(self, duty, on_gpu=True):
+        from pipelines.high_alt.ppt.pace import Pacer
+        self.now, self.slept, self.syncs = [100.0], [], []
+
+        def sleep(seconds):
+            self.slept.append(seconds)
+            self.now[0] += seconds
+        return Pacer(on_gpu, duty=duty, sync=lambda: self.syncs.append(self.now[0]), clock=lambda: self.now[0], sleep=sleep)
+
+    def work(self, p, seconds):
+        self.now[0] += seconds
+        p.step()
+
+    def test_half_duty_rests_as_long_as_the_gpu_worked(self):
+        p = self.pacer(0.5)
+        self.work(p, 0.08)
+        self.work(p, 0.02)
+        self.assertEqual(len(self.syncs), 2)                               # the queued work is waited for before every rest
+        self.assertEqual(len(self.slept), 2)
+        self.assertAlmostEqual(self.slept[0], 0.08)
+        self.assertAlmostEqual(self.slept[1], 0.02)                        # the rest is not counted as work for the next step
+
+    def test_quarter_duty_rests_three_times_as_long(self):
+        p = self.pacer(0.25)
+        self.work(p, 0.04)
+        self.assertAlmostEqual(self.slept[0], 0.12)
+
+    def test_off_means_no_wait_and_no_sleep(self):
+        for p in (self.pacer(1.0), self.pacer(0.5, on_gpu=False)):
+            self.work(p, 0.5)
+            self.assertEqual((self.syncs, self.slept), ([], []))
+
+    def test_the_module_default_is_not_paced_and_bad_values_are_refused(self):
+        from pipelines.high_alt.ppt import pace
+        with mock.patch.dict(pace.PACE, {"coarse_gpu_duty": 1.0}):
+            self.assertEqual(pace.Pacer(True).rest, 0.0)                   # scripts and tests that never call set_duty: not paced, torch not needed
+            self.assertEqual(pace.set_duty(0.5), 0.5)
+            self.assertEqual(pace.Pacer(True, sync=lambda: None).rest, 1.0)
+            for bad in (0.0, 0.01, 1.5, -1.0, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    pace.set_duty(bad)
+            self.assertEqual(pace.PACE["coarse_gpu_duty"], 0.5)            # a refused value changes nothing
+
+    def test_the_paced_code_is_the_coarse_scoring_loop_and_the_map_spectra(self):
+        tree = ast.parse((PKG / "ppt" / "search" / "area.py").read_text())
+        paced = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+                 and any(isinstance(n, ast.Call) and getattr(n.func, "id", "") == "Pacer" for n in ast.walk(f))}
+        self.assertEqual(paced, {"ref_spectra_gpu", "score_map_gpu_t"})
+
+
 class StaticImports(unittest.TestCase):
     def py_files(self):
         return sorted(PKG.rglob("*.py")) + [CODE / "uav_prep" / "newprep_dem.py"]
@@ -107,6 +167,7 @@ class PerImageState(unittest.TestCase):
     AUDITED = {
         "ppt/device.py": {"_DEVICE"},                      # which device torch uses: fixed per process
         "ppt/fast.py": {"ON"},                             # the speed flags: set once at start-up
+        "ppt/pace.py": {"PACE"},                           # the coarse search's GPU duty: set once at start-up; it changes time, never an answer
         "ppt/matching/dense.py": {"EDGE", "EDGE_DEFAULT"},   # the CFOG kernel: set once by the Locator constructor (the default is a constant)
         "ppt/matching/descriptors.py": {"_PC_CACHE", "DESCRIPTORS", "MIND_OFFSETS"},   # _PC_CACHE: log-Gabor banks by shape, a pure function of its key
         "ppt/maps/geo.py": {"GEOD"},                       # a geodesic calculator: no state
@@ -215,6 +276,13 @@ class Wiring(unittest.TestCase):
         from pipelines.high_alt.ppt import fast
         self.assertEqual(fast.tag(), ",".join(k for k in fast.FLAGS if fast.ON.get(k)))
         self.assertTrue(all(fast.ON[k] for k in fast.FLAGS))               # "all"
+
+    def test_the_coarse_gpu_duty_is_set_at_start_up_and_logged(self):
+        from pipelines.high_alt.ppt import pace
+        with mock.patch.dict(pace.PACE, {"coarse_gpu_duty": 1.0}):
+            _, err = self.load()
+            self.assertEqual(pace.PACE["coarse_gpu_duty"], CONSTANTS["serve"]["coarse_gpu_duty"])
+            self.assertIn(f"coarse GPU duty {CONSTANTS['serve']['coarse_gpu_duty']:g}", err)
 
     def test_no_dem_file_is_a_soft_fallback(self):
         _, err = self.load()
