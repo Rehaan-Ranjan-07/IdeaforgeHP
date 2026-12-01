@@ -42,12 +42,18 @@ python3 scripts/check_guidelines.py
 ## Regression tests (pytest)
 
 `.github/workflows/tests.yml` (job `pytest`) runs `python -m pytest` on every PR
-into `jetson` and `gpu`. The suite is CPU only (numpy and OpenCV, see
-`requirements-ci.txt`) and protects the **behaviour** of the low-altitude code: the
-answer rule, the multi-crop vote, CFOG, camera/scoring geometry, protocol parsing,
-whitening, map tile geometry and the serve protocol. It compares the code with
-golden outputs produced from the original bundle code (`tests/golden/README.md`).
-It does not run anything that needs torch, a GPU, weights or the map.
+into `jetson` and `gpu`. The suite is CPU only (numpy, OpenCV, scipy, pyproj and
+rasterio, see `requirements-ci.txt`) and protects the **behaviour** of both pipelines.
+Low altitude: the answer rule, the multi-crop vote, CFOG, camera/scoring geometry,
+protocol parsing, whitening, map tile geometry and the serve protocol. High altitude
+(alt >= 500 m): the sigma-sized windows, the 4/9 tile vote and its fallback gate, the
+height sweep, scoring bands, CFOG Sobel-3 and dense matching, camera and rectify
+geometry, the map reader and cache, the DEM gate, and the whole per-frame Locator on a
+small synthetic scene (CPU), plus the 30 s guard and the per-image rule (the same
+frames in another order give the same answers). It compares the code with golden
+outputs produced from the original code (`tests/golden/README.md`,
+`tests/golden/highalt/README.md`). It does not run anything that needs torch, a GPU,
+weights, the real map or real frames.
 
 ```
 python -m venv .venv && . .venv/bin/activate

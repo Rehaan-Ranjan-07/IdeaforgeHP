@@ -43,5 +43,5 @@ raises). The altitude dispatch did not exist in the original bundle, so this one
 
 ## Changing them
 
-Only for an intended behaviour change: `python scripts/update_golden.py --accept-behaviour-change`, review the diff, and justify each
+Only for an intended behaviour change: `python scripts/update_golden.py --accept-behaviour-change` (it also rewrites `tests/golden/highalt/`, see its README), review the diff, and justify each
 changed file in the PR. Total size must stay under 2 MB (checked by the tests).
