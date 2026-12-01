@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Optional preprocessing (kit interface/SPEC.md section 4). No arguments.
+
+Reads /data/map (read-only), /data/code and /data/models; writes
+/data/preprocess, including the log /data/preprocess/preprocess.log.
+Must be fully automatic. Skeleton: only writes the log.
+"""
+import os
+import sys
+import time
+
+MAP = os.environ.get("MAP_DIR", "/data/map")
+OUT = os.environ.get("PREPROCESS_DIR", "/data/preprocess")
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    with open(os.path.join(OUT, "preprocess.log"), "a") as log:
+        def say(msg):
+            line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
+            print(line, file=log, flush=True)
+            print(line, file=sys.stderr, flush=True)
+        say(f"preprocess start; map={MAP}")
+        say("skeleton: nothing to do")
+        say("preprocess done")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

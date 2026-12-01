@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Entry point: `run serve` (kit interface/SPEC.md section 3).
+
+Skeleton: prints READY, then answers every metadata row with no_match.
+The pipeline replaces `answer`. Each answer may use only that image, its
+metadata row, the map, our files and the preprocessing output.
+"""
+import csv
+import io
+import sys
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def answer(row):
+    """Return (status, lat, lon, confidence) for one metadata row."""
+    return "no_match", "", "", ""
+
+
+def serve():
+    # Start-up (untimed, 10 min limit): load models and /data/preprocess here.
+    print("READY", flush=True)
+    header = sys.stdin.readline()
+    if not header:
+        return
+    names = next(csv.reader([header]))
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        row = dict(zip(names, next(csv.reader([line]))))
+        name = row.get(names[0], "")
+        try:
+            status, lat, lon, conf = answer(row)
+        except Exception as exc:  # never crash: a crash restarts the container
+            log(f"error on {name}: {exc!r}")
+            status, lat, lon, conf = "no_match", "", "", ""
+        out = io.StringIO()
+        csv.writer(out, lineterminator="").writerow(
+            ["RESULT", name, status, lat, lon, conf])
+        print(out.getvalue(), flush=True)
+
+
+def main():
+    if sys.argv[1:] != ["serve"]:
+        log("usage: run serve")
+        return 2
+    serve()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
