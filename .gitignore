@@ -32,8 +32,9 @@ uav-geoloc-base*.tar.gz
 /preprocess/
 
 # --- Compiled inference artefacts. An engine is tied to the GPU and the
-#     TensorRT version that built it, so it is never portable and never
-#     shipped: engines are built during the serve start-up, into /tmp.
+#     TensorRT version that built it. Never commit one. Prebuilt Orin NX
+#     engines may be added to models/ at submission time (at our own risk),
+#     with a fallback that builds into /tmp during serve start-up.
 *.engine
 *.plan
 *.trt
