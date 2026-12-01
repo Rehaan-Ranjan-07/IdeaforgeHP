@@ -53,12 +53,13 @@ class Localizer:
         c = self.c = json.load(open(os.path.join(HERE, "constants.json")))
         t, d = c["run_tile_sh"], c["run_frame_defaults"]
         from map_prep import highalt_prep
-        from pipelines.high_alt.ppt import fast
+        from pipelines.high_alt.ppt import fast, pace
         from pipelines.high_alt.ppt.preprocess import Preprocessor, parse_steps
         from pipelines.high_alt.ppt.search.locate import Locator
 
         maps = highalt_prep.used_maps()                       # the verified 0.56 m maps of the map preparation (raises if it has not run)
         fast.set_flags(t["fast"])
+        duty = pace.set_duty(c["serve"].get("coarse_gpu_duty", 1.0))   # share of the time the GPU works in the coarse scoring loop (1.0 = not paced)
         steps = parse_steps(t["preprocess"])
         self.pre = Preprocessor(steps) if steps else None
         # This pipeline's own DEM setting: the folder below /data/models. It never reads or sets GEOLOC_PREP_DEM or any prep_v2 state.
@@ -73,7 +74,8 @@ class Localizer:
             map_offset_ne=d["map_offset_ne"], height_temps_c=tuple(float(v) for v in t["height_temps_c"]), coarse_only=d["coarse_only"],
             no_fine=d["no_fine"], fine_stage=None if t["fine_stage"] == "auto" else t["fine_stage"], trace=False, map_cache=t["map_cache"],
             dem_gate="demgate" in steps)
-        _log(f"high_alt ready: {len(maps)} map file(s), DEM {'on' if dem_dir else 'off'}, preprocessing {','.join(steps) or 'none'}, fast {fast.tag()}")
+        _log(f"high_alt ready: {len(maps)} map file(s), DEM {'on' if dem_dir else 'off'}, preprocessing {','.join(steps) or 'none'}, fast {fast.tag()}, "
+             f"coarse GPU duty {duty:g}")
         return self
 
     def localize_one(self, image_path, meta, max_seconds=None):

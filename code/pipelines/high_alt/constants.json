@@ -1,5 +1,5 @@
 {
-  "_note": "Every setting of the high-altitude package's validated run. run_tile_sh = what run_tile.sh passed to scripts/run_frame.py; run_frame_defaults = what that script's own defaults gave for everything run_tile.sh left out. serve = what serving adds: the DEM folder below /data/models (this pipeline's own DEM setting; it never reads GEOLOC_PREP_DEM). Constants stay fixed during the evaluation run; tuning later = edit numbers here only.",
+  "_note": "Every setting of the high-altitude package's validated run. run_tile_sh = what run_tile.sh passed to scripts/run_frame.py; run_frame_defaults = what that script's own defaults gave for everything run_tile.sh left out. serve = what serving adds: the DEM folder below /data/models (this pipeline's own DEM setting; it never reads GEOLOC_PREP_DEM) and coarse_gpu_duty, the share of the wall time the GPU works inside the coarse scoring loop (ppt/pace.py; 1.0 = not paced; it changes the time of a frame, never its answer). Constants stay fixed during the evaluation run; tuning later = edit numbers here only.",
   "run_tile_sh": {
     "area_radius_m": 5000.0,
     "edge_ksize": 3,
@@ -21,6 +21,7 @@
     "coarse_only": false
   },
   "serve": {
-    "dem_folder": "dem"
+    "dem_folder": "dem",
+    "coarse_gpu_duty": 0.5
   }
 }

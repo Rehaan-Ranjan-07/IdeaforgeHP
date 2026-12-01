@@ -23,6 +23,7 @@ import numpy as np
 from ..matching.dense import RefFFT, _turn, cfog, match_translation
 from .pipeline import Frame, crop_from_state, finish_from_state, localize_dense, reference_window
 from .. import fast as _fast
+from ..pace import Pacer
 from ..photo.rectify import footprint_window, rectify
 
 
@@ -287,12 +288,14 @@ def ref_spectra_gpu(R, rmask):
     from ..matching.dense import fast_len
     P = (fast_len(H), fast_len(W))         # FFT size: zero-padded to 2/3/5/7 factors (awkward sizes were up to 7x slower)
     FR, E = [], torch.zeros((H, W), device=dev)
+    pacer = Pacer(dev == "cuda")           # serving: rest the GPU between the full-grid FFTs (ppt/pace.py; same numbers)
     for c in range(Rt.shape[-1]):
         x = Rt[..., c]
         x = (x - (x * rm).sum() / n) * rm
         E += x * x
         FR.append(torch.fft.rfft2(x, s=P))
         del x
+        pacer.step()
     out = dict(FR=FR, FE=torch.fft.rfft2(E, s=P), FM=torch.fft.rfft2(rm, s=P), H=H, W=W, P=P)
     del E, rm
     return out
@@ -502,6 +505,9 @@ def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
     FRc = spec["FRc"]
     best = torch.full((H, W), -1.0, device=dev)
     best_tag = torch.full((H, W), -1, dtype=torch.int16, device=dev)
+    # serving: rest the GPU after every full-grid FFT and every multiply-accumulate (ppt/pace.py, constants.json serve.coarse_gpu_duty). It only
+    # waits and sleeps, so the scores are the same; without it this loop is seconds of unbroken memory traffic, which resets the test Orin NX.
+    pacer = Pacer(dev == "cuda")
     for j, (Qz, qmf, tag, uxy, band, n_q, e_q) in enumerate(templates):
         h, w = qmf.shape
         if n_q < 50 or h > H or w > W:
@@ -509,15 +515,19 @@ def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
         acc = None
         for c in range(Qz.shape[-1]):
             FQ = _rfft2_small(Qz[..., c].contiguous(), HP, WP)
+            pacer.step()
             if acc is None:
                 acc = FQ.mul_(FRc[c])
             else:
                 acc.addcmul_(FRc[c], FQ)
             del FQ
+            pacer.step()
         acc = torch.conj_physical_(acc)
         Fm = _rfft2_small(qmf, HP, WP).conj()
+        pacer.step()
         inv = torch.fft.irfft2(torch.stack([acc, spec["FE"] * Fm, spec["FM"] * Fm]), s=(HP, WP))[:, : H - h + 1, : W - w + 1]
         del acc, Fm
+        pacer.step()
         num, e_r, ov = inv[0], inv[1], inv[2] / n_q
         sc = num / torch.sqrt((e_q * e_r).clamp(min=1e-9))
         sc.masked_fill_(ov < min_overlap, -1.0)
