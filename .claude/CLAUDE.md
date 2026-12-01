@@ -2,7 +2,7 @@
 
 Guidance for Claude Code in this repository. Sources of truth, in order: the **ideaForge End-Term Submission Guidelines** (PDF), the organiser clarifications of 30 Nov 2026 ("End-term rules: clarifications for all teams" and the End-term FAQ, which replace earlier answers in team threads), and the kit interface document `interface/SPEC.md`, which is the contract for how the solution is run. If anything here or in the repo disagrees with them, they win. The updated kit (interface document, freeze tool, evaluation harness, x86_64 base image) and the GPU-server specs are due by **4 Dec 2026**; re-check this file when they arrive.
 
-The organisers' kit lives outside the repo (`../team_kit`; a local `kit/` copy is gitignored). Never commit the kit itself (harness, base images, freeze tool, interface docs) and never recreate it here. Its starter files are meant to be adapted into our own folders (for example `docker/jetson/`), and `scripts/kit.sh` wraps its tools.
+The organisers' kit code that the setup needs is vendored unmodified under `organiser_kit/` (harness, freeze tool, interface document, base-image tooling; `organiser_kit/README_REPO.md` says what is in it). This replaces the old rule never to commit the kit: a fresh Jetson must get from `git clone` to a harness run from the repo alone. `tests/test_organiser_kit.py` pins the sha256 of every vendored file, so do not edit them; when ideaForge publishes the updated kit (due 4 Dec 2026), replace the folder wholesale and update the pins. The base image tar, built images, build caches, exported tars, the assets (weights, maps, datasets) and the frozen images stay out of git. From `frozen/` only the generated hashes are committed (see "Freeze record" below). Do not name the folder `kit/` (the guideline check forbids a tracked `kit/`). The kit's starter files were adapted into our own folders (for example `docker/jetson/`), and `scripts/kit.sh` wraps its tools.
 
 Team code: **5624**. Today's end-term work targets the UAV Visual Geo-Localisation Challenge.
 
@@ -134,7 +134,11 @@ code/
 
 ## Testing on the Jetson
 
-Test on the Orin NX 16 GB in 15 W mode (`sudo nvpmodel -m 2`). The organisers' kit lives outside the repo; `scripts/kit.sh` wraps it (`check-base`, `build-jetson`, `sample`, `smoke`, `eval`, `freeze`; `KIT_DIR` points at the kit). The image is built from `docker/jetson` `FROM` the published base. Per test run: every image under 30 s, peak memory within 16 GB shared, no crashes or restarts, answers independent of image order (`--shuffle`), preprocessing run through the harness `--run-preprocess` and its time and output size recorded. Weights, maps, datasets, engines, `runs/` outputs and `frozen/` are never committed.
+Test on the Orin NX 16 GB in 15 W mode (`sudo nvpmodel -m 2`). `scripts/kit.sh` wraps the vendored kit in `organiser_kit/` (`load-base`, `check-base`, `build-jetson`, `sample`, `smoke`, `eval`, `freeze`; `KIT_DIR` overrides the kit, `ASSETS` points at the assets folder). On a fresh Jetson follow `docs/JETSON_SETUP.md`; `scripts/jetson_check.sh` is the read-only readiness check. The image is built from `docker/jetson` `FROM` the published base. Per test run: every image under 30 s, peak memory within 16 GB shared, no crashes or restarts, answers independent of image order (`--shuffle`), preprocessing run through the harness `--run-preprocess` and its time and output size recorded. Weights, maps, datasets, engines and `runs/` outputs are never committed; of `frozen/` only `freeze.json` and `FREEZE_VALUE.txt` are.
+
+## Freeze record
+
+`scripts/kit.sh freeze` runs the kit's `tools/freeze.py` and then writes `frozen/FREEZE_VALUE.txt` (the sha256 of `frozen/freeze.json`, the freeze value). Commit those two files, and only those, through a PR: `freeze.json` holds the digests of `solution.tar` and of the image(s), the base chain ID, the storage sizes and our declarations, with no paths. `solution.tar`, `image.tar` and `preprocess_image.tar` never go into git (`.gitignore` keeps them out and `scripts/check_guidelines.py` fails if one is tracked, or if the two committed files are malformed or disagree). Anyone holding the delivered `frozen/` folder verifies it against the repo with `scripts/kit.sh freeze-check` (it reads the committed value). A rebuilt image almost always has a different digest, so a re-freeze means a new `freeze.json`, a new value and a new PR.
 
 ## Open items (check the 4 Dec kit and Discord)
 
@@ -143,7 +147,7 @@ GPU-server specs and time limits; the x86_64 base image; the updated freeze tool
 ## Repo notes
 
 - Do not commit weights, maps, datasets, images, archives or engines (see `.gitignore`); `scripts/check_guidelines.py` and CI (`.github/workflows/guidelines.yml`) enforce the basics.
-- The mid-term setup (env-only image, kit harness, evidence/) was removed; the end-term uses the kit interface again, but kit files are not tracked here.
+- The mid-term setup (env-only image, kit harness, evidence/) was removed; the end-term uses the kit interface again, and the kit code it needs is vendored in `organiser_kit/`.
 - Checks: `python3 -m unittest discover tests` and `python3 scripts/check_guidelines.py`.
 
 ## CI tests

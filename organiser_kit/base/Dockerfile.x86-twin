@@ -1,0 +1,43 @@
+# Development twin of Dockerfile.jp6-base for x86_64 PCs with an NVIDIA GPU.
+#
+# Same Ubuntu (22.04), Python (3.10), CUDA (12.6), cuDNN (9.3) and
+# TensorRT (10.3, with trtexec, Python bindings and headers), from the same
+# versions.env. Like the base, it carries no ML or vision libraries:
+# build starter/Dockerfile on top of it for PyTorch + OpenCV. What differs
+# from the Orin: the GPU (speed, memory), and TensorRT engines, which are
+# NOT portable to the Orin. Never use this image for a submission. It
+# exists so that teams without a Jetson can develop.
+ARG CUDA_BASE_X86=nvidia/cuda:12.6.3-devel-ubuntu22.04
+FROM ${CUDA_BASE_X86}
+
+ARG X86_DEBS
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-pip python3-dev ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# cuDNN and TensorRT at the announced versions, from NVIDIA's CUDA apt
+# repo. Static libraries are deleted in the same layer, as in the base.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends --allow-downgrades ${X86_DEBS} \
+    && find /usr/lib/x86_64-linux-gnu/ -name '*_static*.a' ! -name libcudart_static.a -delete \
+    && rm -rf /var/lib/apt/lists/* && for i in 1 2 3; do timeout 120 ldconfig && break; done
+
+ENV CUDA_HOME=/usr/local/cuda \
+    PATH=/usr/local/cuda/bin:/usr/src/tensorrt/bin:${PATH}
+
+COPY first_boot_check.py /opt/base/first_boot_check.py
+
+RUN python3 -c "import tensorrt; print('tensorrt', tensorrt.__version__)" \
+    && nvcc --version | tail -2
+
+LABEL org.opencontainers.image.title="uav-geoloc-base-x86-twin" \
+      org.opencontainers.image.description="x86_64 development twin of the Inter IIT base image. Not for submission."
+
+ENTRYPOINT []
+CMD ["/bin/bash"]

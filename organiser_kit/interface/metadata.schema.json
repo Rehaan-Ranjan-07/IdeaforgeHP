@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One row of dataset/metadata.csv (v2)",
+  "description": "Columns as shipped with the development set. In the serve protocol, the evaluation sends the same row on stdin, without the *_gtruth columns. Angles are in degrees.",
+  "type": "object",
+  "required": ["filename", "lat_sc", "lon_sc", "alt", "yaw", "pitch", "roll", "cam_fx", "cam_fy", "cam_cx", "cam_cy"],
+  "properties": {
+    "filename":           {"type": "string", "description": "image file in dataset/images/"},
+    "lat_sc":             {"type": "number", "minimum": -90, "maximum": 90, "description": "search center. The true position is within 5 km of it. In the development set, it is equal to the ground truth."},
+    "lon_sc":             {"type": "number", "minimum": -180, "maximum": 180},
+    "lat_gtruth":         {"type": "number", "description": "development set only: UAV GPS latitude"},
+    "lon_gtruth":         {"type": "number", "description": "development set only: UAV GPS longitude"},
+    "alt":                {"type": "number", "description": "UAV altitude above the take-off point, meters"},
+    "alt_takeoff_pt_dem": {"type": "number", "description": "take-off point elevation above mean sea level from a DEM, meters"},
+    "yaw":                {"type": "number", "description": "body-to-NED attitude, ZYX order: R = Rz(yaw) Ry(pitch) Rx(roll). FRD body axes."},
+    "pitch":              {"type": "number", "description": "can be in [0, 360): 352 means -8"},
+    "roll":               {"type": "number", "description": "can be in [0, 360)"},
+    "cam_fx":             {"type": "number", "exclusiveMinimum": 0, "description": "focal length, pixels; also used for the scoring GSD"},
+    "cam_fy":             {"type": "number", "exclusiveMinimum": 0},
+    "cam_cx":             {"type": "number"},
+    "cam_cy":             {"type": "number"},
+    "cam_k1":             {"type": "number", "description": "OpenCV radial distortion"},
+    "cam_k2":             {"type": "number"},
+    "cam_k3":             {"type": "number"},
+    "cam_p1":             {"type": "number", "description": "OpenCV tangential distortion"},
+    "cam_p2":             {"type": "number"}
+  }
+}

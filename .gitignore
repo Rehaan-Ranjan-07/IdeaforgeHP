@@ -84,5 +84,14 @@ venv/
 #     reference only; not tracked. The end-term guidelines are authoritative. ---
 /kit/
 
-# --- tools/freeze.py output: the frozen submission, never committed ---
-/frozen/
+# --- tools/freeze.py output: the frozen submission (solution.tar, image tars) is never committed.
+#     Only the generated hashes are, so others can verify a delivered frozen/ folder:
+#     frozen/freeze.json (digests) and frozen/FREEZE_VALUE.txt (its sha256, the freeze value).
+/frozen/*
+!/frozen/freeze.json
+!/frozen/FREEZE_VALUE.txt
+
+# --- Vendored organiser kit: build caches and exported image tars stay out ---
+/organiser_kit/base/.buildx-cache/
+/organiser_kit/**/*.tar
+/organiser_kit/**/*.tar.gz

@@ -5,6 +5,8 @@ git, offline code, shell syntax, identity terms). Exit 1 if any check fails.
     python3 scripts/check_guidelines.py
 """
 import argparse
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -15,12 +17,14 @@ SKIP_LEAK = ("scripts/forbidden_terms.txt", ".github/")
 BAD_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tfw", ".ovr", ".tar",
            ".gz", ".zip", ".engine", ".plan", ".trt", ".onnx"}
 MAX_BYTES = 5 * 1024 * 1024
+# the only files committed from tools/freeze.py output (frozen/): the generated hashes, never the images
+FROZEN_TRACKED = {"frozen/freeze.json", "frozen/FREEZE_VALUE.txt"}
 NET_PATTERNS = [r"\bimport\s+requests\b", r"urllib\.request", r"\burlopen\b",
                 r"http\.client", r"\bimport\s+socket\b", r"\bftplib\b",
                 r"\bwget\b", r"\bcurl\b", r"hf_hub_download",
                 r"snapshot_download", r"pip3?\s+install"]
 REQUIRED_IGNORES = ["/map/", "*.tif", "*.engine", "/dataset/",
-                    "/runs/**/metadata.csv", "/frozen/"]
+                    "/runs/**/metadata.csv", "/frozen/*"]
 
 
 def git(root, *args):
@@ -103,8 +107,35 @@ def check_entry(root, files):
             elif not os.access(root / f, os.X_OK):
                 errs.append(f"{f}: not executable")
     for f in files:
-        if f.startswith(("frozen/", "kit/")):
-            errs.append(f"{f}: frozen output and the organiser kit must not be committed")
+        if f.startswith("kit/"):
+            errs.append(f"{f}: the old local kit/ folder must not be committed (the vendored kit is organiser_kit/)")
+        elif f.startswith("frozen/") and f not in FROZEN_TRACKED:
+            errs.append(f"{f}: only the generated hashes ({', '.join(sorted(FROZEN_TRACKED))}) are committed from frozen/, "
+                        "never the images or solution.tar")
+    errs += check_freeze_record(root, files)
+    return errs
+
+
+def check_freeze_record(root, files):
+    """When the generated hashes are committed they must be well formed and agree with each other, so that anyone holding the
+    delivered frozen/ folder can verify it against the repo."""
+    errs = []
+    fj, fv = "frozen/freeze.json", "frozen/FREEZE_VALUE.txt"
+    if fj not in files and fv not in files:
+        return errs
+    if (fj in files) != (fv in files):
+        return [f"{fj} and {fv} must be committed together"]
+    try:
+        meta = json.loads((root / fj).read_text(encoding="utf-8"))
+    except ValueError as exc:
+        return [f"{fj}: not valid JSON ({exc})"]
+    for key in ("solution_sha256", "image_digest", "base_chain_id", "storage_bytes"):
+        if key not in meta:
+            errs.append(f"{fj}: missing '{key}'")
+    value = (root / fv).read_text(encoding="utf-8").strip()
+    actual = hashlib.sha256((root / fj).read_bytes()).hexdigest()
+    if value != actual:
+        errs.append(f"{fv}: {value or '(empty)'} is not the sha256 of {fj} ({actual})")
     return errs
 
 
