@@ -122,6 +122,25 @@ def _structured(rng, h, w, sigma=2.0):
 
 
 # ------------------------------------------------------------------------------------------------ constants
+def _defaults(fn):
+    return {k: (list(v.default) if isinstance(v.default, tuple) else v.default) for k, v in inspect.signature(fn).parameters.items()
+            if v.default is not inspect.Parameter.empty and (v.default is None or isinstance(v.default, (bool, int, float, str, tuple)))}
+
+
+def _locator_settings(M):
+    """What Locator.__init__ derives from its arguments (the validated settings: constants.json's run_tile_sh + run_frame_defaults)."""
+    tmp = _tmp()
+    _write_tif(tmp / "m.tif", np.full((40, 40), 7, np.uint8), 1.0)
+    loc = M.locate.Locator([str(tmp / "m.tif")], area_radius_m=5000.0, topk=4, area_pool=2, edge_ksize=3, reject_rule="tile",
+                           height_temps_c=(10.0, 20.0, 30.0, 40.0, 50.0), fine_stage=None, map_cache=False, fallback_min_score=0.1,
+                           fallback_gate=2 / 9)
+    out = dict(fine_kw=loc.fine_kw, coarse_kw=loc.coarse_kw, near_kw=loc.near_kw, sweep=loc.sweep, height_temps=loc.height_temps, mo=loc.mo,
+               refine=loc.refine, search_m=loc.search_m, off=loc.off, fine_stage=loc.fine_stage, edge=loc.edge_cfg, reject=[loc.reject_rule, loc.reject_thr],
+               fallback=[loc.fallback_thr, loc.fallback_min_score, loc.fallback_gate], dem_gate=loc.dem_gate, topk=loc.topk, radius=loc.area_radius_m)
+    M.dense.reset_edge()
+    return out
+
+
 def case_constants(M):
     sig = inspect.signature(M.locate.Locator.__init__)
     defaults = {k: v.default for k, v in sig.parameters.items() if v.default is not inspect.Parameter.empty}
@@ -139,6 +158,14 @@ def case_constants(M):
         fast=dict(FLAGS=M.fast.FLAGS, EXACT=M.fast.EXACT, OPT_IN=M.fast.OPT_IN),
         dense=dict(EDGE_DEFAULT=M.dense.EDGE_DEFAULT),
         geometry=dict(R_BC_PS=M.geometry.R_BC_PS.tolist()),
+        signature_defaults={n: _defaults(f) for n, f in dict(
+            localize_dense=M.pipeline.localize_dense, refine_answer=M.pipeline._refine_answer, refine_pose=M.refine.refine_pose,
+            match_translation=M.dense.match_translation, match_dense=M.dense.match_dense, crop_consistency=M.dense.crop_consistency,
+            block_matches=M.dense.block_matches, area_fine=M.area.area_fine, area_coarse=M.area.area_coarse, coarse_search=M.area.coarse_search,
+            recheck=M.area._recheck, tile_votes=M.tiles.tile_votes, answer_consensus=M.tiles.answer_consensus,
+            coarse_consensus=M.tiles.coarse_consensus, recheck_decision=M.area.recheck_decision, footprint_window=M.rectify.footprint_window,
+            rectify=M.rectify.rectify, cfog=M.dense.cfog).items()},
+        locator_settings=_locator_settings(M),
     )
 
 
@@ -226,12 +253,16 @@ def case_area_helpers(M):
         s[5, 5] = np.nan if k == 6 else s[5, 5]
         peaks.append(a.top_peaks(np.where(np.isnan(s), -1.0, s), k, nms))
     peaks.append(a.top_peaks(np.full((10, 10), -0.7), 3, 2))
+    for v in (-0.4, -0.5, -0.5000001, -0.45):
+        sm = np.full((9, 9), -1.0)
+        sm[4, 4] = v
+        peaks.append(a.top_peaks(sm, 3, 2))
     out["top_peaks"] = peaks
     base = [0.30, 0.25, 12.0, 11.0, 5.0, 0.10, 30.0]
     dec = []
     for win in (0.30, 0.25):
         for rc in (0.40, 0.30, 0.20, float("nan"), 0.0999):
-            for dist in (3.0, 11.0, 40.0, float("nan")):
+            for dist in (3.0, 11.0, 12.0, 12.0001, 40.0, float("nan")):
                 for crop in (5.0, 29.9, 30.0, 30.1, float("inf")):
                     dec.append([win, rc, dist, crop, [bool(x) if isinstance(x, (bool, np.bool_)) else x
                                                       for x in a.recheck_decision(win, rc, dist, 12.0, crop, 0.10, 30.0)]])
@@ -816,11 +847,219 @@ def case_flat_cache(M):
                 win=w1.__dict__, stats=st, after_reset=c.stats(), key_cleared=c.key is None)
 
 
+# ------------------------------------------------------------------------------------------------ decision logic with scripted inputs
+# The matching is replaced by a script so that every boundary of a decision can be hit exactly (a real run never lands on 2/9 or on the bar).
+def _frame(M, h=600.0, fx=400.0):
+    cam = M.camera.Camera(320, 256, fx, fx, 159.5, 127.5, (0.0, 0.0, 0.0, 0.0, 0.0), "pinhole")
+    return M.pipeline.Frame(np.full((256, 320), 20000, np.uint16), cam, SCENE["att"], h, M.geometry.FixedMountAdapter(M.locate.R_BC_PS))
+
+
+@contextlib.contextmanager
+def _patched(*triples):
+    olds = [(m, n, getattr(m, n)) for m, n, _ in triples]
+    for m, n, v in triples:
+        setattr(m, n, v)
+    try:
+        yield
+    finally:
+        for m, n, v in olds:
+            setattr(m, n, v)
+
+
+def _tiny_locator(M, **kw):
+    tmp = _tmp()
+    _write_tif(tmp / "m.tif", np.full((40, 40), 7, np.uint8), 1.0)
+    args = dict(area_radius_m=500.0, topk=4, reject_rule="tile", height_temps_c=(10.0, 20.0, 30.0, 40.0, 50.0), fallback_min_score=0.1,
+                fallback_gate=2 / 9)
+    args.update(kw)
+    loc = M.locate.Locator([str(tmp / "m.tif")], **args)
+    M.dense.reset_edge()
+    return loc
+
+
+def case_scripted_recheck(M):
+    """The +-8 sigma re-check around the winner: where its best spot lands (in sigma), how well it scores and its crop spread decide whether the
+    answer moves. near = max(2 sigma, the crop limit 3 sigma)."""
+    fr = _frame(M)
+    sigma = float(M.scoring.ps_sigma(600.0, 400.0))
+    lim = 3.0 * sigma
+    out = {"sigma": sigma, "rows": []}
+    for dist_s in (1.5, 2.0, 2.9, 2.999, 3.0, 3.001, 3.9, 4.1, 6.0):
+        for score in (0.2, 0.4, 0.0999, float("nan")):
+            for crop in (0.5 * lim, lim, 1.001 * lim):
+                def ld(*a, **k):
+                    return dict(success=bool(np.isfinite(score)), est_n=dist_s * sigma, est_e=0.0, dense_score=score, dense_rot=2.0,
+                                **({"_crop_args": 1}))
+
+                def cs(d):
+                    d.pop("_crop_args", None)
+                    d["crop_max_m"] = crop
+                    return d
+                info = {}
+                b = dict(fine_score=0.3, est=(0.0, 0.0), ne=(0.0, 0.0), band_h=600.0)
+                with _patched((M.area, "localize_dense", ld), (M.area, "crop_from_state", cs)):
+                    r = M.area._recheck(b, 250.0, lambda ne: fr, None, info, 60.0, M.area.FINE_ROTATIONS, (1.0,), "c2f", lim, 0.10,
+                                        M.area.RECHECK_MARGIN, 8.0)
+                out["rows"].append([dist_s, score, crop, info["recheck_action"], bool(info["recheck_would_move"]), r.get("source", "winner"),
+                                    info["recheck_m"], info["recheck_near_m"]])
+    return out
+
+
+def case_scripted_fallback(M):
+    """One fallback candidate (coarse rank 2..4): the quick vote must reach the gate (2/9) to earn the sweep, the real vote the 4/9 bar (or the
+    fallback bar), the precise score the 0.10 bar; a candidate landing within 2 sigma of an answer already refused is not voted twice."""
+    fr = _frame(M)
+    sigma = float(M.scoring.ps_sigma(600.0, 400.0))
+    rows = []
+    for quick in (0.0, 2 / 9 - 2e-9, 2 / 9 - 5e-10, 2 / 9, 3 / 9):
+        for real in (3 / 9, 4 / 9 - 2e-9, 4 / 9 - 5e-10, 4 / 9, 0.9):
+            for score in (0.0999, 0.1, 0.5):
+                for thr in (None, 0.6):
+                    rows.append((quick, real, score, thr, 100.0))
+    for off in (2 * sigma - 0.01, 2 * sigma, 2 * sigma + 0.01):
+        rows.append((1.0, 1.0, 0.5, None, off))
+    out = []
+    with _flags(M, "all,cand_fallback,fallback_quick_vote"):
+        for quick, real, score, thr, off in rows:
+            loc = _tiny_locator(M, fallback_thr=thr)
+            votes = [quick, real]
+            seen = []
+
+            def area_fine(cands, info, *a, **k):
+                info["winner_final"] = dict(est=(1.0, 1.0), fine_rot=2.0)
+                return dict(success=True, est_n=off, est_e=0.0, dense_score=score)
+
+            def consensus(*a, **k):
+                seen.append(k.get("anchor") is not None)
+                return dict(tile_cons=votes[min(len(seen) - 1, 1)], tile_n=9, tile_votes=[])
+
+            loc._height_sweep = lambda img, m, fr_, sampler, res, frame_fn, fine_m, turn=None: (
+                res, frame_fn, dict(height_T=20.0, height_f=1.0, height_scores="[]", t_height=0.0, _anchor=None))
+            tried = [(0.0, 0.0, 0.0)]
+            with _patched((M.area, "area_fine", area_fine), (M.tiles, "answer_consensus", consensus)):
+                log, got = loc._try_fallback("img", {}, None, None, dict(score=0.2, ne=(0.0, 0.0)), 1, fr, 5.0, lambda ne: fr, None, tried)
+            log.pop("t_quick", None)
+            log.pop("t_tile", None)
+            out.append([quick, real, score, thr, off, log, got is not None and [bool(got[4]["refused"]), got[3]["tile_cons"]], len(seen), len(tried)])
+    return {"rows": out}
+
+
+def case_scripted_sweep(M):
+    """The height sweep on the winner: which temperature's precise score wins (the first maximum), failures, the hill-climb order, narrowing."""
+    sc = _scene(M, "plain")
+    fr = M.geo.LocalFrame(sc["lat0"], sc["lon0"], "EPSG:32643")
+    out = {}
+    scripts = {"peak_mid": [.3, .5, .4, .2, .1], "tie": [.3, .5, .5, .4, .2], "all_equal": [.5] * 5, "failures": [None, .2, None, .2, .1],
+               "all_fail": [None] * 5, "rising": [.1, .2, .3, .4, .5], "falling": [.5, .4, .3, .2, .1], "hill_stop": [.2, .5, .3, .9, .95]}
+    for flags in ("none", "sweep_hill", "sweep_narrow"):
+        for name, sco in scripts.items():
+            loc = _tiny_locator(M)
+            calls = []
+
+            def ld(F, sampler, ane, gsd, **k):
+                t = int(round(F.h / 600.0 * 288.15 - 273.15))
+                s_ = sco[(10, 20, 30, 40, 50).index(t)]
+                calls.append([t, len(k["rotations"]), round(float(k["search_m"]), 6)])
+                if s_ is None:
+                    return dict(success=False)
+                return dict(success=True, dense_score=s_, est_n=float(t), est_e=1.0, est0_n=float(t), est0_e=2.0, dense_rot=4.0)
+            res0 = dict(est_n=0.0, est_e=0.0, dense_score=0.1, success=True)
+            with _flags(M, flags), _patched((M.locate, "localize_dense", ld)):
+                res, ffn, hs = loc._height_sweep(sc["img"], dict(sc["meta"]), fr, None, res0, lambda ne: _frame(M), None, turn=4.0)
+            hs.pop("t_height", None)
+            anchor = hs.pop("_anchor")
+            out[f"{flags}|{name}"] = dict(res=res, hs=hs, calls=calls, anchor=None if anchor is None else [anchor[0].tolist(), anchor[1]],
+                                          h=float(ffn(np.array([0.0, 0.0])).h))
+    return out
+
+
+def case_scripted_refine(M):
+    """Accepting the tilt refinement: it must explain the matched spots clearly better than the readings (rms < 0.7 x the fixed rms), the tilt
+    change at most 4 deg, a converged fit, and at least 15 matched blocks."""
+    fr = _frame(M)
+    out = []
+    for n_pts in (14, 15, 20):
+        for dev in (3.9, 4.0, 4.1):
+            for ratio in (0.5, 0.69, 0.7, 0.71, 0.8):
+                for ok in (True, False):
+                    def rp(*a, **k):
+                        return dict(ne=np.array([5.0, 6.0]), h=611.0, d_angles_deg=np.array([dev, 0.0, 0.0]), rms_px=ratio, rms_fixed_px=1.0, ok=ok)
+                    res = dict(est_n=1.0, est_e=2.0, corr_src_px=np.zeros((n_pts, 2)), corr_ground_ne=np.zeros((n_pts, 2)))
+                    with _patched((M.refine, "refine_pose", rp)):
+                        M.pipeline._refine_answer(res, fr, None, 3.0, 4.0)
+                    out.append([n_pts, dev, ratio, ok, {k: v for k, v in res.items() if not k.startswith("corr")}])
+    res = dict(est_n=1.0, est_e=2.0, corr_src_px=np.zeros((20, 2)), corr_ground_ne=np.zeros((20, 2)))
+    with _patched((M.refine, "refine_pose", lambda *a, **k: None)):
+        M.pipeline._refine_answer(res, fr, None, 3.0, 4.0)
+    out.append(["none", {k: v for k, v in res.items() if not k.startswith("corr")}])
+    return {"rows": out}
+
+
+def case_scripted_area_fine(M):
+    """The fine stage for coarse rank 1 with the matching scripted: precise check (2 sigma window), re-check (8 sigma), then the tilt refinement,
+    whose answer is taken only when it moved the position by at most 2 sigma; a precise check that fails keeps the coarse peak; a candidate below
+    the ground is dropped."""
+    sigma = float(M.scoring.ps_sigma(600.0, 400.0))
+    out = []
+    loc = _tiny_locator(M)
+    for case, shift_s in (("shift", 1.5), ("shift", 1.99), ("shift", 2.0), ("shift", 2.01), ("shift", 3.0), ("precise_fails", 0.5),
+                          ("refine_fails", 0.5), ("below_ground", 0.5)):
+        fr = _frame(M, h=10.0 if case == "below_ground" else 600.0)
+        calls = []
+
+        def ld(F, sampler, ne, gsd, **k):
+            calls.append([round(float(k["search_m"]), 6), bool(k.get("refine", False)), bool(k.get("crop_test", False))])
+            n = len(calls)
+            if n == 1:
+                if case == "precise_fails":
+                    return dict(success=False)
+                return dict(success=True, est_n=3.0, est_e=4.0, dense_score=0.3, dense_rot=2.0, dense_scale=1.0, crop_max_m=7.0)
+            if n == 2:                                   # the re-check: finds nothing different
+                return dict(success=False)
+            if case == "refine_fails":
+                return dict(success=False)
+            return dict(success=True, est_n=3.0 + shift_s * sigma, est_e=4.0, dense_score=0.31, crop_max_m=11.0, refined=True, n_blocks=20)
+        cands = [dict(ne=(0.0, 0.0), score=0.5, rot=0.0), dict(ne=(50.0, 50.0), score=0.4, rot=0.0)]
+        info = {"_F0": fr, "coarse_gsd": 5.0}
+        with _flags(M, "none"), _patched((M.area, "localize_dense", ld), (M.area, "crop_from_state", lambda d: d)):
+            res = M.area.area_fine(cands, info, lambda ne: fr, None, ground_z_fn=None, **loc.fine_kw)
+        r = {k: res.get(k) for k in ("success", "est_n", "est_e", "dense_score", "crop_max_m", "decided_by", "stage", "refined", "fine_search_m",
+                                     "crop_limit_m")}
+        r["refine"] = {k: v for k, v in info.get("refine", {}).items() if k in ("accepted", "shift_m", "success", "crop_measured")}
+        r["recheck"] = info.get("recheck_action")
+        out.append([case, shift_s, r, calls])
+    return {"sigma": sigma, "rows": out}
+
+
+def case_scripted_height_fn(M):
+    """The flying height the coarse search and the checks use: altitude + take-off height - ground, or with the DEM gate altitude - w x (ground -
+    take-off) where w follows the altitude ramp 400 -> 800 m (RampDemGate) or the terrain override; at points of a gently sloping synthetic DEM."""
+    tmp = _tmp()
+    lat0, lon0 = 19.1, 73.1
+    (tmp / "dem").mkdir()
+    _dem_tile(tmp / "dem" / "t.tif", lat0, lon0, n=80, step=0.0005, base=130.0, slope=(0.003, 0.0015))
+    fr = M.geo.LocalFrame(lat0, lon0, "EPSG:32643")
+    ne = np.array([[0.0, 0.0], [300.0, -200.0], [-450.0, 380.0], [900.0, 900.0], [5e5, 5e5]])
+    out = {}
+    for gate in (True, False):
+        loc = _tiny_locator(M, dem_dir=str(tmp / "dem"), dem_gate=gate)
+        for takeoff in (130.0, 126.0, 100.0, None):
+            for alt in (200.0, 399.0, 450.0, 600.0, 799.0, 1000.0, 1900.0):
+                m = dict(alt=alt)
+                if takeoff is not None:
+                    m["alt_takeoff_pt_dem"] = takeoff
+                fn = loc.height_fn(m, fr)
+                out[f"{gate}|{takeoff}|{alt}"] = fn(ne).tolist()
+    out["no_dem"] = _tiny_locator(M).height_fn(dict(alt=600.0), fr)
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ registry
 CASES = dict(constants=case_constants, scoring=case_scoring, reject=case_reject, fast=case_fast, area_helpers=case_area_helpers, cfog=case_cfog,
              dense=case_dense, photo=case_photo, geo=case_geo, map_cache=case_map_cache, dem=case_dem, tiles=case_tiles, flat_cache=case_flat_cache,
              locate_plain=case_locate_plain, locate_noflags=case_locate_noflags, locate_refused=case_locate_refused, locate_dem=case_locate_dem,
-             locate_no_match=case_locate_no_match)
+             locate_no_match=case_locate_no_match, scripted_recheck=case_scripted_recheck, scripted_fallback=case_scripted_fallback,
+             scripted_sweep=case_scripted_sweep, scripted_refine=case_scripted_refine, scripted_area_fine=case_scripted_area_fine, scripted_height_fn=case_scripted_height_fn)
 # the cases that run the Locator compare with the looser tolerance above
 LOOSE = {"locate_plain", "locate_noflags", "locate_refused", "locate_dem", "locate_no_match", "tiles"}
 
