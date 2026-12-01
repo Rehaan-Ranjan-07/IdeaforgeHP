@@ -34,7 +34,7 @@ _loader.exec_module(run)
 # Pinned: both files are byte-identical to the validated bundle. A change to either is a change of method and must be deliberate.
 SHA256 = {
     "constants.json": "61d8a18c07f2ecec38bd75892d3e707e7b141c334e458a6cd2d3951133733568",
-    "rule/frozen_R2na_x3.json": "956569d10a9d35278df5b9881d7acd113fbccd017c47c29dccc23079b3fd268d",
+    "rule/frozen_R2na_x3.json": "9f62d754c2b2747c3ceaa0a300a2d46b2e9aa45d75f586a176266375bc0df886",
 }
 HEAVY = {"torch", "cv2", "rasterio", "peft", "transformers", "numpy"}
 LOCAL_TOP = {p.name for p in CODE.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
@@ -74,6 +74,13 @@ class Frozen(unittest.TestCase):
         for rel, want in SHA256.items():
             with self.subTest(file=rel):
                 self.assertEqual(hashlib.sha256((PKG / rel).read_bytes()).hexdigest(), want)
+
+    def test_rule_values_are_those_of_the_validated_rule(self):
+        """Only the source_dev_csv note (a local path) was edited. Every fitted value is the validated one: this digest is of the
+        canonical JSON of all other fields, taken from the validated file before the path was removed."""
+        d = json.loads((PKG / "rule/frozen_R2na_x3.json").read_text())
+        canon = json.dumps({k: v for k, v in d.items() if k != "source_dev_csv"}, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(hashlib.sha256(canon.encode()).hexdigest(), "bd1e00e410af897aaa823ba5caaad6024e013be1165786fc6cdcf859e5a902dc")
 
     def test_constants_name_the_files_that_exist(self):
         c = json.loads((PKG / "constants.json").read_text())
