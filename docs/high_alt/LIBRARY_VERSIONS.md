@@ -14,7 +14,7 @@ different stack from the one that is submitted. This note says where the two beh
 - numpy: `percentile`, `fft.fftfreq`, `linalg.norm` / `inv`.
 - scipy: `fft` (`rfft2`, `irfft2`, used on the CPU path), `optimize.least_squares` (pose refinement).
 - torch (the GPU path): `fft.rfft2` / `irfft2` / `rfft` / `fft`, `nn.functional.conv2d` / `avg_pool2d`, `nanquantile`.
-- pandas is not used by the repository's code (only by the package's own scripts, which are not part of the repository).
+- pandas is not used by `code/pipelines/high_alt` (the package's own scripts use it; they are not in the repository; two vendored files under `third_party/newprep` import it).
 
 ## Measured: the same input through both stacks
 
