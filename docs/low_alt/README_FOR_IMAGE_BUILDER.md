@@ -4,7 +4,7 @@ You do not need to understand the method. You need the layout, the two entry poi
 
 ## Layout
 ```
-code/    run  preprocess  common/  uav_prep/  map_prep/  retrieval/  pipelines/  third_party/  requirements/
+code/    run  preprocess  common/  uav_prep/  map_prep/  retrieval/  pipelines/  third_party/
 models/  samf/  configA/  thermal/  torch/  minima/  dem/ (empty until the region is released)
 docs/    low_alt/  (declarations, platform differences, preprocessing notes, decisions, third-party list, licences)
 ```
@@ -14,10 +14,10 @@ while serving; `/data/preprocess` is writable only while `preprocess` runs. `/tm
 ## Entry points
 * `python3 /data/code/preprocess`   (no arguments, offline) builds the map files, log at `/data/preprocess/preprocess.log`. Needs the NVIDIA GPU.
 * `python3 /data/code/run serve`    prints `READY`, then answers one `RESULT,...` line per metadata row on stdin; rows are dispatched by altitude. Details are in the docstring of `code/run`.
-Make both files executable (`chmod +x`). `code/run` has a Python shebang, call it with the image's Python 3.11.
+Make both files executable (`chmod +x`). `code/run` has a Python shebang, call it with the image's Python 3.10.
 
 ## Environment
-* Python 3.11. One environment runs everything: the requirements lock in `code/requirements/` is the exact, validated set for x86_64 (CUDA 12.6 wheels).
+* Python 3.10. One environment runs everything. The Jetson image is `docker/jetson/`: its Dockerfile installs and freezes torch, torchvision, numpy and OpenCV, and `docker/jetson/requirements.txt` pins every other package (exact versions, validated on the Orin NX).
 * On the Jetson: PyTorch and torchvision must be NVIDIA's JetPack build (the lock's torch/torchvision lines do not apply). Please tell us EARLY if any other package has no aarch64 wheel
   (candidates to check: rasterio, pyproj, opencv-python, timm, kornia 0.6.11, pytorch-lightning, h5py).
 * Offline: set `HF_HUB_OFFLINE=1`; `TORCH_HOME` is set by the code to `/data/models/torch`. Nothing is downloaded at run time.
