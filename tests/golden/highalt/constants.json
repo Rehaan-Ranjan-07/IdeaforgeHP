@@ -1,0 +1,10 @@
+{
+ "tiles": {"TILE_GRID":3,"TILE_FRAC":0.5,"TILE_SEARCH_SIGMA":4.0,"TILE_TOL_SIGMA":2.0},
+ "area": {"RECHECK_SIGMA":8.0,"FINE_SIGMA":2.0,"CROP_SIGMA":3.0,"FINE_ROTATIONS":[-10.0,-8.0,-6.0,-4.0,-2.0,0.0,2.0,4.0,6.0,8.0,10.0],"AREA_COARSE_ROTATIONS":[-12.0,-9.0,-6.0,-3.0,0.0,3.0,6.0,9.0,12.0],"FINE_WINDOW_M":60.0,"RECHECK_MARGIN":0.0,"LEGACY_RECHECK_MARGIN":0.03,"ROTATIONS_WIDE":[-12.0,-10.5,-9.0,-7.5,-6.0,-4.5,-3.0,-1.5,0.0,1.5,3.0,4.5,6.0,7.5,9.0,10.5,12.0]},
+ "locate": {"HEIGHT_TEMPS_C":[10.0,20.0,30.0,40.0,50.0],"R_BC_PS":[[0.0,1.0,0.0],[-1.0,0.0,0.0],[0.0,0.0,1.0]],"defaults":{"dem_dir":null,"area_radius_m":0.0,"topk":4,"area_pool":2,"edge_ksize":3,"reject_rule":"tile","reject_thr":null,"skip_fine_if_refused":false,"search_m":70.0,"map_offset_ne":null,"max_off_nadir_deg":60.0,"refine":true,"height_temps_c":[10.0,20.0,30.0,40.0,50.0],"coarse_only":false,"no_fine":false,"fine_stage":null,"trace":false,"map_cache":false,"dem_gate":false,"fallback_thr":null,"fallback_min_score":0.1,"fallback_gate":0.2222222222222222}},
+ "reject": {"THRESHOLDS":{"tile":0.4444444444444444,"relgap":0.227,"absgap":0.023},"RULES":["tile","relgap","absgap","off"],"COARSE_RULES":["relgap","absgap"],"DEFAULT_RULE":"tile"},
+ "scoring": {"POINT_BANDS":[[1,10],[2,6],[4,3],[8,0]],"WRONG_POINTS":-20},
+ "fast": {"FLAGS":["reuse_refine","sweep_refine_winner","coarse_gpu","sweep_hill","sweep_narrow","tile_reanchor","batch_tiles","prefetch","tmpl_cache","cand_fallback","fallback_quick_vote"],"EXACT":["reuse_refine","sweep_refine_winner","coarse_gpu","batch_tiles","prefetch","tmpl_cache"],"OPT_IN":["cand_fallback","fallback_quick_vote"]},
+ "dense": {"EDGE_DEFAULT":{"ksize":3}},
+ "geometry": {"R_BC_PS":[[0.0,1.0,0.0],[-1.0,0.0,0.0],[0.0,0.0,1.0]]}
+}

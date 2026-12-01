@@ -1,3 +1,6 @@
 pytest==8.3.4
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
+scipy==1.13.1
+pyproj==3.6.1
+rasterio==1.4.3

@@ -117,7 +117,7 @@ GPU-server specs and time limits; the x86_64 base image; the updated freeze tool
 
 ## CI tests
 
-- `.github/workflows/tests.yml` (job `pytest`) runs `python -m pytest` on PRs and pushes for `jetson` and `gpu`. CPU only (numpy, OpenCV; pins in `requirements-ci.txt`); tests that need torch, a GPU, weights or the map are never part of it (`@pytest.mark.gpu`, excluded by default).
-- It protects the behaviour of the low-altitude code against the golden outputs in `tests/golden/` (provenance in `tests/golden/README.md`) and the `code/run serve` transcript. A failing golden test means behaviour changed.
+- `.github/workflows/tests.yml` (job `pytest`) runs `python -m pytest` on PRs and pushes for `jetson` and `gpu`. CPU only (numpy, OpenCV, scipy, pyproj, rasterio; exact pins in `requirements-ci.txt`); tests that need torch, a GPU, weights or the real map are never part of it (`@pytest.mark.gpu`, excluded by default).
+- It protects the behaviour of the low-altitude code against the golden outputs in `tests/golden/` (provenance in `tests/golden/README.md`) and the `code/run serve` transcript, and of the high-altitude code against `tests/golden/highalt/` (provenance in its README; includes the whole Locator on a synthetic scene on the CPU, the 30 s guard with a fake clock and the order-independence test). A failing golden test means behaviour changed.
 - Goldens change only for an intended behaviour change: `python scripts/update_golden.py --accept-behaviour-change`, then justify every changed golden file in the PR. Never regenerate to turn a red check green.
 - Test modules that need numpy/pytest are named `golden_test_*.py`, because the guidelines workflow runs `unittest discover` with the stdlib only.
