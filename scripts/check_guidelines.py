@@ -5,6 +5,7 @@ git, offline code, shell syntax, identity terms). Exit 1 if any check fails.
     python3 scripts/check_guidelines.py
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -19,7 +20,7 @@ NET_PATTERNS = [r"\bimport\s+requests\b", r"urllib\.request", r"\burlopen\b",
                 r"\bwget\b", r"\bcurl\b", r"hf_hub_download",
                 r"snapshot_download", r"pip3?\s+install"]
 REQUIRED_IGNORES = ["/map/", "*.tif", "*.engine", "/dataset/",
-                    "/runs/**/metadata.csv"]
+                    "/runs/**/metadata.csv", "/frozen/"]
 
 
 def git(root, *args):
@@ -89,6 +90,24 @@ def check_offline(root, files):
     return errs
 
 
+def check_entry(root, files):
+    """Once code/ exists it needs an executable `run` (kit interface); an
+    optional `preprocess` must be executable too. Frozen output is never tracked."""
+    errs = []
+    if any(f.startswith("code/") for f in files):
+        for name, required in (("run", True), ("preprocess", False)):
+            f = f"code/{name}"
+            if f not in files:
+                if required:
+                    errs.append("code/run is missing (the entry point, run as `run serve`)")
+            elif not os.access(root / f, os.X_OK):
+                errs.append(f"{f}: not executable")
+    for f in files:
+        if f.startswith(("frozen/", "kit/")):
+            errs.append(f"{f}: frozen output and the organiser kit must not be committed")
+    return errs
+
+
 def check_shell(root, files):
     errs = []
     for f in files:
@@ -105,6 +124,7 @@ def run_all(root):
         "no IIT identity leak": check_identity(root, files),
         "no data, weights or large files": check_data(root, files),
         "offline code": check_offline(root, files),
+        "entry points and frozen output": check_entry(root, files),
         "shell syntax": check_shell(root, files),
     }
     return results

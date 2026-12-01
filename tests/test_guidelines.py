@@ -43,6 +43,31 @@ class Checks(unittest.TestCase):
         (self.tmp / "code/net.py").write_text("import requests\n")
         self.assertTrue(cg.check_offline(self.tmp, self.files()))
 
+    def test_entry_missing_run(self):
+        (self.tmp / "code/util.py").write_text("x = 1\n")
+        self.assertTrue(cg.check_entry(self.tmp, self.files()))
+
+    def test_entry_not_executable(self):
+        (self.tmp / "code/run").write_text("#!/bin/sh\n")
+        (self.tmp / "code/run").chmod(0o644)
+        self.assertEqual(len(cg.check_entry(self.tmp, self.files())), 1)
+
+    def test_entry_ok_and_preprocess_checked(self):
+        for n in ("run", "preprocess"):
+            (self.tmp / "code" / n).write_text("#!/bin/sh\n")
+            (self.tmp / "code" / n).chmod(0o755)
+        self.assertEqual(cg.check_entry(self.tmp, self.files()), [])
+        (self.tmp / "code/preprocess").chmod(0o644)
+        self.assertEqual(len(cg.check_entry(self.tmp, self.files())), 1)
+
+    def test_extensionless_entry_gets_offline_check(self):
+        (self.tmp / "code/run").write_text("#!/bin/sh\ncurl http://x\n")
+        self.assertTrue(cg.check_offline(self.tmp, self.files()))
+
+    def test_frozen_tracked(self):
+        (self.tmp / "frozen").mkdir()
+        (self.tmp / "frozen/freeze.json").write_text("{}")
+        self.assertTrue(cg.check_entry(self.tmp, self.files()))
 
 
 if __name__ == "__main__":
