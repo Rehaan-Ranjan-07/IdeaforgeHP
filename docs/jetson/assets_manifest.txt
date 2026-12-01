@@ -1,0 +1,41 @@
+# Paths scripts/jetson_check.sh expects under the assets folder ($ASSETS).
+# One entry per line: "<R|O> <relative path> [glob]". R = required, O = optional
+# (a missing optional path is a WARN, a missing required path is a FAIL).
+# A path ending in "/" is a directory. The optional glob means the directory
+# must hold at least one file (any depth) whose name matches it.
+# No sizes or hashes here: the assets folder may ship its own SHA256SUMS.
+# What each path is for: docs/jetson/ASSETS_LAYOUT.md.
+
+# Weights: /data/models
+R models/samf/samf_best_model.pth
+R models/configA/ckpt_best.pth
+R models/thermal/restormer_thermal_merged.pth
+R models/minima/repos/EfficientLoFTR/
+R models/minima/weights/minima/minima_eloftr.ckpt
+# Offline torch.hub copy of DINOv2: must be complete or torch tries the network
+R models/torch/hub/checkpoints/ dinov2*.pth
+R models/torch/hub/facebookresearch_dinov2_main/
+R models/torch/hub/trusted_list
+# TAD upsampler checkpoint: not needed (area-average pooling is used without it)
+O models/samf/tad_x2_epoch13.pth
+# DEM tiles: high-altitude pipeline only
+O models/dem/ *.tif
+
+# Map: /data/map (one or more GeoTIFF scenes, any depth)
+R map/ *.tif
+
+# Prebuilt preprocessing: /data/preprocess. Optional when code/preprocess is run
+# through the harness (--run-preprocess) into a writable folder instead.
+O preprocess/pyramid/ *.tif
+O preprocess/samf/tiles/ *.npz
+O preprocess/cfga/tiles/ *.npz
+O preprocess/whiten/ *.npz
+# Built from the map by `python3 -m map_prep.highalt_prep`; high-altitude only
+O preprocess/highalt/maps.json
+
+# Frames: /data/dataset (layout of the kit harness: images/ and metadata.csv)
+R dataset/images/ *
+R dataset/metadata.csv
+O dataset/ground_truth_kit.csv
+O dataset/split_low_alt_lt500m.txt
+O dataset/split_high_alt_ge500m.txt

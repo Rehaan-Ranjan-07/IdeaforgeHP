@@ -1,0 +1,99 @@
+# Competition base image: arm64, Jetson Orin NX, JetPack 6 (L4T R36.4).
+#
+# This file shows how we built the published base. Teams load the
+# published image (README.md, "Get started", step 3) and do not build it:
+# a rebuild gets different layers, and tools/freeze.py checks the layers
+# against base/published.json.
+#
+# System stack only: CUDA 12.6, cuDNN 9.3, TensorRT 10.3, Python 3.10,
+# and nvcc and headers, so that teams can build CUDA extensions and
+# TensorRT plugins. No machine-learning or vision libraries, no application
+# code, no model weights. Teams add those in their team image (FROM this
+# one). starter/Dockerfile is an optional PyTorch + OpenCV example. All
+# versions come from versions.env through build.sh. Do not edit versions
+# here.
+#
+# Built on NVIDIA's CUDA runtime image for L4T, plus packages from NVIDIA's
+# Jetson apt repo, not on l4t-jetpack. The result is approximately one
+# third of the size. The apt repo stays configured. Thus, a team image can
+# add other JetPack packages (VPI, the multimedia API, profilers) with one
+# apt-get line, at the same versions.
+#
+# No GPU by design. No step in this build uses a GPU. Thus, it builds
+# natively on a Jetson, OR on any x86 PC with docker buildx + QEMU (see
+# BUILD_WITHOUT_JETSON.md). The GPU checks run on the device:
+#   docker run --rm --runtime nvidia --entrypoint python3 <image> /opt/base/first_boot_check.py
+ARG L4T_BASE=nvcr.io/nvidia/l4t-cuda:12.6.11-runtime
+FROM ${L4T_BASE}
+
+ARG JETSON_APT_REPO
+ARG JETSON_APT_KEY_URL
+ARG JETSON_APT_KEY_FPR
+ARG JETSON_RUNTIME_DEBS
+ARG JETSON_BUILD_DEBS
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1 \
+    OPENBLAS_CORETYPE=ARMV8
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-pip python3-dev ca-certificates curl gnupg xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Jetson apt repo, trusted only if the key matches the pinned fingerprint.
+RUN curl -fsSL "${JETSON_APT_KEY_URL}" -o /tmp/jetson.asc \
+    && test "$(gpg --show-keys --with-colons /tmp/jetson.asc | awk -F: '/^fpr/{print $10; exit}')" = "${JETSON_APT_KEY_FPR}" \
+    && gpg --dearmor < /tmp/jetson.asc > /usr/share/keyrings/jetson-ota.gpg && rm /tmp/jetson.asc \
+    && echo "deb [signed-by=/usr/share/keyrings/jetson-ota.gpg] ${JETSON_APT_REPO}" > /etc/apt/sources.list.d/nvidia-jetson.list
+
+# Runtime: cuDNN, CUPTI, TensorRT libraries, trtexec, TensorRT Python.
+# This step and the steps that follow retry ldconfig with a timeout. Under
+# QEMU, ldconfig sometimes segfaults or hangs.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends ${JETSON_RUNTIME_DEBS} \
+    && rm -rf /var/lib/apt/lists/* && for i in 1 2 3; do timeout 120 ldconfig && break; done
+
+# Build kit: nvcc and headers. The -dev packages also carry static
+# libraries (several GB). Delete them in the same layer, so that they never
+# get into the image. Keep libcudart_static.a (1 MB), because nvcc links it
+# by default.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends ${JETSON_BUILD_DEBS} \
+    && find /usr/local/cuda*/ /usr/lib/aarch64-linux-gnu/ -name '*_static*.a' ! -name libcudart_static.a -delete \
+    && rm -rf /var/lib/apt/lists/* && for i in 1 2 3; do timeout 120 ldconfig && break; done
+
+# TensorRT links the DLA compiler, which on JetPack 6 is not mounted from
+# the host. Its package depends on nvidia-l4t-core, which you cannot
+# install in a container. Thus, extract the library as l4t-jetpack does.
+# apt still checks the .deb against the signed repo index.
+ARG JETSON_DLA_COMPILER_VERSION
+RUN cd /tmp && apt-get update && apt-get download "nvidia-l4t-dla-compiler=${JETSON_DLA_COMPILER_VERSION}" \
+    && dpkg-deb -x nvidia-l4t-dla-compiler_*_arm64.deb /tmp/dla && cp -a /tmp/dla/usr/lib/. /usr/lib/ \
+    && echo /usr/lib/aarch64-linux-gnu/nvidia > /etc/ld.so.conf.d/nvidia-l4t-dla.conf \
+    && rm -rf /tmp/dla /tmp/*.deb /var/lib/apt/lists/* \
+    && for i in 1 2 3; do timeout 120 ldconfig && break; done
+
+ENV CUDA_HOME=/usr/local/cuda \
+    PATH=/usr/local/cuda/bin:/usr/src/tensorrt/bin:${PATH}
+
+COPY first_boot_check.py /opt/base/first_boot_check.py
+
+# Build-time smoke test, no GPU: the TensorRT Python bindings are
+# installed and nvcc compiles and links a kernel for the Orin (sm_87).
+# The import of tensorrt needs the Tegra core libraries (libnvos and more),
+# which the NVIDIA runtime mounts from the device. Thus,
+# first_boot_check.py does the import check on the device.
+RUN python3 -c "import importlib.util as u; assert u.find_spec('tensorrt'), 'tensorrt missing'" \
+    && printf '__global__ void k(float *x) { x[threadIdx.x] += 1.0f; }\nint main() { return 0; }\n' > /tmp/k.cu \
+    && nvcc -arch=sm_87 /tmp/k.cu -o /tmp/k && rm /tmp/k* \
+    && nvcc --version | tail -2
+
+LABEL org.opencontainers.image.title="uav-geoloc-base" \
+      org.opencontainers.image.description="Inter IIT UAV geo-localisation base image (JetPack 6 / L4T R36.4, arm64): CUDA 12.6, cuDNN 9.3, TensorRT 10.3, Python 3.10. No ML libraries."
+
+# No entrypoint: the CUDA base's nvidia_entrypoint.sh only prints a banner
+# into every `docker run` output. The evaluation ignores ENTRYPOINT and CMD.
+ENTRYPOINT []
+CMD ["/bin/bash"]

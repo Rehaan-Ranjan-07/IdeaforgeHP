@@ -3,13 +3,21 @@
 Development repo for the ideaForge UAV Visual Geo-Localisation Challenge
 (end-term, team 5624). Requirements, scoring, rules and the branch workflow
 are in `.claude/CLAUDE.md`. The run interface is the organisers' kit
-`interface/SPEC.md` (kit files are not tracked here).
+`organiser_kit/interface/SPEC.md`; the kit is vendored unmodified in
+`organiser_kit/`.
 
 ## Layout
 
 - `code/`: executable `run` (started as `run serve`) and optional `preprocess`.
   One shared copy for both platforms, with platform switches in code.
 - `models/`: weights (gitignored), mounted at `/data/models`.
+- `organiser_kit/`: the organisers' kit (harness, freeze tool, interface
+  document, base-image tooling), vendored unmodified; replace it wholesale when
+  ideaForge publishes the update (`organiser_kit/README_REPO.md`).
+- `scripts/`: `kit.sh` (wrapper around the kit), `jetson_check.sh` (read-only
+  readiness check), `check_guidelines.py`.
+- `docs/JETSON_SETUP.md`: fresh Jetson, step by step, from `git clone` to a
+  harness run; `docs/jetson/` holds the assets layout and manifest.
 - Jetson image: built `FROM` the published Jetson base image.
 - GPU-server image (and an optional `x86/` package with
   `PLATFORM_DIFFERENCES.md`): built `FROM` the published x86_64 twin.
