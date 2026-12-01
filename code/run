@@ -1,53 +1,126 @@
 #!/usr/bin/env python3
-"""Entry point: `run serve` (kit interface/SPEC.md section 3).
+"""Entry point. The serve protocol of interface/SPEC.md section 3.
 
-Skeleton: prints READY, then answers every metadata row with no_match.
-The pipeline replaces `answer`. Each answer may use only that image, its
-metadata row, the map, our files and the preprocessing output.
+    /data/code/run serve
+
+1. Load the pipelines (models, /data/preprocess, map pyramid, tile banks, whitening). Then print READY. Not timed, 10 minute limit.
+2. Read the CSV header from stdin, then one metadata row per image. When a row arrives, its image is the only file in /data/dataset/images/.
+3. Print exactly one line per row, within 30 s, and flush:
+       RESULT,<filename>,match,<lat>,<lon>,<confidence>
+       RESULT,<filename>,no_match,,,
+   lat/lon is the position of the UAV in WGS84 decimal degrees; confidence is the pipeline's answer-rule probability.
+4. Exit when stdin closes.
+
+Only lines starting with RESULT,<the current filename>, are counted; every other stdout line is ignored. Logs go to stderr.
+All folders except /tmp are read-only.
+
+This file owns the protocol and the altitude dispatch, nothing else; the methods live in pipelines/. Each row is answered on its own
+from its own metadata: nothing is carried from one image to the next. Dispatch on the `alt` column (metres above take-off):
+    alt <  common.config.ALT_SPLIT_M  -> pipelines.low_alt
+    alt >= common.config.ALT_SPLIT_M  -> pipelines.high_alt if one is registered, else no_match
+    alt missing, NaN or unparsable    -> no_match
+A failing start-up or a bad image never crashes the run and never costs a line.
 """
-import csv
-import io
+import math
+import os
 import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from common import config, io, pipelines   # noqa: E402
 
 
-def log(msg):
-    print(msg, file=sys.stderr, flush=True)
+def emit(out, name, fix):
+    """One RESULT line, flushed. Nothing else writes to the protocol channel."""
+    if fix is None:
+        print(f"RESULT,{name},no_match,,,", file=out, flush=True)
+    else:
+        print(f"RESULT,{name},match,{fix.lat:.8f},{fix.lon:.8f},{fix.confidence:.3f}", file=out, flush=True)
 
 
-def answer(row):
-    """Return (status, lat, lon, confidence) for one metadata row."""
-    return "no_match", "", "", ""
+def band_of(meta):
+    """'low', 'high', or None when the altitude cannot be used."""
+    try:
+        alt = float(meta.get("alt"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(alt):
+        return None
+    return "low" if alt < config.ALT_SPLIT_M else "high"
 
 
-def serve():
-    # Start-up (untimed, 10 min limit): load models and /data/preprocess here.
-    print("READY", flush=True)
-    header = sys.stdin.readline()
-    if not header:
-        return
-    names = next(csv.reader([header]))
-    for line in sys.stdin:
+def dispatch(loaded, name, meta):
+    """The Fix of the pipeline that owns this row's altitude band, or None."""
+    pipe = loaded.get(band_of(meta))
+    if pipe is None:
+        return None
+    return pipe.localize_one(io.image_path(config.IMAGES, name), meta)
+
+
+def startup():
+    """Load once, before READY. A failure here must not crash us: a crashed start-up forfeits every remaining image, so we stay up in a
+    degraded mode and answer no_match, which scores 0 for those images and tells us what failed (serve.stderr.log)."""
+    try:
+        return pipelines.load_pipelines()
+    except Exception as exc:                       # noqa: BLE001
+        print(f"STARTUP FAILED, serving no_match for every image: {exc!r}", file=sys.stderr, flush=True)
+        return {"low": None, "high": None}
+
+
+def serve(loaded, stdin, out):
+    """The protocol loop after READY: header, then one RESULT per row until stdin closes."""
+    header_line = stdin.readline()
+    if not header_line.strip():
+        return 0
+    try:
+        header = io.parse_header(header_line)
+    except Exception as exc:                       # noqa: BLE001  (every row is then answered no_match rather than the run dying)
+        print(f"unusable header, every row will answer no_match: {exc!r}", file=sys.stderr, flush=True)
+        header = None
+
+    for line in iter(stdin.readline, ""):
         if not line.strip():
             continue
-        row = dict(zip(names, next(csv.reader([line]))))
-        name = row.get(names[0], "")
+        t0 = time.monotonic()
+        # the filename first and on its own: every row we can name gets an answer, even if the rest of it is unusable
         try:
-            status, lat, lon, conf = answer(row)
-        except Exception as exc:  # never crash: a crash restarts the container
-            log(f"error on {name}: {exc!r}")
-            status, lat, lon, conf = "no_match", "", "", ""
-        out = io.StringIO()
-        csv.writer(out, lineterminator="").writerow(
-            ["RESULT", name, status, lat, lon, conf])
-        print(out.getvalue(), flush=True)
-
-
-def main():
-    if sys.argv[1:] != ["serve"]:
-        log("usage: run serve")
-        return 2
-    serve()
+            name = io.row_filename(line)
+        except Exception as exc:                   # noqa: BLE001
+            print(f"unusable row, no filename, not answered: {exc!r}", file=sys.stderr, flush=True)
+            continue
+        fix = None
+        try:
+            if header is None:
+                raise ValueError("no usable header")
+            meta = io.parse_row(header, line)
+            fix = dispatch(loaded, name, meta)
+        except Exception as exc:                   # noqa: BLE001
+            print(f"{name}: {exc!r}", file=sys.stderr, flush=True)
+            fix = None
+        emit(out, name, fix)
+        elapsed = time.monotonic() - t0
+        if elapsed > config.PER_IMAGE_SECONDS:
+            print(f"{name}: OVER BUDGET {elapsed:.1f}s > {config.PER_IMAGE_SECONDS:.0f}s (the evaluation counts this image as no_match)",
+                  file=sys.stderr, flush=True)
     return 0
+
+
+def main(argv=None, loaded=None, stdin=None):
+    """`loaded` replaces start-up and exists only so the tests can inject stub pipelines; the evaluation never passes it."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["serve"]:
+        sys.exit("usage: run serve")
+
+    out = sys.stdout             # the protocol channel: only READY and RESULT lines are ever written to it
+    sys.stdout = sys.stderr      # whatever a library prints goes to stderr, never into the protocol channel
+    try:
+        if loaded is None:
+            loaded = startup()
+        print("READY", file=out, flush=True)
+        return serve(loaded, stdin or sys.stdin, out)
+    finally:
+        sys.stdout = out
 
 
 if __name__ == "__main__":
