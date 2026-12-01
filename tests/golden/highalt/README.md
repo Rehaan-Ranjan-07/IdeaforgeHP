@@ -5,6 +5,14 @@ same inputs through the code in this repository and compares: exact for integers
 floats; the files that run the whole Locator (`locate_*`, `tiles`) use rtol 1e-4, atol 3e-4 because the code itself rounds some columns (scores to 4
 decimals, degrees to 7).
 
+These tolerances hold on x86_64, where the goldens were made and where CI runs. On aarch64 (the Jetson Orin NX) OpenCV's SIMD paths and the
+FFT/BLAS round differently, and the float telemetry of `cfog`, `locate_*` and `tiles` drifts in its last kept digit (measured on the Orin:
+tile-vote offsets rounded to 0.1 m flip by 0.1, 3-decimal scores move by up to 0.008, CFOG/MIND channel means near zero by about 3e-6, crop and
+re-check distances by a few cm). Off x86_64 those cases compare floats with rtol 1e-2, atol 0.15 (`CROSS_PLATFORM` in `tests/goldenlib_high.py`).
+Integers, strings and booleans (answer, refusal, stage, deciding rule, counts) stay exact on every platform. The library versions in
+`requirements-ci.txt` match the Jetson image (`docker/jetson/requirements.txt`; rasterio 1.4.3 has no aarch64 wheel). The goldens were produced
+with pyproj 3.6.1 and rasterio 1.4.3.
+
 The inputs and the functions that are run live in `tests/goldenlib_high.py` (`case_*` functions, all seeded with `numpy.random.default_rng`). CPU
 only: numpy, OpenCV, scipy, pyproj and rasterio (pinned in `requirements-ci.txt`); nothing that needs torch, weights, a GPU, the real map or real
 frames. Maps and DEM tiles are tiny synthetic GeoTIFFs written to a temporary folder. The whole per-frame Locator runs on the CPU on a synthetic 2 km

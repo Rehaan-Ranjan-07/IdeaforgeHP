@@ -21,6 +21,7 @@ import importlib
 import inspect
 import json
 import math
+import platform
 import shutil
 import sys
 import tempfile
@@ -38,6 +39,14 @@ HIGH = G.GOLDEN / "highalt"
 
 # the Locator runs are compared a little looser: a few columns are rounded to 4 decimals (scores) or 7 (degrees) by the code itself
 LOCATE_RTOL, LOCATE_ATOL = 1e-4, 3e-4
+
+# The goldens were made on x86_64 and are exact there (CI). On another machine (the Jetson Orin, aarch64) OpenCV's SIMD paths and the FFT/BLAS
+# round differently, so the float telemetry of the cases below drifts by a few units in its last kept digit (measured on the Orin NX: tile-vote
+# offsets rounded to 0.1 m flip by 0.1, scores rounded to 3 decimals by up to 0.008, CFOG/MIND channel means near zero by ~3e-6, crop and re-check
+# distances by a few cm). Off x86_64 those cases compare floats with the tolerance below. Integers, strings and booleans (the answer, refusal,
+# stage, rule, counts) stay exact on every platform, and x86_64 (CI) keeps the tolerances above.
+CROSS_PLATFORM = {"cfog", "locate_plain", "locate_noflags", "locate_refused", "locate_dem", "locate_no_match", "tiles"}
+PLATFORM_RTOL, PLATFORM_ATOL = 1e-2, 0.15
 
 
 # ------------------------------------------------------------------------------------------------ module namespace
@@ -1083,6 +1092,8 @@ def compare(area, actual, expected):
     old = G.RTOL, G.ATOL
     if area in LOOSE:
         G.RTOL, G.ATOL = LOCATE_RTOL, LOCATE_ATOL
+    if area in CROSS_PLATFORM and platform.machine() not in ("x86_64", "AMD64"):
+        G.RTOL, G.ATOL = PLATFORM_RTOL, PLATFORM_ATOL
     try:
         return G.mismatches(G.jsonable(actual), expected)
     finally:
