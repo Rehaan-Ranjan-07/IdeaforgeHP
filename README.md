@@ -28,3 +28,23 @@ Both branches change only through pull requests. Checks:
 python3 -m unittest discover tests
 python3 scripts/check_guidelines.py
 ```
+
+## Regression tests (pytest)
+
+`.github/workflows/tests.yml` (job `pytest`) runs `python -m pytest` on every PR
+into `jetson` and `gpu`. The suite is CPU only (numpy and OpenCV, see
+`requirements-ci.txt`) and protects the **behaviour** of the low-altitude code: the
+answer rule, the multi-crop vote, CFOG, camera/scoring geometry, protocol parsing,
+whitening, map tile geometry and the serve protocol. It compares the code with
+golden outputs produced from the original bundle code (`tests/golden/README.md`).
+It does not run anything that needs torch, a GPU, weights or the map.
+
+```
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-ci.txt
+python -m pytest
+```
+
+Goldens change only for an intended behaviour change: run
+`python scripts/update_golden.py --accept-behaviour-change` and justify every
+changed golden file in the PR.

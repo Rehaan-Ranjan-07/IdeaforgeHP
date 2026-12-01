@@ -1,0 +1,6 @@
+{
+ "meta_row": [{"filename":"a.png","alt":300.0,"yaw":0.0,"pitch":0.0,"roll":2.5,"cam_fx":500.0,"cam_fy":500.0,"cam_cx":160.0,"cam_cy":128.0,"cam_k1":0.0,"cam_k2":0.0,"cam_k3":0.0,"cam_p1":0.0,"cam_p2":0.0,"alt_takeoff_pt_dem":12.0},{"filename":"b.png","alt":0.0,"yaw":0.0,"pitch":0.0,"roll":0.0,"cam_fx":0.0,"cam_fy":0.0,"cam_cx":0.0,"cam_cy":0.0,"cam_k1":0.1,"cam_k2":0.0,"cam_k3":0.0,"cam_p1":0.0,"cam_p2":0.0,"alt_takeoff_pt_dem":NaN}],
+ "project": {"vec":[0.5343270897865295,-0.8116543292999268,-0.23603340983390808],"zero":[0.0,0.0,0.0]},
+ "to_world": [[1000.0,2000.0],[936.25,2063.75],[1063.75,1936.25],[941.375,1963.5]],
+ "fit_similarity": {"good":{"matches":60,"inliers":52,"scale":1.1,"rot":5.0,"centre_px":[202.56,185.01]},"masked_out":{"matches":0,"inliers":0,"reason":"too few matches"},"too_few_matches":{"matches":3,"inliers":0,"reason":"too few matches"},"too_few_inliers":{"matches":60,"inliers":3,"reason":"too few inliers"},"implausible_scale":{"matches":60,"inliers":60,"scale":1.6,"rot":-0.0,"reason":"implausible scale/rotation"},"implausible_rotation":{"matches":60,"inliers":60,"scale":1.0,"rot":25.0,"reason":"implausible scale/rotation"},"centre_outside":{"matches":60,"inliers":60,"scale":1.1,"rot":5.0,"reason":"centre outside crop"}}
+}
