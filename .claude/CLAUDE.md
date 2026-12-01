@@ -127,7 +127,7 @@ code/
 - A pipeline object exposes `localize_one(image_path, meta) -> Fix|None`; `run` owns the protocol, a pipeline never prints. Any failure is no_match, never a crash. A pipeline that fails to load disables only its own band.
 - The high-altitude pipeline reuses the low-altitude preprocessing (thermal cleanup, MaDCoW, DEM gate, same weights); do not write that code twice.
 - Serve keeps no frame cache: `GEOLOC_PREP_CACHE` must stay unset, nothing is written outside `/tmp`, nothing carries from one image to the next.
-- Every frozen constant lives in the pipeline's `constants.json`; the answer rule file is frozen and byte-identical to the validated one. Do not retune on the evaluation data.
+- Every frozen constant lives in the pipeline's `constants.json`; the answer rule file is frozen: every fitted value is the validated one (pinned by a content digest in the tests; only a local-path note in it was removed). Do not retune on the evaluation data.
 - The code came from team bundles built as one all-altitude pipeline. Moves must be faithful: imports and paths only, no change to method logic or constants unless an issue says so.
 - Licence status of vendored code, weights and datasets is tracked in `docs/low_alt/DECLARATIONS.md`. Items marked TO CONFIRM stay that way until the team closes them; never write that something is cleared.
 - No personal names or team identity (member names, GitHub org or repo URLs) in code, comments, docs, commits or PRs. Keep upstream third-party licence and author notices that licences require.
