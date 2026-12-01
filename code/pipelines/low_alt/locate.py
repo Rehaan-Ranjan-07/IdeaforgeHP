@@ -111,11 +111,9 @@ class Localizer:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
         os.environ.pop("GEOLOC_PREP_CACHE", None)            # serve is read-only: no frame cache
-        dem = os.path.join(models, "dem")
-        if os.path.isdir(dem) and any(f.lower().endswith((".tif", ".tiff")) for f in os.listdir(dem)):
-            os.environ["GEOLOC_PREP_DEM"] = dem
-        else:
-            os.environ.pop("GEOLOC_PREP_DEM", None)
+        # The low-altitude pipeline does not use a DEM (the validated recipe sets none). The DEM tile is shipped for the
+        # high-altitude pipeline only, so a DEM found under /data/models/dem must never switch the height gate on here.
+        os.environ.pop("GEOLOC_PREP_DEM", None)
 
         import torch
         from map_prep import sat_tiles

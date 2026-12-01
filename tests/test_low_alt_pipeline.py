@@ -268,6 +268,20 @@ class Wiring(unittest.TestCase):
             self.assertNotIn("GEOLOC_PREP_CACHE", os.environ)
             self.assertFalse(prep.DEM_ON)
 
+    def test_a_dem_in_models_never_switches_the_height_gate_on(self):
+        """The DEM tile belongs to the high-altitude pipeline: low-alt must stay DEM-off even when /data/models/dem has one."""
+        with isolated(), tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(tmp + "/models/dem")
+            open(tmp + "/models/dem/tile.tif", "wb").close()
+            os.environ["GEOLOC_PREP_DEM"] = tmp + "/models/dem"             # even a stray setting must be dropped by load()
+            with mock.patch.object(config, "MODELS", tmp + "/models"), mock.patch.object(config, "PREPROCESS", tmp + "/pre"), \
+                    mock.patch.object(config, "MAP", tmp + "/map"):
+                low_alt = importlib.import_module("pipelines.low_alt")
+                with self.assertRaises(FileNotFoundError):
+                    low_alt.load()
+            self.assertNotIn("GEOLOC_PREP_DEM", os.environ)
+            self.assertFalse(sys.modules["uav_prep.prep_v2"].DEM_ON)
+
     def test_matcher_registry_loads_the_constant_by_name(self):
         with isolated():
             m = importlib.import_module("pipelines.low_alt.matchers")
