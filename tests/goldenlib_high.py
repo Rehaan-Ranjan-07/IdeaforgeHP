@@ -38,7 +38,7 @@ CODE = ROOT / "code"
 HIGH = G.GOLDEN / "highalt"
 
 # the Locator runs are compared a little looser: a few columns are rounded to 4 decimals (scores) or 7 (degrees) by the code itself
-LOCATE_RTOL, LOCATE_ATOL = 1e-4, 3e-4
+LOCATE_RTOL, LOCATE_ATOL = 1e-4, 1.5e-3   # atol: one unit of the 3-decimal columns the Locator rounds itself (a value on a rounding boundary flips by 0.001 between CPUs)
 
 # The goldens were made on x86_64 and are exact there (CI). On another machine (the Jetson Orin, aarch64) OpenCV's SIMD paths and the FFT/BLAS
 # round differently, so the float telemetry of the cases below drifts by a few units in its last kept digit (measured on the Orin NX: tile-vote
