@@ -163,6 +163,18 @@ def cfog_t(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
     return Fo
 
 
+def _smooth(n):
+    """Smallest integer >= n whose only prime factors are 2, 3, 5 and 7."""
+    while True:
+        m = n
+        for p in (2, 3, 5, 7):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 1
+
+
 def ncc_t(Fq, Fw, mask=None):
     """Masked NCC of one query (C, hq, wq) over a batch of windows
     (B, C, hw, ww) -> (B, hw - hq + 1, ww - wq + 1), by FFT."""
@@ -176,13 +188,20 @@ def ncc_t(Fq, Fw, mask=None):
     hw, ww = Fw.shape[2:]
     oh, ow = hw - hq + 1, ww - wq + 1
     # cross-correlation by FFT at the window size: the valid part (oh x ow) has no wrap-around
-    pad = lambda t: Fn.pad(t, (0, ww - wq, 0, hw - hq))
-    FW = torch.fft.rfft2(Fw)                                           # (B, C, hw, ww/2+1)
+    import os
+    if os.environ.get("GEOLOC_OPT_FFT", "0") != "0":                   # off by default: no measurable gain on the dev laptop (isolated 1 Dec 2026)
+        # latency: transform at the next size made of the factors 2, 3, 5, 7 (cuFFT's fast sizes). Zero padding beyond the window leaves the
+        # valid part (oh x ow) unchanged: no wrap-around there at either size.
+        H2, W2 = _smooth(hw), _smooth(ww)
+    else:
+        H2, W2 = hw, ww
+    pad = lambda t: Fn.pad(t, (0, W2 - wq, 0, H2 - hq))
+    FW = torch.fft.rfft2(Fw, s=(H2, W2))                               # (B, C, H2, W2/2+1); s= zero-pads at the end
     FQ = torch.fft.rfft2(pad(q))
     FM = torch.fft.rfft2(pad(M))
-    num = torch.fft.irfft2((FW * FQ.conj()).sum(1), s=(hw, ww))[:, :oh, :ow]
-    s1 = torch.fft.irfft2(FW * FM.conj(), s=(hw, ww))[..., :oh, :ow]   # per channel
-    s2 = torch.fft.irfft2(torch.fft.rfft2((Fw * Fw).sum(1)) * FM.conj(), s=(hw, ww))[:, :oh, :ow]
+    num = torch.fft.irfft2((FW * FQ.conj()).sum(1), s=(H2, W2))[:, :oh, :ow]
+    s1 = torch.fft.irfft2(FW * FM.conj(), s=(H2, W2))[..., :oh, :ow]   # per channel
+    s2 = torch.fft.irfft2(torch.fft.rfft2((Fw * Fw).sum(1), s=(H2, W2)) * FM.conj(), s=(H2, W2))[:, :oh, :ow]
     var = s2 - (s1 * s1).sum(1) / npx
     return num / (qn * torch.sqrt(torch.clamp(var, min=1e-6)) + 1e-6)
 
