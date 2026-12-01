@@ -173,3 +173,15 @@ class Subprocess(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RestormerCheckpointLoad(unittest.TestCase):
+    """The shared thermal loader must use the restricted unpickler (no arbitrary code from a checkpoint)."""
+
+    def test_thermal_prep_loads_with_weights_only_true(self):
+        import ast
+        src = (CODE / "third_party/newprep/thermal/thermal_prep.py").read_text()
+        calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and ast.unparse(n.func) == "torch.load"]
+        self.assertEqual(len(calls), 1)
+        kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        self.assertEqual(kw.get("weights_only"), "True")

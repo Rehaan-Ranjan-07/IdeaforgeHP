@@ -9,6 +9,13 @@ identical to the source for the 3 touched `.py` files; all other files are
 byte-identical). Upstream licence and author notices are kept. Do not edit these
 files; put changes in `geoloc/uav_query.py` or `geoloc/samf_embed.py`.
 
+One deliberate code edit: `newprep/thermal/thermal_prep.py` loads the Restormer
+checkpoint with `weights_only=True` (restricted unpickler: tensors and plain
+containers only, no code execution) instead of `False`. The values loaded are the
+same for a checkpoint that holds only tensors and dicts. Both altitude pipelines
+use this loader. If the checkpoint ever fails to load with `True`, do not switch
+back silently: re-save it as a plain state dict.
+
 ## uav_pipeline/ — branch `pre-processing-UAV-image-pipeline` @ 1a493e2
 
 Only the files the serve path runs, at the same relative paths:
