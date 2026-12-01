@@ -8,7 +8,9 @@
 #   scripts/kit.sh sample [N]        write synthetic sample data to sample/
 #   scripts/kit.sh smoke  [args]     QEMU CPU smoke test on a PC (no GPU, no timing)
 #   scripts/kit.sh eval   [args]     real run on a Jetson Orin NX (needs nvpmodel mode 2)
-#   scripts/kit.sh freeze [args]     freeze code/ models/ preprocess/ + image into frozen/
+#   scripts/kit.sh freeze [args]     freeze code/ models/ preprocess/ + image into frozen/, then write
+#                                    frozen/FREEZE_VALUE.txt (the sha256 of frozen/freeze.json)
+#   scripts/kit.sh freeze-check [v]  check a frozen/ folder against a freeze value (default: frozen/FREEZE_VALUE.txt)
 #
 # The kit is vendored, unmodified, in organiser_kit/ (see its README_REPO.md).
 # KIT_DIR overrides it; if organiser_kit/ is missing the sibling ../team_kit
@@ -76,6 +78,26 @@ load_base() {
     python3 "$KIT/tools/freeze.py" --check-base
 }
 
+# Only the generated hashes are committed from frozen/ (freeze.json and FREEZE_VALUE.txt): the images and solution.tar never are.
+# The freeze value is the sha256 of freeze.json, so anyone with the delivered frozen/ folder can check it against the repo.
+freeze_all() {
+    python3 "$KIT/tools/freeze.py" "$REPO" --image "$IMAGE" --team "$TEAM" "$@"
+    local fj="$REPO/frozen/freeze.json"
+    [[ -f "$fj" ]] || { echo "frozen/freeze.json was not written" >&2; exit 1; }
+    sha256sum "$fj" | cut -d' ' -f1 > "$REPO/frozen/FREEZE_VALUE.txt"
+    echo "wrote frozen/FREEZE_VALUE.txt: $(cat "$REPO/frozen/FREEZE_VALUE.txt")"
+    echo "Commit frozen/freeze.json and frozen/FREEZE_VALUE.txt (and only those) through a PR; keep the images out of git."
+}
+
+freeze_check() {
+    local value="${1:-}"
+    if [[ -z "$value" ]]; then
+        [[ -f "$REPO/frozen/FREEZE_VALUE.txt" ]] || { echo "no value given and frozen/FREEZE_VALUE.txt is missing" >&2; exit 1; }
+        value="$(tr -d '[:space:]' < "$REPO/frozen/FREEZE_VALUE.txt")"
+    fi
+    python3 "$KIT/tools/freeze.py" "$REPO" --check "$value"
+}
+
 case "$cmd" in
     load-base)   load_base "${1:-}" ;;
     check-base)  python3 "$KIT/tools/freeze.py" --check-base ;;
@@ -83,6 +105,7 @@ case "$cmd" in
     sample)      python3 "$KIT/harness/make_sample_data.py" sample/ --images "${1:-3}" ;;
     smoke)       evaluate --platform linux/arm64 --cpu "$@" ;;
     eval)        evaluate "$@" ;;
-    freeze)      python3 "$KIT/tools/freeze.py" "$REPO" --image "$IMAGE" --team "$TEAM" "$@" ;;
-    *) sed -n '2,10p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+    freeze)      freeze_all "$@" ;;
+    freeze-check) freeze_check "${1:-}" ;;
+    *) sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac

@@ -22,7 +22,9 @@ are in `.claude/CLAUDE.md`. The run interface is the organisers' kit
 - GPU-server image (and an optional `x86/` package with
   `PLATFORM_DIFFERENCES.md`): built `FROM` the published x86_64 twin.
 - The submission (`frozen/`, report, slides) is assembled later and is not
-  committed.
+  committed. Of `frozen/` only the generated hashes (`freeze.json`,
+  `FREEZE_VALUE.txt`) are committed, so others can verify a delivered
+  folder; the images never are.
 
 ## Branches
 

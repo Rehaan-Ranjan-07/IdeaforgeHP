@@ -64,10 +64,61 @@ class Checks(unittest.TestCase):
         (self.tmp / "code/run").write_text("#!/bin/sh\ncurl http://x\n")
         self.assertTrue(cg.check_offline(self.tmp, self.files()))
 
-    def test_frozen_tracked(self):
-        (self.tmp / "frozen").mkdir()
-        (self.tmp / "frozen/freeze.json").write_text("{}")
-        self.assertTrue(cg.check_entry(self.tmp, self.files()))
+    # --- frozen/: only the generated hashes are committed, never the images ---
+    META = {"solution_sha256": "a" * 64, "image_digest": "sha256:" + "b" * 64, "base_chain_id": "sha256:" + "c" * 64,
+            "storage_bytes": {"total": 1}, "team": "5624"}
+
+    def write_freeze(self, meta=None, value=None):
+        import hashlib
+        import json
+        (self.tmp / "frozen").mkdir(exist_ok=True)
+        body = json.dumps(self.META if meta is None else meta, indent=1, sort_keys=True) + "\n"
+        (self.tmp / "frozen/freeze.json").write_text(body)
+        (self.tmp / "frozen/FREEZE_VALUE.txt").write_text((value or hashlib.sha256(body.encode()).hexdigest()) + "\n")
+
+    def test_frozen_hashes_may_be_committed(self):
+        self.write_freeze()
+        self.assertEqual(cg.check_entry(self.tmp, self.files()), [])
+
+    def test_frozen_images_and_solution_are_rejected(self):
+        self.write_freeze()
+        for name in ("image.tar", "solution.tar", "preprocess_image.tar", "notes.txt"):
+            (self.tmp / "frozen" / name).write_bytes(b"x")
+        errs = cg.check_entry(self.tmp, self.files())
+        self.assertEqual(len(errs), 4, errs)
+        self.assertTrue(all("never the images" in e for e in errs))
+
+    def test_frozen_value_must_match_freeze_json(self):
+        self.write_freeze(value="0" * 64)
+        errs = cg.check_entry(self.tmp, self.files())
+        self.assertEqual(len(errs), 1)
+        self.assertIn("not the sha256", errs[0])
+
+    def test_frozen_files_come_together(self):
+        self.write_freeze()
+        (self.tmp / "frozen/FREEZE_VALUE.txt").unlink()
+        self.assertTrue(any("together" in e for e in cg.check_entry(self.tmp, self.files())))
+
+    def test_frozen_json_must_be_well_formed(self):
+        self.write_freeze()
+        (self.tmp / "frozen/freeze.json").write_text("{not json")
+        self.assertTrue(any("not valid JSON" in e for e in cg.check_entry(self.tmp, self.files())))
+        self.write_freeze(meta={"team": "5624"})
+        self.assertEqual(len(cg.check_entry(self.tmp, self.files())), 4)     # the four required keys are missing
+
+    def test_gitignore_keeps_images_out_but_lets_the_hashes_in(self):
+        import subprocess
+        self.write_freeze()
+        for name in ("image.tar", "solution.tar"):
+            (self.tmp / "frozen" / name).write_bytes(b"x")
+        subprocess.run(["git", "-C", str(self.tmp), "add", "-A"], check=True)      # no -f: the copied .gitignore applies
+        tracked = set(cg.tracked(self.tmp))
+        self.assertIn("frozen/freeze.json", tracked)
+        self.assertIn("frozen/FREEZE_VALUE.txt", tracked)
+        self.assertNotIn("frozen/image.tar", tracked)
+        self.assertNotIn("frozen/solution.tar", tracked)
+        out = subprocess.run(["git", "-C", str(self.tmp), "check-ignore", "frozen/image.tar"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0)
 
 
 if __name__ == "__main__":

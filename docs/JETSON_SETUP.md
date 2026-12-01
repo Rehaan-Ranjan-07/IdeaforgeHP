@@ -194,6 +194,15 @@ submission; `frozen/` is the submission, back it up and do not change it. The
 updated kit due 4 Dec 2026 may change the freeze layout (see
 `organiser_kit/README_REPO.md`).
 
+The command also writes `frozen/FREEZE_VALUE.txt`, the sha256 of
+`frozen/freeze.json` (the freeze value). Commit those two files, and only
+those, through a PR. `solution.tar` and the image tars stay out of git
+(`.gitignore` and `scripts/check_guidelines.py` enforce it). To verify a
+delivered `frozen/` folder against the repo, put it at `frozen/` and run:
+
+    scripts/kit.sh freeze-check            # uses the committed frozen/FREEZE_VALUE.txt
+    scripts/kit.sh freeze-check <value>    # or compare with a value you were given
+
 ## 11. What to record per run
 
 - Score and match counts per altitude band (the low and the high run
