@@ -1,0 +1,380 @@
+"""The Localizer: ONE frame in, one answer out, all in memory (nothing is written outside /tmp, nothing is carried from one frame to the next).
+
+It reproduces, step by step, what the validated batch pipeline did for each frame:
+
+    eval/q01b_queries_direct.py   new preprocessing -> north-up tile -> 256 px query (+ inverted) -> frame kept as 8-bit
+    eval/q04_vote_cfog.py         square search (SAMF + Config A, whitened), multi-crop vote, CFOG rerank, refine
+    eval/x3_rerank.py             MINIMA-ELoFTR on CFOG's top 10, similarity fit
+    eval/score_frozen.py          frozen R2na_x3 answer rule
+
+Every constant comes from code/constants.json. What is loaded once at start-up (models, map pyramid, tile banks, whitening, matcher) is
+immutable; a frame can neither change it nor learn from it, as the end-term rules require (answer each image on its own).
+"""
+import json
+import math
+import os
+import sys
+import time
+
+import cv2
+import numpy as np
+
+from . import config
+from . import serve_support as S
+from .rule import Rule
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CODE_DIR = os.path.dirname(HERE)
+SRC_ORDER = ("sq", "vote", "sq2", "vote2")
+
+
+class Fix:
+    def __init__(self, lat, lon, confidence):
+        self.lat, self.lon, self.confidence = lat, lon, confidence
+
+
+def warn_stub_once():
+    """Kept for code/run: this Localizer is the real method, never a stub."""
+
+
+def _log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _meta_row(meta):
+    """The metadata dictionary the pipeline uses (eval/common.rows): a missing number becomes 0.0, a missing take-off height NaN."""
+    d = dict(filename=meta["filename"])
+    for k in ("alt", "yaw", "pitch", "roll", "cam_fx", "cam_fy", "cam_cx", "cam_cy", "cam_k1", "cam_k2", "cam_k3", "cam_p1", "cam_p2"):
+        v = meta.get(k)
+        d[k] = float(v) if v else 0.0
+    t = meta.get("alt_takeoff_pt_dem")
+    d["alt_takeoff_pt_dem"] = float("nan") if t is None else float(t)
+    return d
+
+
+def _project(q, mu, W):
+    """One raw query vector through one level's (mu, W), L2-normalised (q04_vote_cfog._project_query)."""
+    y = (np.asarray(q, np.float32) - mu) @ W
+    return (y / max(float(np.linalg.norm(y)), 1e-12)).astype(np.float32)
+
+
+def _load_levels(d):
+    names = sorted(f for f in os.listdir(d) if f.endswith(".npz"))
+    lv = [np.load(os.path.join(d, f)) for f in names]
+    return [lv[j] for j in np.argsort([float(L["footprint_m"]) for L in lv])]
+
+
+# ------------------------------------------------------------------------------------------ X3 (eval/x3_rerank.py)
+def _to_world(px, py, ce, cn, g, w, h):
+    return ce + (px - (w - 1) / 2) * g, cn + ((h - 1) / 2 - py) * g
+
+
+def _fit_similarity(pq, ps, q_mask, q_shape, s_shape, x3):
+    info = dict(matches=int(len(pq)))
+    if q_mask is not None and len(pq):
+        keep = q_mask[pq[:, 1].astype(int).clip(0, q_shape[0] - 1), pq[:, 0].astype(int).clip(0, q_shape[1] - 1)]
+        pq, ps = pq[keep], ps[keep]
+        info["matches"] = int(len(pq))
+    if len(pq) < 4:
+        return dict(info, inliers=0, reason="too few matches")
+    M, inl = cv2.estimateAffinePartial2D(pq, ps, method=cv2.RANSAC, ransacReprojThreshold=x3["reproj_px"], maxIters=10000, confidence=0.999)
+    info["inliers"] = int(inl.sum()) if inl is not None else 0
+    if M is None or info["inliers"] < x3["min_inliers"]:
+        return dict(info, reason="too few inliers")
+    A = M[:2, :2]
+    scale = math.sqrt(abs(np.linalg.det(A)))
+    rot = math.degrees(math.atan2(A[1, 0] - A[0, 1], A[0, 0] + A[1, 1]))
+    c = M @ np.array([(q_shape[1] - 1) / 2, (q_shape[0] - 1) / 2, 1.0])
+    info.update(scale=float(scale), rot=float(rot))
+    if not (1 / x3["max_scale"] <= scale <= x3["max_scale"]) or abs(rot) > x3["max_rot"]:
+        return dict(info, reason="implausible scale/rotation")
+    if not (0 <= c[0] < s_shape[1] and 0 <= c[1] < s_shape[0]):
+        return dict(info, reason="centre outside crop")
+    info["centre_px"] = (float(c[0]), float(c[1]))
+    return info
+
+
+class Localizer:
+    def __init__(self):
+        self.last = {}                      # the last frame's intermediate values, for tests only (never read by the method)
+
+    # -------------------------------------------------------------------------------------- start-up (before READY)
+    def load(self):
+        c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
+        models, pre = config.MODELS, config.PREPROCESS
+        # environment that the preprocessing / embedder modules read when they are imported
+        os.environ.update(c["prep"])
+        os.environ["GEOLOC_PREP_THERMAL_CKPT"] = os.path.join(models, "thermal", "restormer_thermal_merged.pth")
+        os.environ["TORCH_HOME"] = os.path.join(models, "torch")
+        os.environ["GEOLOC_CONFIGA_CKPT"] = os.path.join(models, "configA", "ckpt_best.pth")
+        os.environ["SAMF_MATCHER_REPOS"] = os.path.join(models, "minima", "repos")
+        os.environ["SAMF_MATCHER_WEIGHTS"] = os.path.join(models, "minima", "weights")
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        os.environ.pop("GEOLOC_PREP_CACHE", None)            # serve is read-only: no frame cache
+        dem = os.path.join(models, "dem")
+        if os.path.isdir(dem) and any(f.lower().endswith((".tif", ".tiff")) for f in os.listdir(dem)):
+            os.environ["GEOLOC_PREP_DEM"] = dem
+        else:
+            os.environ.pop("GEOLOC_PREP_DEM", None)
+
+        import torch
+        from . import cfog as C, multicrop, prep_v2, sat_tiles, uav_query as U, matchers
+        from .configa_dinov2_embed import ConfigADinov2Embedder
+        from .samf_embed import SamfEmbedder
+        from .whiten import load_whiten
+        self.C, self.multicrop, self.prep, self.sat_tiles, self.U = C, multicrop, prep_v2, sat_tiles, U
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.tad = U.load_tad(os.path.join(models, "samf"))
+
+        # map: scenes, their shrunk copies from preprocessing, the working projection
+        self.maps = S.map_files(config.MAP)
+        if not self.maps:
+            raise FileNotFoundError(f"no GeoTIFF under {config.MAP}")
+        self.srcs = S.open_maps(self.maps, config.MAP, os.path.join(pre, "pyramid"))
+        self.crs = S.map_crs(self.maps)
+        self.rr = C.Reranker(self.srcs, margin=c["cfog_margin"], scale=c["cfog_scale"], device=self.device,
+                             read_workers=c["read_workers"], oversample=c["oversample"])
+
+        # tile banks (one per retrieval model, same ladder), whitened once here with the transforms learned from the map in preprocessing
+        main = _load_levels(os.path.join(pre, "samf", "tiles"))
+        second = _load_levels(os.path.join(pre, "cfga", "tiles"))
+        self.lv_foot = np.array([float(L["footprint_m"]) for L in main])
+        if not np.allclose([float(L["footprint_m"]) for L in second], self.lv_foot):
+            raise RuntimeError("SAMF and Config A tile banks have different ladders")
+        self.banks = []
+        for name, levels, prefix, model in (
+                ("primary", main, c["whiten"]["prefix_primary"], SamfEmbedder(os.path.join(models, "samf"))),
+                ("second", second, c["whiten"]["prefix_second"], ConfigADinov2Embedder(models, checkpoint_path=os.environ["GEOLOC_CONFIGA_CKPT"]))):
+            B = dict(name=name, model=model, emb=[L["emb"] for L in levels], xy=[L["utm"] for L in levels], whiten=[None] * len(levels))
+            n_fit = 0
+            for k in range(len(levels)):
+                p = os.path.join(pre, "whiten", f"{prefix}_L{k:02d}.npz")
+                if os.path.exists(p):
+                    mu, W = load_whiten(p)
+                    B["whiten"][k] = (mu, W)
+                    src, out = B["emb"][k], np.empty((len(B["emb"][k]), W.shape[1]), np.float32)
+                    for i in range(0, len(src), 4096):                # row-wise, so chunking changes nothing
+                        y = (np.asarray(src[i:i + 4096], np.float32) - mu[None, :]) @ W
+                        y /= np.maximum(np.linalg.norm(y, axis=-1, keepdims=True), 1e-12)
+                        out[i:i + 4096] = y
+                    B["emb"][k] = out
+                    n_fit += 1
+            _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw")
+            self.banks.append(B)
+        self.matcher = matchers.load(c["x3"]["matcher"], device=self.device)
+        self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
+        _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
+             f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
+        return self
+
+    # -------------------------------------------------------------------------------------- stage 1 helpers (eval/q04_vote_cfog.py)
+    @staticmethod
+    def _scored(emb_level, cand, q, qi, chunk=256):
+        s = np.empty(len(cand), np.float32)
+        for i in range(0, len(cand), chunk):
+            e = np.array(emb_level[cand[i:i + chunk]], np.float32)
+            e /= np.maximum(np.linalg.norm(e, axis=-1, keepdims=True), 1e-12)
+            si = e @ q
+            if qi is not None:
+                si = np.maximum(si, e @ qi)
+            s[i:i + chunk] = si
+        return s
+
+    def _search(self, B, k, q, qi, ce, cn, k_out):
+        """Top k_out spatially distinct tiles of level k whose centre lies within the search circle around (ce, cn); both polarities."""
+        xy = B["xy"][k]
+        cand = np.where(np.hypot(xy[:, 0] - ce, xy[:, 1] - cn) <= self.c["radius_m"] + self.lv_foot[k] / 2)[0]
+        if not len(cand):
+            return [], 0
+        wh = B["whiten"][k]
+        if wh is not None:
+            mu, W = wh
+            q = _project(q, mu, W)
+            qi = _project(qi, mu, W) if qi is not None else None
+        s = self._scored(B["emb"][k], cand, q, qi)
+        srt = np.argsort(-s)
+        keep = srt[S.nms(xy[cand[srt]], self.c["nms_frac"] * self.lv_foot[k], k=k_out)]
+        return [dict(centre_e=float(xy[cand[j], 0]), centre_n=float(xy[cand[j], 1]), score=float(s[j]),
+                     tile_side=float(self.lv_foot[k]), level=k) for j in keep], len(cand)
+
+    # -------------------------------------------------------------------------------------- one frame
+    def localize_one(self, image_path, meta, max_seconds=None):
+        """Returns a Fix, or None for no_match. `meta` is io.parse_row's dictionary. Never reads any ground truth."""
+        c, U, multicrop, C = self.c, self.U, self.multicrop, self.C
+        t_start = time.perf_counter()
+        limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS * 0.85)
+        trace = self.last = dict(seconds={})
+        m = _meta_row(meta)
+        centre = (float(meta["lat_sc"]), float(meta["lon_sc"]))              # the search centre: the only position known before matching
+
+        # ---- 1. preprocessing (q01b_queries_direct.main)
+        ts = time.perf_counter()
+        gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
+        tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
+        rot, rm = S.north_up(tile.astype(np.float32), valid, geo["bearing"])
+        q, qm, info = U.to_samf_px(rot, rm, self.tad)
+        assert info["tad_down"] == 0 and info["tad_up"] == 0 and info["pre_pool_px"] == 320, info
+        qi = U.inverted(q, qm)
+        rot_m, _ = S.north_up(tile_m.astype(np.float32), valid, geo["bearing"])
+        grey = S.quantize8(U.stretch(rot, rm))                              # the frame as the batch stored it (8-bit)
+        grey_m = S.quantize8(U.stretch(rot_m, rm))
+        mask, bg = rm, geo["footprint_m"] / rot.shape[0]
+        foot = float(geo["footprint_m"])
+        off_e, off_n = float(geo["offset_e_m"]), float(geo["offset_n_m"])
+        trace["seconds"]["prep"] = time.perf_counter() - ts
+        trace.update(grey=grey, grey_m=grey_m, mask=mask, bg=bg, q=q, qi=qi, geo=geo, dem=dem)
+
+        # ---- 2. embeddings of the query, both polarities, both models
+        ts = time.perf_counter()
+        for B in self.banks:
+            B["qemb"] = S.unit(B["model"].queries([q]))[0]
+            B["qinv"] = S.unit(B["model"].queries([qi]))[0]
+        trace["seconds"]["embed"] = time.perf_counter() - ts
+
+        # ---- 3. stage 1 (q04_vote_cfog loop body)
+        k = int(np.argmin(np.abs(np.log(self.lv_foot / foot))))
+        T = float(self.lv_foot[k])
+        pe, pn = S.to_utm(centre[0], centre[1], self.crs)
+        Pe, Pn = pe + off_e, pn + off_n                                     # the search circle's centre on the tile grid
+        grey_cfog = S.flatfield(grey_m, mask, c["flatfield"]) if c["flatfield"] > 0 else grey_m
+        Hm, Wm = grey.shape[0] * bg, grey.shape[1] * bg
+        K_SQ, K_VOTE = c["k_sq"], c["k_vote"]
+        self.rr.reset_stats()
+        deadline = (time.perf_counter() + c["cfog_deadline_s"]) if c.get("cfog_deadline_s", 0) > 0 else None
+
+        ts = time.perf_counter()
+        found = [self._search(B, k, B["qemb"], B["qinv"], Pe, Pn, max(K_SQ, K_VOTE)) for B in self.banks]
+        sqs = [f[0] for f in found]
+        sq, n_cand = found[0]
+        trace["seconds"]["search"] = time.perf_counter() - ts
+
+        ts = time.perf_counter()
+        k2 = max(0, k - c["level_gap"])
+        vts, offs = [[] for _ in self.banks], []
+        if k2 != k:
+            T2 = float(self.lv_foot[k2])
+            maskf = mask.astype(np.float32)
+            crops, cmasks = [], []
+            for oe, on in multicrop.crop_grid(Wm, Hm, T2):
+                mm = multicrop.cut(maskf, bg, oe, on, T2, T2, 32, 32, cv2.INTER_LINEAR)
+                if mm.mean() < multicrop.MIN_VALID:
+                    continue
+                cg = multicrop.cut(grey, bg, oe, on, T2, T2, c["crop_px"], c["crop_px"], clip=(0, 1))
+                cm = multicrop.cut(maskf, bg, oe, on, T2, T2, c["crop_px"], c["crop_px"], cv2.INTER_LINEAR) > 0.5
+                cg[~cm] = 0.0
+                crops.append(cg)
+                cmasks.append(cm)
+                offs.append((oe, on))
+            if crops:
+                crops_inv = [U.inverted(cr, cmk) for cr, cmk in zip(crops, cmasks)]
+                for b, B in enumerate(self.banks):
+                    e = S.unit(B["model"].queries(crops))
+                    ei = S.unit(B["model"].queries(crops_inv))
+                    lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE)[0]
+                                                 for j in range(len(crops))]
+                    vts[b] = multicrop.vote(lists, [(0.0, 0.0)] + offs, T, T2, k_out=K_SQ)
+        vt = vts[0]
+        n_crops = len(offs)
+        trace["seconds"]["vote"] = time.perf_counter() - ts
+
+        ts = time.perf_counter()
+        sources = [("sq", sq), ("vote", vt), ("sq2", sqs[1]), ("vote2", vts[1])]
+        cands = [dict(d, src=s, src_rank=r) for s, L in sources for r, d in enumerate(L[:K_SQ])]
+        if c["dedupe"] > 0 or deadline is not None:
+            cands = sorted(cands, key=lambda d: (d["src_rank"], SRC_ORDER.index(d["src"])))
+        if c["dedupe"] > 0:
+            kept = []
+            for d in cands:
+                if all(np.hypot(d["centre_e"] - o["centre_e"], d["centre_n"] - o["centre_n"]) > c["dedupe"] * T for o in kept):
+                    kept.append(d)
+            cands = kept
+        for j, d in enumerate(cands):
+            d.update(cid=j, tile_side=T)
+        top = []
+        if cands:
+            full = self.rr(cands, grey_cfog, w_desc=c["w_desc"], q_mask=mask, q_gsd=bg, deadline=deadline)
+            for d in sorted(full, key=lambda x: -x["peak"]):
+                if all(np.hypot(d["centre_e"] - o["centre_e"], d["centre_n"] - o["centre_n"]) > c["cfog_nms_frac"] * T for o in top):
+                    top.append(d)
+        trace["seconds"]["cfog"] = time.perf_counter() - ts
+
+        ts = time.perf_counter()
+        refined = []
+        if top:
+            sq_q = multicrop.cut(grey_cfog, bg, 0.0, 0.0, T, T, c["crop_px"], c["crop_px"], clip=(0, 1))
+            back = {d["cid"]: d for d in self.rr([cands[d["cid"]] for d in top[:c["refine_top"]]], sq_q, w_desc=c["w_desc"], deadline=deadline)}
+            refined = [back.get(d["cid"], d) for d in top[:c["refine_top"]]]
+        trace["seconds"]["refine"] = time.perf_counter() - ts
+        if not refined:
+            trace["reason"] = "no candidates"
+            return None
+        w = refined[0]
+        x1 = dict(peak=float(top[0].get("peak", np.nan)), psr=float(top[0].get("psr", np.nan)), shift_m=float(w.get("shift_m", 0.0)),
+                  margin=float(top[0].get("peak", np.nan) - (top[1]["peak"] if len(top) > 1 else -1.0)),
+                  winner_score=float(cands[w["cid"]]["score"]), winner_src=cands[w["cid"]]["src"],
+                  winner_src_rank=int(cands[w["cid"]]["src_rank"]), n_crops=n_crops, level_m=T, n_cands=n_cand)
+        ref = {d["cid"]: d for d in refined}
+        s1 = [dict(rank=r, src=cands[d["cid"]]["src"], src_rank=int(cands[d["cid"]]["src_rank"]),
+                   centre_e=float(ref.get(d["cid"], d)["centre_e"]), centre_n=float(ref.get(d["cid"], d)["centre_n"]),
+                   peak=float(d.get("peak", np.nan)), psr=float(d.get("psr", np.nan)), score=float(cands[d["cid"]]["score"]))
+              for r, d in enumerate(top[:c["stage1_cands"]])]
+        trace.update(x1=x1, stage1=s1)
+        if time.perf_counter() - t_start > limit:                           # out of time before the matcher: decline rather than answer late
+            trace["reason"] = "time budget before X3"
+            return None
+
+        # ---- 4. X3 (x3_rerank loop body), on the frame CFOG saw, as 8-bit
+        ts = time.perf_counter()
+        x3c = c["x3"]
+        q8 = (np.clip(grey_m, 0, 1) * 255 + 0.5).astype("uint8")
+        k_w = min(1.0, x3c["work_max"] / max(q8.shape))
+        if k_w != 1.0:
+            wd, ht = round(q8.shape[1] * k_w), round(q8.shape[0] * k_w)
+            qx = cv2.resize(q8, (wd, ht), interpolation=cv2.INTER_AREA)
+            mx = cv2.resize(mask.astype(np.uint8), (wd, ht), interpolation=cv2.INTER_NEAREST) > 0
+            g = bg * q8.shape[1] / wd
+        else:
+            qx, mx, g = q8, mask, bg
+        sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
+        valid_fits, reasons = [], []
+        for kk, cd in enumerate(s1[:x3c["n_cands"]]):
+            if time.perf_counter() - t_start > limit:
+                trace["reason"] = "time budget inside X3"
+                return None
+            ce, cn = cd["centre_e"], cd["centre_n"]
+            grey_s, _cov = C.read_box(self.srcs, ce - sw * g / 2, cn - sh * g / 2, ce + sw * g / 2, cn + sh * g / 2, sw, sh)
+            s = np.zeros((sh, sw, 3), np.uint8) if grey_s is None else cv2.cvtColor((grey_s * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
+            res = self.matcher.match(qx, s, mx)
+            pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
+            ps = np.asarray(res["pts_s"], np.float64).reshape(-1, 2)
+            fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
+            if "centre_px" in fit:
+                we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
+                valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n))
+            else:
+                reasons.append(fit["reason"])
+        valid_fits.sort(key=lambda d: -d["inliers"])
+        if valid_fits:
+            win = valid_fits[0]
+            drone_e, drone_n = win["e"], win["n"]
+            x3 = dict(winner_src="x3", winner_src_rank=win["rank"], x3_valid=True, x3_inliers=win["inliers"],
+                      x3_inlier_ratio=win["inliers"] / max(win["matches"], 1), x3_agree_cfog1=win["rank"] == 0,
+                      x3_runner_ratio=valid_fits[1]["inliers"] / win["inliers"] if len(valid_fits) > 1 else 0.0)
+        else:
+            c0 = s1[0]
+            drone_e, drone_n = c0["centre_e"] - off_e, c0["centre_n"] - off_n
+            x3 = dict(winner_src=x1["winner_src"], winner_src_rank=0, x3_valid=False, x3_inliers=0, x3_inlier_ratio=0.0,
+                      x3_agree_cfog1=True, x3_runner_ratio=0.0)
+        trace["seconds"]["x3"] = time.perf_counter() - ts
+        trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons)
+
+        # ---- 5. answer rule (frozen), then WGS84
+        sig = Rule.signals(x1, x3, S.texture(image_path))
+        ok, p = self.rule.answer(sig)
+        trace.update(signals=sig, prob=p, answered=bool(ok))
+        trace["seconds"]["total"] = time.perf_counter() - t_start
+        if not ok:
+            return None
+        lat, lon = S.to_wgs84(drone_e, drone_n, self.crs)
+        return Fix(lat, lon, p)

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Entry point. The serve protocol of interface/SPEC.md section 3.
+
+    /data/code/run serve
+
+1. Load everything (models, /data/preprocess, map pyramid, tile banks, whitening). Then print READY. Not timed, 10 minute limit.
+2. Read the CSV header from stdin, then one metadata row per image. When a row arrives, its image is the only file in /data/dataset/images/.
+3. Print exactly one line per row, within 30 s, and flush:
+       RESULT,<filename>,match,<lat>,<lon>,<confidence>
+       RESULT,<filename>,no_match,,,
+   lat/lon is the position of the UAV in WGS84 decimal degrees; confidence is the frozen answer rule's probability.
+4. Exit when stdin closes.
+
+Only lines starting with RESULT,<the current filename>, are counted; every other stdout line is ignored. Logs go to stderr.
+All folders except /tmp are read-only.
+
+This file owns the protocol and nothing else; the method lives in geoloc/ (locate.Localizer). Structure kept from the mid-term entry point,
+which already passed the organisers' format: a failing start-up or a bad image never crashes the run and never costs a line.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from geoloc import config, io, locate   # noqa: E402
+
+
+_OUT = sys.stdout            # the protocol channel: only READY and RESULT lines are ever written to it
+
+
+def _line(text):
+    print(text, file=_OUT, flush=True)
+
+
+def emit(name, fix):
+    """One RESULT line, flushed. Nothing else writes to the protocol channel."""
+    if fix is None:
+        _line(f"RESULT,{name},no_match,,,")
+    else:
+        _line(f"RESULT,{name},match,{fix.lat:.8f},{fix.lon:.8f},{fix.confidence:.3f}")
+
+
+def startup():
+    """Load once, before READY. A failure here must not crash us: a crashed start-up forfeits every remaining image, so we stay up in a
+    degraded mode and answer no_match, which scores 0 for those images and tells us what failed (serve.stderr.log)."""
+    try:
+        return locate.Localizer().load()
+    except Exception as exc:                       # noqa: BLE001
+        print(f"STARTUP FAILED, serving no_match for every image: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
+def main():
+    if sys.argv[1:] != ["serve"]:
+        sys.exit("usage: run serve")
+
+    sys.stdout = sys.stderr      # whatever a library prints goes to stderr, never into the protocol channel
+
+    localizer = startup()
+    locate.warn_stub_once()
+    _line("READY")
+
+    header_line = sys.stdin.readline()
+    if not header_line.strip():
+        return 0
+    header = io.parse_header(header_line)
+
+    for line in iter(sys.stdin.readline, ""):
+        if not line.strip():
+            continue
+        t0 = time.monotonic()
+        # the filename first and on its own: every row we can name gets an answer, even if the rest of it is unusable
+        try:
+            name = io.row_filename(line)
+        except Exception as exc:                   # noqa: BLE001
+            print(f"unusable row, no filename, not answered: {exc!r}", file=sys.stderr, flush=True)
+            continue
+        fix = None
+        try:
+            meta = io.parse_row(header, line)
+            if localizer is not None:
+                fix = localizer.localize_one(io.image_path(config.IMAGES, name), meta)
+        except Exception as exc:                   # noqa: BLE001
+            print(f"{name}: {exc!r}", file=sys.stderr, flush=True)
+            fix = None
+        emit(name, fix)
+        elapsed = time.monotonic() - t0
+        if elapsed > config.PER_IMAGE_SECONDS:
+            print(f"{name}: OVER BUDGET {elapsed:.1f}s > {config.PER_IMAGE_SECONDS:.0f}s (the evaluation counts this image as no_match)",
+                  file=sys.stderr, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
