@@ -1,20 +1,18 @@
 """The high-altitude Localizer: ONE frame in, one answer out (the per-frame logic of the source package's scripts/run_frame.py).
 
-    read the frame -> Preprocessor (Restormer, MaDCoW, mapped back to the raw grid) -> Locator.locate (coarse search, precise check, re-check, refinement,
-    height sweep, tile vote, fallback ranks 2..4) -> a Fix when the tile vote answers, else None (no_match)
+    read the frame -> Preprocessor (Restormer, MaDCoW, mapped back to the raw grid) -> Locator.locate (coarse search, precise check of coarse rank 1,
+    re-check, refinement, height sweep, tile vote) -> a Fix when the tile vote answers, else None (no_match)
 
 Every setting comes from constants.json. The position is the UAV's (WGS84). The row's own intrinsics, `alt` (above take-off), `alt_takeoff_pt_dem` and the
 +-5 km prior `lat_sc` / `lon_sc` are used as the source does; no ground-truth column is ever read (they are dropped from the row first).
 
-Per-image rule: what is loaded at start-up (map reader and its verified copies, DEM tiles, weights) is read-only. The only mutable state in the package is
-the frame cache (ppt.search.pipeline.FLAT_CACHE), keyed to one photo and reset at the start of locate_area and again here after every frame, and this
-module's per-frame clock; so an answer is the same whatever came before it. A failure of any kind answers None, never an exception.
+Per-image rule: what is loaded at start-up (map reader and its verified copies, DEM tiles, weights) is read-only, and the package keeps nothing from one
+frame to the next; so an answer is the same whatever came before it. A failure of any kind answers None, never an exception.
 """
 import json
 import math
 import os
 import sys
-import time
 
 from common import config
 
@@ -48,7 +46,7 @@ def _has_tiles(folder):
 
 class Localizer:
     def __init__(self):
-        self.loc = self.pre = self.flat_cache = None
+        self.loc = self.pre = None
 
     def load(self):
         """Start-up (before READY). Raises when something is missing; common.pipelines then answers no_match for this band."""
@@ -57,8 +55,7 @@ class Localizer:
         from map_prep import highalt_prep
         from pipelines.high_alt.ppt import fast
         from pipelines.high_alt.ppt.preprocess import Preprocessor, parse_steps
-        from pipelines.high_alt.ppt.search.pipeline import FLAT_CACHE
-        from pipelines.high_alt.timed import TimedLocator
+        from pipelines.high_alt.ppt.search.locate import Locator
 
         maps = highalt_prep.used_maps()                       # the verified 0.56 m maps of the map preparation (raises if it has not run)
         fast.set_flags(t["fast"])
@@ -70,31 +67,25 @@ class Localizer:
         if dem_dir is None:
             _log(f"high_alt: no DEM tile under {dem}: serving without a DEM (the metadata altitude is the height above ground, flat ground, "
                  "no height gate and no terrain in the tilt refinement)")
-        self.loc = TimedLocator(
+        self.loc = Locator(
             maps, dem_dir=dem_dir, area_radius_m=t["area_radius_m"], topk=t["topk"], area_pool=d["area_pool"], edge_ksize=t["edge_ksize"],
             reject_rule=t["reject"], reject_thr=d["reject_thr"], skip_fine_if_refused=d["reject_skip_fine"], search_m=d["search_m"],
             map_offset_ne=d["map_offset_ne"], height_temps_c=tuple(float(v) for v in t["height_temps_c"]), coarse_only=d["coarse_only"],
             no_fine=d["no_fine"], fine_stage=None if t["fine_stage"] == "auto" else t["fine_stage"], trace=False, map_cache=t["map_cache"],
-            dem_gate="demgate" in steps, fallback_thr=d["fallback_thr"], fallback_min_score=d["fallback_min_score"],
-            fallback_gate=d["fallback_gate"])
-        self.flat_cache = FLAT_CACHE
+            dem_gate="demgate" in steps)
         _log(f"high_alt ready: {len(maps)} map file(s), DEM {'on' if dem_dir else 'off'}, preprocessing {','.join(steps) or 'none'}, fast {fast.tag()}")
         return self
 
     def localize_one(self, image_path, meta, max_seconds=None):
-        """A Fix, or None for no_match (refused by the tile vote, nothing matched, or any failure). `meta` is io.parse_row's dictionary."""
-        t0 = time.perf_counter()
-        limit = max_seconds if max_seconds is not None else self.c["serve"]["time_budget_fraction"] * config.PER_IMAGE_SECONDS
+        """A Fix, or None for no_match (refused by the tile vote, nothing matched, or any failure). `meta` is io.parse_row's dictionary.
+        max_seconds is part of the pipeline interface; the package's Locator has no time limit and one chain per frame, so it is not used."""
         try:
-            return self._answer(image_path, meta, t0, limit)
+            return self._answer(image_path, meta)
         except Exception as exc:                              # noqa: BLE001
             _log(f"high_alt: {os.path.basename(image_path)}: {exc!r}")
             return None
-        finally:
-            self.loc.end()
-            self.flat_cache.reset()                           # the frame side of this photo is never reused for another
 
-    def _answer(self, image_path, meta, t0, limit):
+    def _answer(self, image_path, meta):
         import cv2
         m = _meta_row(meta)
         img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)    # raw 16-bit, single channel
@@ -102,7 +93,6 @@ class Localizer:
             raise FileNotFoundError(f"cannot read {image_path}")
         if self.pre is not None:
             img = self.pre(img, m)
-        self.loc.begin(time.perf_counter(), t0 + limit)
         out = self.loc.locate(img, m)
         if out.get("status") != "ok":
             return None

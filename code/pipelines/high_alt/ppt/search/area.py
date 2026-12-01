@@ -123,8 +123,10 @@ def features(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_s
 # ----------------------------------------------------------------------------- helpers
 def flatten(frame: Frame, gsd: float, max_off_nadir_deg: float = 60.0):
     """PPT-flatten a frame at `gsd` m/px -> (img, mask, drone pixel)."""
-    from .pipeline import flat_frame
-    q, qm, win = flat_frame(frame, gsd, max_off_nadir_deg)     # FAST tmpl_cache: one flattening per photo
+    R = frame.adapter.R_nc(*frame.att)
+    win = footprint_window(frame.cam, R, frame.h, gsd, max_off_nadir_deg)
+    q, qm = rectify(frame.img, frame.cam, R, frame.h, win, max_off_nadir_deg)
+    qm &= (q > 0) if q.ndim == 2 else (q.max(-1) > 0)
     return q, qm, win.origin_px
 
 
@@ -591,13 +593,6 @@ ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # -12, -10.5, ...
 # coarse-peak-to-truth distance (p99 51 m, max 57 m on Rajasthan 182). See design_decisions/fine_stage_settings.md.
 FINE_ROTATIONS = tuple(float(v) for v in range(-10, 11, 2))
 FINE_WINDOW_M = 60.0
-# ideaforge_sobel3_tile_cache_sigma (1 Dec 2026): SAME LOGIC as tile_cache, only the sizes follow the height through the PS
-# sigma = sqrt(8^2 + (3 max(h, 100) / fx)^2) m (ppt.scoring.ps_sigma). The pipeline (Locator) passes these; the defaults of
-# area_fine (None) keep the old fixed numbers for tests / scripts.
-RECHECK_SIGMA = 8.0    # re-check window +- 8 sigma (was +-250 m), sigma at the height at the winner
-FINE_SIGMA = 2.0       # precise-check window +- 2 sigma (was +-60 m), sigma at the height at the candidate; also the
-#                        refinement acceptance, the height sweep window and the tile re-anchor window
-CROP_SIGMA = 3.0       # crop limit 3 sigma (was max(0.5 sigma, 4 photo px))
 
 
 def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations=AREA_COARSE_ROTATIONS, topk=4,
@@ -793,17 +788,13 @@ def recheck_decision(win_score, rc_score, dist_m, near_m, rc_crop_m, min_score, 
 
 
 def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotations, scales, try_search, lim,
-             min_score, margin=RECHECK_MARGIN, recheck_sigma=None):
-    """+-recheck_m precise search centred on the winner b -> the winner to answer (b itself or a moved spot).
-    recheck_sigma (tile_cache_sigma): window +- recheck_sigma x PS sigma at the height at the winner instead of recheck_m."""
+             min_score, margin=RECHECK_MARGIN):
+    """+-recheck_m precise search centred on the winner b -> the winner to answer (b itself or a moved spot)."""
     from ..scoring import ps_sigma
     tr = time.perf_counter()
     info["recheck_winner_score"] = float(b["fine_score"])
     wne = np.asarray(b["est"], float)
     Fr = frame_fn(tuple(wne))
-    if recheck_sigma:
-        recheck_m = recheck_sigma * float(ps_sigma(Fr.h, Fr.cam.fx))
-    info["recheck_m"] = float(recheck_m)
     d = localize_dense(Fr, ref_sampler, tuple(wne), Fr.h / Fr.cam.fx, search_m=float(recheck_m),
                        max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rotations,
                        scales=tuple(scales), feat=features, try_search=try_search)
@@ -857,7 +848,7 @@ def _winner_log(b, cands):
 def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIONS, try_search="c2f", scales=(1.0,),
               min_score=0.10, crop_sigma=0.5, crop_px=4.0, max_off_nadir_deg=60.0, min_height_m=20.0, recheck_m=250.0,
               refine=True, ground_z_fn=None, fine_search_m=None, crop_max_m=None, recheck_margin=RECHECK_MARGIN,
-              window_formula=False, winner="checked", recheck_sigma=None, fine_sigma=None, crop_lim_sigma=None):
+              window_formula=False, winner="checked"):
     """Steps 2-3: precise check of the first topk candidates (coarse order), winner by the COARSE score, re-check,
     refinement.
     winner="rank1" (the pipeline, every refusal rule, 29 Nov 2026): NO re-ranking. The winner is coarse rank 1 (the first candidate in
@@ -878,10 +869,6 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     passes moves the answer (see recheck_decision). Refinement: tilt + position of the winner from its block matches,
     with the DEM terrain (ground_z_fn), accepted only within fine_m.
     fine_search_m / crop_max_m: fixed fine window / crop limit instead of the formulas (tests only).
-    tile_cache_sigma (the pipeline passes them; None = the old fixed numbers): recheck_sigma = re-check window in PS sigma at
-    the winner (instead of recheck_m), fine_sigma = precise-check window in PS sigma at each candidate and the refinement
-    acceptance in PS sigma at the winner (instead of fine_m), crop_lim_sigma = crop limit in PS sigma (instead of
-    max(crop_sigma x sigma, crop_px px)). Same logic otherwise.
     Returns dict(success, est_n, est_e, dense_score, crop_max_m, decided_by, candidates (the checked ones), info)."""
     from ..scoring import ps_sigma
     if winner not in ("checked", "rank1"):
@@ -895,11 +882,6 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     # disagree by a few of its ~5-15 m pixels even when right)
     lim = crop_max_m if crop_max_m is not None else max(crop_sigma * float(ps_sigma(F0.h, F0.cam.fx)),
                                                         crop_px * F0.h / F0.cam.fx)
-    if crop_lim_sigma and crop_max_m is None:          # tile_cache_sigma: crop limit 3 sigma (same F0 height as before)
-        lim = crop_lim_sigma * float(ps_sigma(F0.h, F0.cam.fx))
-
-    def _fine_m(F):                                    # precise window: fixed fine_m, or fine_sigma x sigma at F's height
-        return fine_sigma * float(ps_sigma(F.h, F.cam.fx)) if fine_sigma and not fine_search_m else fine_m
 
     def _passes(c):
         return c["fine_ok"] and c["fine_score"] >= min_score and c["crop_max_m"] <= lim
@@ -913,8 +895,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             c.update(fine_ok=False, fine_score=np.nan, crop_max_m=np.inf, est=(np.nan, np.nan), dropped="below_ground")
             results.append(c)
             continue
-        c["fine_m"] = _fine_m(Fc)
-        d = localize_dense(Fc, ref_sampler, c["ne"], Fc.h / Fc.cam.fx, search_m=c["fine_m"],
+        d = localize_dense(Fc, ref_sampler, c["ne"], Fc.h / Fc.cam.fx, search_m=fine_m,
                            max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rotations,
                            scales=tuple(scales), feat=features, try_search=try_search,
                            keep_state=bool(_fast.ON.get("reuse_refine") and rank1))
@@ -942,8 +923,6 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             c["crop_max_m"] = crop_from_state(d).get("crop_max_m", np.inf)
         d.pop("_crop_args", None)
     out = dict(success=False, candidates=results, info=info, fine_search_m=fine_m, crop_limit_m=lim)
-    if fine_sigma and not fine_search_m and results and "fine_m" in results[-1]:
-        out["fine_search_m"] = results[-1]["fine_m"]    # the last checked candidate's window (rank1: the winner's)
     if rank1:
         # winner = the checked candidate (the last result, unless every candidate was dropped as below ground)
         if not results or "dropped" in results[-1]:
@@ -955,7 +934,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         info["winner_pre_recheck"] = _winner_log(b, cands)
         if recheck_m:   # always, centred on the winner; moves only to a higher spot passing the bar + crop test
             b = _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotations, scales, try_search,
-                         lim, min_score, recheck_margin, recheck_sigma)
+                         lim, min_score, recheck_margin)
     else:
         passing = [c for c in results if _passes(c)]
         fin = [c for c in results if c.get("fine_ok") and np.isfinite(c.get("fine_score", np.nan))]
@@ -970,13 +949,12 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         info["winner_pre_recheck"] = _winner_log(b, cands)
         if passing and recheck_m:
             b = _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotations, scales, try_search,
-                         lim, min_score, recheck_margin, recheck_sigma)
+                         lim, min_score, recheck_margin)
     info["winner_final"] = _winner_log(b, cands)
     est = b["est"]
     need_crop = not np.isfinite(b.get("crop_max_m", np.inf))   # lazy crop: not measured for this candidate yet
     if refine or need_crop:  # tilt + position refinement for the winner only (+ its crop test if still missing)
         Fb = frame_fn(b["ne"])
-        fine_b = _fine_m(Fb)                           # tile_cache_sigma: 2 sigma at the winner (else fine_m)
         # same window + frame as the winner's precise check -> its best turn/scale try wins again: try only that one
         # (identical answer). A re-check winner: full turn walk.
         wr, ws = b.get("fine_rot", np.nan), b.get("fine_scale", np.nan)
@@ -986,12 +964,12 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             # here (the re-check did not move it) -> same numbers as the one-try localize_dense below, nothing re-read
             d = finish_from_state(b["_d"], crop=bool(need_crop), refine=bool(refine), ground_z_fn=ground_z_fn)
         else:
-            d = localize_dense(Fb, ref_sampler, b["ne"], Fb.h / Fb.cam.fx, search_m=fine_b,
+            d = localize_dense(Fb, ref_sampler, b["ne"], Fb.h / Fb.cam.fx, search_m=fine_m,
                                max_off_nadir_deg=max_off_nadir_deg, rotations=(float(wr),) if same else rotations,
                                scales=(float(ws),) if same else tuple(scales), crop_test=bool(need_crop),
                                feat=features, refine=bool(refine), try_search=try_search, ground_z_fn=ground_z_fn)
         shift = float(np.hypot(d["est_n"] - est[0], d["est_e"] - est[1])) if d.get("success") else np.nan
-        accepted = bool(d.get("success")) and shift <= fine_b
+        accepted = bool(d.get("success")) and shift <= fine_m
         # observability: what the refinement saw and did (est before = the winner's precise / re-check position)
         info["refine"] = dict(ran=True, success=bool(d.get("success")), accepted=accepted, shift_m=shift,
                               est_before=(float(est[0]), float(est[1])),

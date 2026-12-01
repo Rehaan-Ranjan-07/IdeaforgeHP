@@ -14,18 +14,17 @@ photos, so a single frame can be processed on its own:
 Whole-area mode (area_radius_m > 0, the start point may be kilometres off; tested with 5000):
   1. coarse search over the square start +- R (ppt.search.area.area_coarse) -> peaks in coarse-score order
   2. fine stage, the same for every refusal rule (29 Nov 2026; ppt.search.area.area_fine, evidence:
-     design_decisions/fine_stage_settings.md): NO re-ranking. winner = coarse rank 1 -> its precise check only (+-2 sigma
-     window, 11 turns -10..10 deg in 2 deg steps; no score bar / crop test to accept it) -> +-8 sigma re-check,
-     always (moves only to a higher-scoring spot that passes the score bar 0.10 + crop spread <= 3 sigma, no margin) ->
-     tilt + position refinement (DEM terrain), accepted within 2 sigma. (tile_cache_sigma: the old 60 m / 250 m /
-     max(0.5 sigma, 4 px) sizes are in PS sigma at the height of each check; logic unchanged.)
+     design_decisions/fine_stage_settings.md): NO re-ranking. winner = coarse rank 1 -> its precise check only (fixed
+     +-60 m window, 11 turns -10..10 deg in 2 deg steps; no score bar / crop test to accept it) -> +-250 m re-check,
+     always (moves only to a higher-scoring spot that passes the score bar 0.10 + crop test, no margin) -> tilt +
+     position refinement (DEM terrain).
   2b. TILE rule only: height-scale sweep on the single (rank-1) winner (27 Nov 2026; tile-only since 29 Nov 2026): the
      metadata altitude is scaled by f(T) = (T + 273.15) / (288.15 - 0.0065 z_takeoff) for each T in height_temps_c
-     (default 10, 20, 30, 40, 50 C); for each the precise check + tilt refinement is repeated at the answer (+-2 sigma
-     at that temperature's height, 11 turns, DEM ground height). The T with the highest precise score gives the answer and the height the tile
+     (default 10, 20, 30, 40, 50 C); for each the precise check + tilt refinement is repeated at the answer (+-60 m,
+     11 turns, DEM ground height). The T with the highest precise score gives the answer and the height the tile
      votes use. relgap / absgap / off: no sweep (height_temps_c ignored, a note is printed).
-  3. refusal rule (ppt.search.reject). Default `tile`: tile consensus of the answer (ppt.search.tiles; re-anchor +-2 sigma, 3 x 3
-     tiles of 50% of the frame side each searched +-4 sigma on their own, answer iff >= 4 of 9 land within 2 sigma). The older gap rules (relgap: (s1 - s2) / s1
+  3. refusal rule (ppt.search.reject). Default `tile`: tile consensus of the answer (ppt.search.tiles; 3 x 3 tiles each
+     searched +-250 m on their own, answer iff >= 4 of 9 land within 2 sigma). The older gap rules (relgap: (s1 - s2) / s1
      <= 0.227 of the two best coarse scores) are decided before step 2; their refused frames are still located (unless
      skip_fine_if_refused) so the log keeps the would-be answer.
 Near mode (area_radius_m = 0, the start point is close): one precise whole-picture search in +-search_m around the start
@@ -45,7 +44,7 @@ from ..photo.camera import camera_from_meta
 from ..maps.geo import LocalFrame, open_map
 from ..photo.geometry import FixedMountAdapter
 from . import reject as _reject
-from .area import AREA_COARSE_ROTATIONS, CROP_SIGMA, FINE_ROTATIONS, FINE_SIGMA, RECHECK_MARGIN, RECHECK_SIGMA
+from .area import AREA_COARSE_ROTATIONS, FINE_ROTATIONS, FINE_WINDOW_M, RECHECK_MARGIN
 from .pipeline import Frame, finish_from_state, localize_dense
 from .. import fast as _fast
 
@@ -87,8 +86,7 @@ class Locator:
                  skip_fine_if_refused: bool = False, search_m: float = 70.0, map_offset_ne=None,
                  max_off_nadir_deg: float = 60.0, refine: bool = True,
                  height_temps_c=HEIGHT_TEMPS_C, coarse_only: bool = False, no_fine: bool = False,
-                 fine_stage: str | None = None, trace: bool = False, map_cache: bool = False, dem_gate: bool = False,
-                 fallback_thr: float | None = None, fallback_min_score: float = 0.10, fallback_gate: float = 2 / 9):
+                 fine_stage: str | None = None, trace: bool = False, map_cache: bool = False, dem_gate: bool = False):
         """map_paths: map GeoTIFF(s), read as one map at full resolution (shrunk on the fly; no
         pre-shrunk copies, file overviews ignored). dem_dir: Copernicus GLO-30 tiles -> height above the ground
         under the drone (altitude + take-off ground height - DEM ground height) and terrain in the tilt refinement;
@@ -122,12 +120,6 @@ class Locator:
         self.reject_rule, self.reject_thr = reject_rule, reject_thr
         self.skip_fine_if_refused = bool(skip_fine_if_refused)
         self.map_cache = bool(map_cache)
-        # FAST cand_fallback (ppt.fast, opt-in): tile bar a fallback candidate (coarse rank 2..topk) must pass (None = the
-        # same bar as rank 1) and the precise score it must reach (0.10 = the score bar the re-check already uses)
-        self.fallback_thr = fallback_thr
-        self.fallback_min_score = float(fallback_min_score)
-        # FAST fallback_quick_vote: tile consensus of the quick vote (no sweep) a fallback candidate needs to get the sweep
-        self.fallback_gate = float(fallback_gate)
         self.dem_gate = bool(dem_gate)   # DEM 2 height gate (ppt/maps/dem_gate.py); False = the original height rule
         self.map = open_map(map_paths, cache=self.map_cache)
         self.dem = None
@@ -148,10 +140,7 @@ class Locator:
         # window, 11 turns -10..10 deg, +-250 m re-check always (guarded move, no margin), tilt + position refinement.
         self.fine_kw = dict(topk=self.topk, rotations=FINE_ROTATIONS, try_search="c2f", scales=(1.0,), min_score=0.10,
                             crop_sigma=0.5, crop_px=4.0, max_off_nadir_deg=self.mo, min_height_m=20.0, recheck_m=250.0,
-                            refine=True, recheck_margin=RECHECK_MARGIN, winner=self.fine_stage,
-                            # ideaforge_sobel3_tile_cache_sigma: same logic, sizes in PS sigma (re-check 8, precise check
-                            # and refinement acceptance 2, crop limit 3) instead of 250 m / 60 m / max(0.5 sigma, 4 px)
-                            recheck_sigma=RECHECK_SIGMA, fine_sigma=FINE_SIGMA, crop_lim_sigma=CROP_SIGMA)
+                            refine=True, recheck_margin=RECHECK_MARGIN, winner=self.fine_stage)
         # height sweep on the single winner: tile rule only (29 Nov 2026)
         self.sweep = bool(self.height_temps) and reject_rule == "tile"
         if self.height_temps and not self.sweep:
@@ -271,7 +260,6 @@ class Locator:
         next to `turn` (the turn the fine stage found); sweep_refine_winner = the tilt refinement only for the winning
         temperature (the winner is picked by the precise score, which the refinement does not change)."""
         from .area import features
-        from ..scoring import ps_sigma
         t0 = time.perf_counter()
         z0 = float(m["alt_takeoff_pt_dem"]) if "alt_takeoff_pt_dem" in m and m["alt_takeoff_pt_dem"] == m["alt_takeoff_pt_dem"] else 0.0
         ane = np.array([res["est_n"], res["est_e"]], float)
@@ -292,8 +280,7 @@ class Locator:
             s = np.nan
             d = None
             if np.isfinite(F.h) and F.h >= 20.0:
-                sm = fine_m if fine_m else FINE_SIGMA * float(ps_sigma(F.h, F.cam.fx))   # tile_cache_sigma: 2 sigma
-                d = localize_dense(F, sampler, tuple(ane), F.h / F.cam.fx, search_m=sm, max_off_nadir_deg=self.mo,
+                d = localize_dense(F, sampler, tuple(ane), F.h / F.cam.fx, search_m=fine_m, max_off_nadir_deg=self.mo,
                                    crop_test=False, rotations=rots, scales=(1.0,), feat=features,
                                    try_search="c2f", refine=not lazy, ground_z_fn=gzf, keep_state=lazy,
                                    defer_refine=lazy)
@@ -346,83 +333,13 @@ class Locator:
         hs["_anchor"] = anchor
         return res, frame_fn, hs
 
-    def _try_fallback(self, img, m, fr, sampler, c, k, F0, coarse_gsd, frame_fn0, fine_m, tried):
-        """FAST cand_fallback: the rank-1 chain on coarse candidate c (rank k + 1): precise check, +-8 sigma re-check, tilt
-        refinement, height sweep, tile vote. Returns (log dict, adopted tuple or None). adopted = (res, frame_fn, hs,
-        tile, rej, info_k) when c passes the tile bar and the score bar. `tried`: answers already refused, as
-        [(n, e, tol_m)]; a candidate whose answer lands within tol of one of them is not voted again (same place)."""
-        from .area import area_fine
-        from ..scoring import ps_sigma
-        log = dict(rank=k + 1, coarse_score=round(float(c.get("score", np.nan)), 4))
-        info_k = {"_F0": F0, "coarse_gsd": coarse_gsd}
-        res_k = area_fine([c], info_k, frame_fn0, sampler, ground_z_fn=self.ground_z_fn(fr), **self.fine_kw)
-        info_k.pop("_F0", None)
-        if not res_k.get("success"):
-            log["result"] = "no_estimate"
-            return log, None
-        est = np.array([res_k["est_n"], res_k["est_e"]], float)
-        Fk = frame_fn0(est)
-        tol = 2.0 * float(ps_sigma(Fk.h, Fk.cam.fx)) if np.isfinite(Fk.h) else 0.0
-        for (n0, e0, t0) in tried:
-            if np.hypot(est[0] - n0, est[1] - e0) <= max(tol, t0):
-                log.update(result="same_place_as_refused", est=[round(float(est[0]), 1), round(float(est[1]), 1)])
-                return log, None
-        tried.append((float(est[0]), float(est[1]), tol))
-        from .tiles import answer_consensus
-        frame_fn = frame_fn0
-        hs = dict(height_T=np.nan, height_f=1.0, height_scores="[]", t_height=np.nan)
-        anchor = None
-        wf = info_k.get("winner_final", {})
-        turn = wf.get("fine_rot", np.nan)
-        if not np.isfinite(turn):
-            turn = wf.get("turn_rot", np.nan)
-        if self.sweep and _fast.ON.get("fallback_quick_vote"):
-            # QUICK vote first: the height the precise check used (no sweep), anchored at the precise check's own
-            # position + turn (before the tilt refinement) when known -> no new precise check. Below the gate: rejected
-            # without paying for the sweep.
-            tq = time.perf_counter()
-            qe = wf.get("est", (np.nan, np.nan))
-            qa = ((np.array(qe, float), float(turn)) if np.all(np.isfinite(qe)) and np.isfinite(turn) else None)
-            quick = answer_consensus(frame_fn0, sampler, (res_k["est_n"], res_k["est_e"]), fine_m,
-                                     self.fine_kw["rotations"], max_off_nadir_deg=self.mo, anchor=qa)
-            log.update(quick_tile_cons=round(float(quick["tile_cons"]), 3), quick_tile_n=int(quick["tile_n"]),
-                       t_quick=round(time.perf_counter() - tq, 3))
-            if not quick["tile_cons"] >= self.fallback_gate - 1e-9:
-                log.update(result="quick_vote_below_gate", est=[round(float(est[0]), 1), round(float(est[1]), 1)],
-                           fine_score=round(float(res_k.get("dense_score", np.nan)), 4)
-                           if np.isfinite(res_k.get("dense_score", np.nan)) else None)
-                return log, None
-        if self.sweep:
-            res_k, frame_fn, hs = self._height_sweep(img, m, fr, sampler, res_k, frame_fn0, fine_m, turn=turn)
-            anchor = hs.pop("_anchor", None)
-        tt = time.perf_counter()
-        tile = answer_consensus(frame_fn, sampler, (res_k["est_n"], res_k["est_e"]), fine_m, self.fine_kw["rotations"],
-                                max_off_nadir_deg=self.mo, anchor=anchor if _fast.ON.get("tile_reanchor") else None)
-        tile["t_tile"] = time.perf_counter() - tt
-        thr = self.fallback_thr if self.fallback_thr is not None else self.reject_thr
-        rej = _reject.decide(tile["tile_cons"], "tile", thr)
-        score = float(res_k.get("dense_score", np.nan))
-        score_ok = bool(np.isfinite(score) and score >= self.fallback_min_score)
-        log.update(fine_score=round(score, 4) if np.isfinite(score) else None, tile_cons=round(float(tile["tile_cons"]), 3),
-                   tile_n=int(tile["tile_n"]), est=[round(float(res_k["est_n"]), 1), round(float(res_k["est_e"]), 1)],
-                   height_T=hs.get("height_T"))
-        if rej["refused"] or not score_ok:
-            log["result"] = "refused" if rej["refused"] else "below_score_bar"
-            return log, None
-        log["result"] = "answered"
-        tile["tile_votes"] = json.dumps(tile["tile_votes"])
-        return log, (res_k, frame_fn, hs, tile, rej, info_k)
-
     def locate_area(self, img, m) -> dict:
-        """Whole-area search: coarse search -> (gap rules: refusal) -> fine stage (coarse rank 1 refined, +-8 sigma
+        """Whole-area search: coarse search -> (gap rules: refusal) -> fine stage (coarse rank 1 refined, +-250 m
         re-check, tilt refinement) -> (tile rule: height sweep on the winner, then tile consensus = refusal) -> answer."""
         from .area import area_coarse, area_fine
-        from .pipeline import FLAT_CACHE
-        FLAT_CACHE.reset()          # FAST tmpl_cache: the frame side is cached per photo only
         t = time.perf_counter()
         fr = LocalFrame(float(m["lat_sc"]), float(m["lon_sc"]), self.map.crs)  # origin = search centre
         frame_fn, hfn = self._frame_fn(img, m, fr)
-        frame_fn0 = frame_fn        # before the height sweep replaces it (fallback candidates start from the metadata height)
         sampler = lambda w: self.map.sample_window(fr, w)  # noqa: E731
         cands, info = area_coarse(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, **self.coarse_kw)
         relgap = _reject.coarse_stat([c["score"] for c in cands], "relgap")   # always logged (diagnostics)
@@ -438,10 +355,8 @@ class Locator:
                        dense_score=float(c0["score"]), crop_max_m=np.nan, decided_by="coarse_rank1", coarse_rot=float(c0["rot"]))
         elif cands and not self.coarse_only and not (rej["refused"] and self.skip_fine_if_refused and coarse_rule):
             res = area_fine(cands, info, frame_fn, sampler, ground_z_fn=self.ground_z_fn(fr), **self.fine_kw)
-        F0 = info.pop("_F0", None)
-        # tile_cache_sigma: None = the precise-check window in sigma (2 sigma at the height of each check): the height
-        # sweep and the tile re-anchor compute it at their own height
-        fine_m = None
+        info.pop("_F0", None)
+        fine_m = FINE_WINDOW_M   # the precise-check window of area_fine (fixed +-60 m), also used by the tile votes
         hs = dict(height_T=np.nan, height_f=1.0, height_scores="[]", t_height=np.nan)
         anchor_ = None
         if self.sweep and res.get("success") and not self.no_fine:   # tile rule only: sweep on the single winner
@@ -464,29 +379,6 @@ class Locator:
             tile["t_tile"] = time.perf_counter() - tt
             rej = _reject.decide(tile["tile_cons"], "tile", self.reject_thr)
             tile["tile_votes"] = json.dumps(tile["tile_votes"])
-        # FAST cand_fallback (opt-in): rank 1 refused by the tile vote -> ranks 2..topk, in coarse order, the same chain;
-        # the first that passes is answered. Frames that rank 1 answers are not touched.
-        info_w, answer_rank, fb_log, t_fb = info, 1, [], np.nan
-        tile_cons_r1 = tile.get("tile_cons", np.nan)
-        if (_fast.ON.get("cand_fallback") and self.reject_rule == "tile" and not self.no_fine and not self.coarse_only
-                and rej.get("refused") and len(cands) > 1):
-            tf0 = time.perf_counter()
-            tried = []
-            if res.get("success"):
-                from ..scoring import ps_sigma
-                F1 = frame_fn(np.array([res["est_n"], res["est_e"]], float))
-                tried.append((float(res["est_n"]), float(res["est_e"]),
-                              2.0 * float(ps_sigma(F1.h, F1.cam.fx)) if np.isfinite(F1.h) else 0.0))
-            for k in range(1, min(self.topk, len(cands))):
-                log_k, got = self._try_fallback(img, m, fr, sampler, cands[k], k, F0, info.get("coarse_gsd", np.nan),
-                                                frame_fn0, fine_m, tried)
-                fb_log.append(log_k)
-                if got is not None:
-                    res_k, frame_fn, hs, tile, rej, info_w = got
-                    res = dict(res_k, decided_by=f"fallback_rank{k + 1}")
-                    answer_rank = k + 1
-                    break
-            t_fb = time.perf_counter() - tf0
         out = dict(status="no_match", lat=np.nan, lon=np.nan, lat_answer=np.nan, lon_answer=np.nan, **rej,
                    score=res.get("dense_score", np.nan), stage="area", decided_by=res.get("decided_by", ""),
                    crop_m=res.get("crop_max_m", np.nan),
@@ -495,14 +387,9 @@ class Locator:
                    n_coarse=len(cands), n_checked=sum(1 for c in cands if "fine_ok" in c),
                    ms=(time.perf_counter() - t) * 1000, t_map=info.get("t_map", np.nan), t_feat=info.get("t_feat", np.nan),
                    t_coarse=info.get("t_total", np.nan), t_fine=info.get("t_fine", np.nan), relgap_stat=relgap, **hs, **tile)
-        if "recheck_action" in info_w:
-            out.update(recheck_action=info_w["recheck_action"], recheck_score=info_w.get("recheck_score", np.nan),
-                       recheck_dist_m=info_w.get("recheck_dist_m", np.nan))
-        # FAST columns: which coarse rank was answered (1 = as before), the fallback tries, the cache use
-        out.update(answer_rank=answer_rank, tile_cons_rank1=tile_cons_r1, fallback=json.dumps(_jsonable(fb_log)),
-                   t_fallback=t_fb, n_fallback=len(fb_log))
-        if _fast.ON.get("tmpl_cache"):
-            out.update(FLAT_CACHE.stats())
+        if "recheck_action" in info:
+            out.update(recheck_action=info["recheck_action"], recheck_score=info.get("recheck_score", np.nan),
+                       recheck_dist_m=info.get("recheck_dist_m", np.nan))
         # every coarse candidate: [lat, lon, coarse score, fine score, crop m] (fine / crop NaN or inf when not checked)
         cl = []
         for c in cands:
@@ -522,7 +409,7 @@ class Locator:
         if self.coarse_only:
             out["status"] = "coarse_only"
         # observability columns (29 Nov 2026): winner, re-check, refinement and flying height in flat CSV columns
-        wp, wf, rf = info_w.get("winner_pre_recheck", {}), info_w.get("winner_final", {}), info_w.get("refine", {})
+        wp, wf, rf = info.get("winner_pre_recheck", {}), info.get("winner_final", {}), info.get("refine", {})
         h_ans = np.nan
         if res.get("success"):
             from ..scoring import ps_sigma
@@ -535,26 +422,20 @@ class Locator:
                    refine_accepted=rf.get("accepted", np.nan), refine_refined=rf.get("refined", np.nan),
                    refine_shift_m=rf.get("shift_m", np.nan), refine_n_blocks=rf.get("n_blocks", np.nan),
                    refine_dev_deg=rf.get("dev_deg", np.nan), recheck_near_m=info.get("recheck_near_m", np.nan),
-                   recheck_crop_m=info_w.get("recheck_crop_m", np.nan),
-                   # tile_cache_sigma: the sigma-sized windows actually used (m)
-                   recheck_m=info_w.get("recheck_m", np.nan), fine_window_m=res.get("fine_search_m", np.nan))
-        if answer_rank > 1:
-            out["winner_coarse_rank"] = answer_rank - 1      # 0-based coarse rank, as for rank 1
+                   recheck_crop_m=info.get("recheck_crop_m", np.nan))
         if self.trace:
             out["trace"] = json.dumps(_jsonable(dict(
                 meta={k: m[k] for k in ("alt", "alt_takeoff_pt_dem", "yaw", "pitch", "roll", "cam_fx", "cam_fy",
                                          "lat_sc", "lon_sc") if k in m},
                 settings=dict(reject_rule=self.reject_rule, fine_stage=self.fine_stage, sweep=self.sweep,
                               height_temps=self.height_temps, topk=self.topk, edge=self.edge_cfg,
-                              fine_window_m=res.get("fine_search_m"), recheck_sigma=RECHECK_SIGMA, fine_sigma=FINE_SIGMA,
-                              crop_sigma=CROP_SIGMA, area_radius_m=self.area_radius_m, no_fine=self.no_fine),
+                              fine_window_m=fine_m, area_radius_m=self.area_radius_m, no_fine=self.no_fine),
                 refusal=dict(rej, relgap=relgap),
                 coarse={k: v for k, v in info.items() if not k.startswith("_") and k not in
                         ("refine", "winner_pre_recheck", "winner_final") and not k.startswith("recheck")},
                 candidates=[{k: v for k, v in c.items() if not k.startswith("_")} for c in cands],
-                winner_pre_recheck=wp, recheck={k: v for k, v in info_w.items() if k.startswith("recheck")},
+                winner_pre_recheck=wp, recheck={k: v for k, v in info.items() if k.startswith("recheck")},
                 winner_final=wf, refine=rf, height_sweep=hs, tile=tile,
-                fallback=dict(answer_rank=answer_rank, tile_cons_rank1=tile_cons_r1, tries=fb_log, t_fallback=t_fb),
                 answer=dict(est_n=res.get("est_n"), est_e=res.get("est_e"), lat=out.get("lat_answer"),
                             lon=out.get("lon_answer"), h=h_ans, status=out["status"], decided_by=out["decided_by"]),
                 timing=dict(ms=out["ms"], t_map=out["t_map"], t_feat=out["t_feat"], t_coarse=out["t_coarse"],
