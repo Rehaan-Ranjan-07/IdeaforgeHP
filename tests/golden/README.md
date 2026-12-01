@@ -16,7 +16,7 @@ the evidence that the move did not change behaviour.
 
 | golden | original file (sha256) |
 |---|---|
-| rule.json | geoloc/rule.py `491612c3801b31f0213e9552ebe3fdf80ffdc6dcb3e6657dd35b08817e0267b6`, rule/frozen_R2na_x3.json `956569d10a9d35278df5b9881d7acd113fbccd017c47c29dccc23079b3fd268d` |
+| rule.json | geoloc/rule.py `491612c3801b31f0213e9552ebe3fdf80ffdc6dcb3e6657dd35b08817e0267b6`, rule/frozen_R2na_x3.json (original file sha256 `956569d10a9d35278df5b9881d7acd113fbccd017c47c29dccc23079b3fd268d`; the repo copy differs only in a removed local-path note, sha256 `9f62d754c2b2747c3ceaa0a300a2d46b2e9aa45d75f586a176266375bc0df886`, all fitted values identical) |
 | multicrop.json | geoloc/multicrop.py `ab4e15491608853ab0bff00944df2380e2832f00c1fcf2ba2af52cbef7a18c96` |
 | cfog.json | geoloc/cfog.py `cdbc661dcaf751d9da740d04edbd0e421959c41e8deced80f1e72ec8c421e88f` |
 | camera.json | geoloc/camera.py `e1e6e828a076baeea267b7937a494c30ce4d10f6bfd9cd91759b62b05a5a63fe` |

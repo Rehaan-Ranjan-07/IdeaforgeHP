@@ -13,7 +13,7 @@ import goldenlib as G
 import pytest
 
 AREAS = sorted(G.CASES)
-RULE_SHA256 = "956569d10a9d35278df5b9881d7acd113fbccd017c47c29dccc23079b3fd268d"
+RULE_SHA256 = "9f62d754c2b2747c3ceaa0a300a2d46b2e9aa45d75f586a176266375bc0df886"
 
 
 @pytest.fixture(scope="module")
