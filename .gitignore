@@ -86,3 +86,8 @@ venv/
 
 # --- tools/freeze.py output: the frozen submission, never committed ---
 /frozen/
+
+# --- Vendored organiser kit: build caches and exported image tars stay out ---
+/organiser_kit/base/.buildx-cache/
+/organiser_kit/**/*.tar
+/organiser_kit/**/*.tar.gz
