@@ -2,8 +2,9 @@
 
 * code/ goes on sys.path, as code/run does at serve time.
 * common.config is pointed at a temporary data root for every test, so a test can never read or write /data.
-* `gpu` marks the tests that need torch with CUDA (and the weights); they are skipped when it is not there.
+* `gpu` marks the tests that need torch or the weights; CI deselects them (-m "not gpu"). Test files that need another library (REQUIRES) are not collected when it is missing (the end of the run says which).
 """
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -15,24 +16,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))       # _synth (synthet
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "gpu: needs torch with CUDA (and, for some, the model weights); skipped without it")
+    config.addinivalue_line("markers", "gpu: needs torch (a CUDA GPU when there is one; the CPU works, slowly) or the model weights; CI deselects it with -m 'not gpu'")
 
 
-def _cuda():
-    try:
-        import torch
-        return bool(torch.cuda.is_available())
-    except Exception:                                           # noqa: BLE001
-        return False
+# libraries a test file needs beyond numpy and opencv (CI installs only those): the file is not collected when one is missing
+REQUIRES = {
+    "test_geometry.py": ("pyproj",), "test_height.py": ("pyproj",), "test_refine.py": ("scipy",), "test_dense.py": ("scipy",),
+    "test_bands.py": ("rasterio", "pyproj"), "test_map_reader.py": ("rasterio", "pyproj"), "test_map_reader_cache.py": ("rasterio", "pyproj"),
+    "test_map_cache.py": ("rasterio",), "test_base_map.py": ("rasterio",), "test_area.py": ("pyproj", "scipy"),
+    "test_cache_fallback.py": ("torch", "rasterio", "pyproj", "scipy"), "test_cache_sigma.py": ("torch", "rasterio", "pyproj", "scipy"),
+}
 
 
-def pytest_collection_modifyitems(config, items):
-    if _cuda():
-        return
-    skip = pytest.mark.skip(reason="needs CUDA (marked gpu)")
-    for item in items:
-        if "gpu" in item.keywords:
-            item.add_marker(skip)
+def _missing(mods):
+    return [m for m in mods if importlib.util.find_spec(m) is None]
+
+
+IGNORED = {}
+
+
+def pytest_ignore_collect(collection_path, config):
+    """Not collected (importing them would fail) when a library they need is missing; the header of the run lists them."""
+    gone = _missing(REQUIRES.get(Path(str(collection_path)).name, ()))
+    if gone:
+        IGNORED[Path(str(collection_path)).name] = gone
+        return True
+    return None
+
+
+def pytest_terminal_summary(terminalreporter):
+    for n, g in sorted(IGNORED.items()):
+        terminalreporter.write_line(f"tests/high_alt: {n} not collected, missing library: {', '.join(g)}")
 
 
 @pytest.fixture(autouse=True)

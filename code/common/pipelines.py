@@ -1,7 +1,7 @@
 """Registry of the altitude pipelines, loaded once at start-up (before READY).
 
     pipelines.low_alt   alt <  config.ALT_SPLIT_M   (this is the first pipeline)
-    pipelines.high_alt  alt >= config.ALT_SPLIT_M   (later; until it exists that band answers no_match)
+    pipelines.high_alt  alt >= config.ALT_SPLIT_M   (a band whose pipeline fails to load answers no_match)
 
 Each module exposes `load()`, which loads its models and data and returns an object with
 
