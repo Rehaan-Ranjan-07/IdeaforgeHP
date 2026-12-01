@@ -72,13 +72,17 @@ def load_tad(models_dir=None, device=None):
         print("NOTE: GEOLOC_TAD=off -- no TAD model; images are area-average pooled straight to "
               f"{SAMF_PX} px instead of TAD x2 encoder passes.", file=sys.stderr, flush=True)
         return None
+    path = os.path.join(models_dir or config.MODELS, TAD_CKPT_NAME)
+    if not os.path.isfile(path) and os.environ.get("GEOLOC_DUMMY_WEIGHTS") != "1":
+        print(f"WARNING: the TAD checkpoint {path} is missing -- no TAD model; images are area-average pooled straight to "
+              f"{SAMF_PX} px (cv2.INTER_AREA) instead of TAD x2 encoder passes.", file=sys.stderr, flush=True)
+        return None
     import importlib.util
     import torch
     spec = importlib.util.spec_from_file_location("uav_tad_model", TAD_MODEL_PY)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     from retrieval.samf_embed import dummy_weights, numpy_core_alias
-    path = os.path.join(models_dir or config.MODELS, TAD_CKPT_NAME)
     if dummy_weights():
         print(f"WARNING: GEOLOC_DUMMY_WEIGHTS=1 -- TAD has RANDOM weights, {path} not read. "
               "Pipeline smoke test only; every result is meaningless.", file=sys.stderr, flush=True)

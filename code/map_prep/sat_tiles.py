@@ -122,6 +122,10 @@ def tile_to_samf_px(win, nodata, tad):
 
 
 def _sha16(path):
+    """First 16 hex digits of the file's sha256, or None when the file does not exist (the TAD checkpoint is optional:
+    without it the tiles are area-average pooled, see uav_query.load_tad)."""
+    if not os.path.isfile(path):
+        return None
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
@@ -151,7 +155,8 @@ def build(map_dir=None, out_dir=None, models_dir=None, log=None):
 
     index = dict(
         files=files, footprints_m=footprints(), stride_frac=STRIDE_FRAC, min_valid=MIN_VALID,
-        samf_px=uav_query.SAMF_PX, dim=SamfEmbedder.dim, resize="TAD x2 encoder while >= 256, then INTER_AREA",
+        samf_px=uav_query.SAMF_PX, dim=SamfEmbedder.dim,
+        resize=("TAD x2 encoder while >= 256, then INTER_AREA" if tad is not None else "INTER_AREA (area-average pooling), no TAD"),
         tad_ckpt=_sha16(os.path.join(models_dir, uav_query.TAD_CKPT_NAME)),
         samf_ckpt=_sha16(os.path.join(models_dir, CKPT_NAME)), levels=[],
     )
