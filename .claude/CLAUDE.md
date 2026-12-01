@@ -2,7 +2,7 @@
 
 Guidance for Claude Code in this repository. Sources of truth, in order: the **ideaForge End-Term Submission Guidelines** (PDF), the organiser clarifications of 30 Nov 2026 ("End-term rules: clarifications for all teams" and the End-term FAQ, which replace earlier answers in team threads), and the kit interface document `interface/SPEC.md`, which is the contract for how the solution is run. If anything here or in the repo disagrees with them, they win. The updated kit (interface document, freeze tool, evaluation harness, x86_64 base image) and the GPU-server specs are due by **4 Dec 2026**; re-check this file when they arrive.
 
-`kit/` is the organisers' kit. It is gitignored and local only: never commit it, never recreate it. Read it for the interface, but do not copy its files into the repo.
+The organisers' kit lives outside the repo (`../team_kit`; a local `kit/` copy is gitignored). Never commit the kit itself (harness, base images, freeze tool, interface docs) and never recreate it here. Its starter files are meant to be adapted into our own folders (for example `docker/jetson/`), and `scripts/kit.sh` wraps its tools.
 
 Team code: **5624**. Today's end-term work targets the UAV Visual Geo-Localisation Challenge.
 
