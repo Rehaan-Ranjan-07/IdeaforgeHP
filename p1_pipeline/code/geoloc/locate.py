@@ -58,6 +58,12 @@ def _project(q, mu, W):
     return (y / max(float(np.linalg.norm(y)), 1e-12)).astype(np.float32)
 
 
+def _opt():
+    """Latency changes that must not change an answer (batching, overlapped map reads, bigger matmul chunks, smooth FFT sizes).
+    GEOLOC_OPT=0 gives the earlier code path exactly (for A/B checks)."""
+    return os.environ.get("GEOLOC_OPT", "1") != "0"
+
+
 def _load_levels(d):
     names = sorted(f for f in os.listdir(d) if f.endswith(".npz"))
     lv = [np.load(os.path.join(d, f)) for f in names]
@@ -144,7 +150,7 @@ class Localizer:
             raise RuntimeError("SAMF and Config A tile banks have different ladders")
         self.banks = []
         for name, levels, prefix, model in (
-                ("primary", main, c["whiten"]["prefix_primary"], SamfEmbedder(os.path.join(models, "samf"))),
+                ("primary", main, c["whiten"]["prefix_primary"], SamfEmbedder(os.path.join(models, "samf"), contrast=float(os.environ.get("GEOLOC_SAMF_CONTRAST", c.get("samf_contrast", 3.0))))),
                 ("second", second, c["whiten"]["prefix_second"], ConfigADinov2Embedder(models, checkpoint_path=os.environ["GEOLOC_CONFIGA_CKPT"]))):
             B = dict(name=name, model=model, emb=[L["emb"] for L in levels], xy=[L["utm"] for L in levels], whiten=[None] * len(levels))
             n_fit = 0
@@ -166,15 +172,48 @@ class Localizer:
         self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
         _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
              f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
+        if os.environ.get("GEOLOC_WARMUP", "1") != "0":
+            self._warmup()
         return self
+
+    def _warmup(self):
+        """Run every network once on dummy data of the production shapes, before READY (start-up is not timed), so the first real frame
+        does not pay for CUDA/cuDNN/cuFFT initialisation and memory-pool growth. Touches no answer state."""
+        import torch
+        t0 = time.perf_counter()
+        try:
+            d = np.full((256, 256), 0.5, np.float32)
+            for B in self.banks:
+                B["model"].queries([d, d])
+                B["model"].queries([d] * 6)
+            rs = np.random.RandomState(0)
+            self.matcher.match((rs.rand(320, 320) * 255).astype(np.uint8), rs.randint(0, 255, (512, 512, 3)).astype(np.uint8), np.ones((320, 320), bool))
+            if getattr(self.prep, "THERMAL", False):
+                self.prep._thermal()(rs.randint(2000, 4000, (256, 320)).astype(np.uint16))
+            dev = self.device
+            with torch.no_grad():
+                Fw = self.C.cfog_t(torch.rand(8, 160, 160, device=dev))
+                Fq = self.C.cfog_t(torch.rand(1, 96, 96, device=dev))[0]
+                self.C.ncc_t(Fq, Fw, None)
+            if dev == "cuda":
+                torch.cuda.synchronize()
+        except Exception as e:                                              # noqa: BLE001  (a failed warm-up must never stop start-up)
+            _log(f"warm-up skipped: {e!r}")
+        _log(f"warm-up {time.perf_counter() - t0:.1f} s")
 
     # -------------------------------------------------------------------------------------- stage 1 helpers (eval/q04_vote_cfog.py)
     @staticmethod
     def _scored(emb_level, cand, q, qi, chunk=256):
         s = np.empty(len(cand), np.float32)
+        if _opt():                                   # latency: bigger chunks, both polarities in one matrix product (rows are independent)
+            chunk = 2048
+            Q = (q[:, None] if qi is None else np.stack([q, qi], 1)).astype(np.float32)
         for i in range(0, len(cand), chunk):
             e = np.array(emb_level[cand[i:i + chunk]], np.float32)
             e /= np.maximum(np.linalg.norm(e, axis=-1, keepdims=True), 1e-12)
+            if _opt():
+                s[i:i + chunk] = (e @ Q).max(1)
+                continue
             si = e @ q
             if qi is not None:
                 si = np.maximum(si, e @ qi)
@@ -228,8 +267,12 @@ class Localizer:
         # ---- 2. embeddings of the query, both polarities, both models
         ts = time.perf_counter()
         for B in self.banks:
-            B["qemb"] = S.unit(B["model"].queries([q]))[0]
-            B["qinv"] = S.unit(B["model"].queries([qi]))[0]
+            if _opt():                                                      # latency: one batch for both polarities
+                e2 = S.unit(B["model"].queries([q, qi]))
+                B["qemb"], B["qinv"] = e2[0], e2[1]
+            else:
+                B["qemb"] = S.unit(B["model"].queries([q]))[0]
+                B["qinv"] = S.unit(B["model"].queries([qi]))[0]
         trace["seconds"]["embed"] = time.perf_counter() - ts
 
         # ---- 3. stage 1 (q04_vote_cfog loop body)
@@ -269,8 +312,12 @@ class Localizer:
             if crops:
                 crops_inv = [U.inverted(cr, cmk) for cr, cmk in zip(crops, cmasks)]
                 for b, B in enumerate(self.banks):
-                    e = S.unit(B["model"].queries(crops))
-                    ei = S.unit(B["model"].queries(crops_inv))
+                    if _opt():                                              # latency: all crops, both polarities, one batch
+                        both = S.unit(B["model"].queries(crops + crops_inv))
+                        e, ei = both[:len(crops)], both[len(crops):]
+                    else:
+                        e = S.unit(B["model"].queries(crops))
+                        ei = S.unit(B["model"].queries(crops_inv))
                     lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE)[0]
                                                  for j in range(len(crops))]
                     vts[b] = multicrop.vote(lists, [(0.0, 0.0)] + offs, T, T2, k_out=K_SQ)
@@ -338,12 +385,24 @@ class Localizer:
             qx, mx, g = q8, mask, bg
         sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
         valid_fits, reasons = [], []
-        for kk, cd in enumerate(s1[:x3c["n_cands"]]):
+        x3_list = s1[:x3c["n_cands"]]
+        box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
+        pool = self.rr._pool if _opt() else None
+        futs = None
+        if pool is not None:                                                # latency: the map windows are read by the pool while the GPU matches
+            futs = [pool.submit(lambda b=box(cd): C.read_box(C._thread_srcs(self.srcs), *b, sw, sh)) for cd in x3_list]
+        for kk, cd in enumerate(x3_list):
             if time.perf_counter() - t_start > limit:
+                if futs is not None:
+                    for f_ in futs:
+                        f_.cancel()
                 trace["reason"] = "time budget inside X3"
                 return None
             ce, cn = cd["centre_e"], cd["centre_n"]
-            grey_s, _cov = C.read_box(self.srcs, ce - sw * g / 2, cn - sh * g / 2, ce + sw * g / 2, cn + sh * g / 2, sw, sh)
+            if futs is not None:
+                grey_s, _cov = futs[kk].result()
+            else:
+                grey_s, _cov = C.read_box(self.srcs, *box(cd), sw, sh)
             s = np.zeros((sh, sw, 3), np.uint8) if grey_s is None else cv2.cvtColor((grey_s * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
             res = self.matcher.match(qx, s, mx)
             pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
