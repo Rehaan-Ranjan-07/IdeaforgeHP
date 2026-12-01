@@ -1,0 +1,4 @@
+# Extra dependencies for our solution. The Dockerfile already installs torch,
+# torchvision, numpy and OpenCV; their versions are frozen (PIP_CONSTRAINT).
+# Pin exact versions and use packages that have arm64 wheels (no source
+# builds: they take hours under emulation).
