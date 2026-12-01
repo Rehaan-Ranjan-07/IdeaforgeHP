@@ -16,7 +16,7 @@ class ThermalPrep:
         self.thr, self.do_vig, self.do_str, self.tta = night_range_thr, devignette, destripe, tta
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu"); self.net = None
         if restormer_ckpt:
-            ck = torch.load(restormer_ckpt, map_location="cpu", weights_only=False)
+            ck = torch.load(restormer_ckpt, map_location="cpu", weights_only=True)
             self.net = Restormer(1, 1); self.net.load_state_dict(ck.get("params", ck)); self.net = self.net.to(self.dev).eval()
 
     def day_night(self, x):
