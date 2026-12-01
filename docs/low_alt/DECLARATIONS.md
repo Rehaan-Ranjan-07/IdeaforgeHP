@@ -39,7 +39,7 @@ Weight paths above are relative to the models folder (`/data/models` at run time
 PCA whitening of the SAMF and Config A tile embeddings (`whiten/` in the map-preprocessing output), learned from the two tile banks of the released map. Nothing else is trained or fitted on the map.
 
 ## 5. Python packages
-Exact versions are in the requirements lock file of the code tree (x86_64 set; the Jetson uses NVIDIA's JetPack PyTorch build). Licences of the packages: **TO CONFIRM** (all are standard open-source libraries; not yet audited).
+Exact versions are pinned in `docker/jetson/` (`Dockerfile` for torch, torchvision, numpy and OpenCV; `requirements.txt` for the rest; the Jetson uses NVIDIA's JetPack PyTorch build). Licences of the packages: **TO CONFIRM** (all are standard open-source libraries; not yet audited).
 
 ## 6. What we do NOT do
 No network access at run time or during preprocessing; no state carried between images; no use of earlier answers or confidences; one pass over the images;
