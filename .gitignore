@@ -82,3 +82,6 @@ venv/
 # --- kit/ was the organizers' mid-term material. Kept locally for
 #     reference only; not tracked. The end-term guidelines are authoritative. ---
 /kit/
+
+# --- tools/freeze.py output: the frozen submission, never committed ---
+/frozen/
