@@ -27,6 +27,11 @@ from common import config
 from uav_prep.newprep_dem import NEWPREP, load_vendored
 
 STEPS = ("restormer", "madcow", "demgate")
+# nadir.invert_map keeps a sensor pixel only if the map's round trip lands within `tol` pixels. Its default, 0.01 px, is below what
+# cv2.remap's fixed-point interpolation (1/32-pixel steps) reaches with OpenCV 4.10, the version in our images: measured on the Orin on three
+# development frames, 0.01 px kept 25 % of the sensor (the rest became no-data), 0.05 px keeps 98 %. The low-altitude preprocessing uses the
+# same tolerance for the same reason (uav_prep/prep_v2.py INVERT_TOL_PX; a test keeps the two equal). 0.05 px is a few cm of ground.
+INVERT_TOL_PX = 0.05
 DEFAULT_STEPS = "restormer,madcow,demgate"
 
 
@@ -79,7 +84,7 @@ class Preprocessor:
         W.prepare(xn)
         out = W.undistort(xn)
         out, _ = adaptive_wallis(out, W.mask.copy())
-        ix, iy, iv = self._invert_map(W.map_x, W.map_y, raw.shape[1], raw.shape[0])
+        ix, iy, iv = self._invert_map(W.map_x, W.map_y, raw.shape[1], raw.shape[0], tol=INVERT_TOL_PX)
         iv = iv & (cv2.remap((out > 0).astype(np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0) > 0.999)
         g = cv2.remap(np.ascontiguousarray(out, np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0)
         return np.where(iv, 1 + np.round(np.clip(g, 0, 1) * 65534), 0).astype(np.uint16)
