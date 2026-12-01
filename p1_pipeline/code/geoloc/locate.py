@@ -58,10 +58,17 @@ def _project(q, mu, W):
     return (y / max(float(np.linalg.norm(y)), 1e-12)).astype(np.float32)
 
 
-def _opt():
+def _opt(part=""):
     """Latency changes that must not change an answer (batching, overlapped map reads, bigger matmul chunks, smooth FFT sizes).
-    GEOLOC_OPT=0 gives the earlier code path exactly (for A/B checks)."""
-    return os.environ.get("GEOLOC_OPT", "1") != "0"
+    GEOLOC_OPT=0 gives the earlier code path exactly (for A/B checks); GEOLOC_OPT_<PART>=0/1 (SEARCH, EMB, X3, FFT) overrides one part."""
+    v = os.environ.get("GEOLOC_OPT_" + part) if part else None
+    if v is not None:
+        return v != "0"
+    if os.environ.get("GEOLOC_OPT", "1") == "0":
+        return False
+    # EMB (batched embeddings) is NOT answer-exact: batch size changes fp16 kernels and moved two answers by 0.5 m and 1.1 m (isolated 1 Dec 2026);
+    # FFT (smooth sizes) gave no measurable gain. Both are off unless asked for with GEOLOC_OPT_EMB=1 / GEOLOC_OPT_FFT=1.
+    return part not in ("EMB", "FFT")
 
 
 def _load_levels(d):
@@ -205,13 +212,13 @@ class Localizer:
     @staticmethod
     def _scored(emb_level, cand, q, qi, chunk=256):
         s = np.empty(len(cand), np.float32)
-        if _opt():                                   # latency: bigger chunks, both polarities in one matrix product (rows are independent)
+        if _opt("SEARCH"):                           # latency: bigger chunks, both polarities in one matrix product (rows are independent)
             chunk = 2048
             Q = (q[:, None] if qi is None else np.stack([q, qi], 1)).astype(np.float32)
         for i in range(0, len(cand), chunk):
             e = np.array(emb_level[cand[i:i + chunk]], np.float32)
             e /= np.maximum(np.linalg.norm(e, axis=-1, keepdims=True), 1e-12)
-            if _opt():
+            if _opt("SEARCH"):
                 s[i:i + chunk] = (e @ Q).max(1)
                 continue
             si = e @ q
@@ -267,7 +274,7 @@ class Localizer:
         # ---- 2. embeddings of the query, both polarities, both models
         ts = time.perf_counter()
         for B in self.banks:
-            if _opt():                                                      # latency: one batch for both polarities
+            if _opt("EMB"):                                                 # latency: one batch for both polarities
                 e2 = S.unit(B["model"].queries([q, qi]))
                 B["qemb"], B["qinv"] = e2[0], e2[1]
             else:
@@ -312,7 +319,7 @@ class Localizer:
             if crops:
                 crops_inv = [U.inverted(cr, cmk) for cr, cmk in zip(crops, cmasks)]
                 for b, B in enumerate(self.banks):
-                    if _opt():                                              # latency: all crops, both polarities, one batch
+                    if _opt("EMB"):                                         # latency: all crops, both polarities, one batch
                         both = S.unit(B["model"].queries(crops + crops_inv))
                         e, ei = both[:len(crops)], both[len(crops):]
                     else:
@@ -387,7 +394,7 @@ class Localizer:
         valid_fits, reasons = [], []
         x3_list = s1[:x3c["n_cands"]]
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
-        pool = self.rr._pool if _opt() else None
+        pool = self.rr._pool if _opt("X3") else None
         futs = None
         if pool is not None:                                                # latency: the map windows are read by the pool while the GPU matches
             futs = [pool.submit(lambda b=box(cd): C.read_box(C._thread_srcs(self.srcs), *b, sw, sh)) for cd in x3_list]

@@ -189,7 +189,7 @@ def ncc_t(Fq, Fw, mask=None):
     oh, ow = hw - hq + 1, ww - wq + 1
     # cross-correlation by FFT at the window size: the valid part (oh x ow) has no wrap-around
     import os
-    if os.environ.get("GEOLOC_OPT", "1") != "0":
+    if os.environ.get("GEOLOC_OPT_FFT", "0") != "0":                   # off by default: no measurable gain on the dev laptop (isolated 1 Dec 2026)
         # latency: transform at the next size made of the factors 2, 3, 5, 7 (cuFFT's fast sizes). Zero padding beyond the window leaves the
         # valid part (oh x ow) unchanged: no wrap-around there at either size.
         H2, W2 = _smooth(hw), _smooth(ww)
