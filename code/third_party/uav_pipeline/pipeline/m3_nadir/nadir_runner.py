@@ -1,4 +1,4 @@
-"""M3: run Parate's nadir.py unchanged and keep its internal values.
+"""M3: run the team's nadir.py unchanged and keep its internal values.
 
 nadir.py is a script (argparse at module level), so it is executed with runpy and
 patched sys.argv. runpy returns the script's globals, which include the matrices it

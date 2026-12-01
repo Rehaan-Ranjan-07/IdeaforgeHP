@@ -1,9 +1,12 @@
 # Vendored code
 
-Note: this folder now lives at `code/third_party/` (moved from `geoloc/third_party/`; the files are unchanged). References below to `geoloc/` modules now mean the later `code/uav_prep/` and `code/retrieval/` modules. Licence status of each component is TO CONFIRM per the team declarations.
+Note: this folder now lives at `code/third_party/` (moved from `geoloc/third_party/`). References below to `geoloc/` modules now mean the later `code/uav_prep/` and `code/retrieval/` modules. Licence status of each component is TO CONFIRM per the team declarations.
 
-Copied verbatim from the team repo
-`github.com/Brahmaputra-River-Trading101/Ideaforge_HP`. Do not edit these
+Copied from the team's UAV-pipeline repository (branches and commits named
+below). Code is unchanged: the only edits are to comments and docstrings, where
+personal names were replaced by "the team's" (the AST without docstrings is
+identical to the source for the 3 touched `.py` files; all other files are
+byte-identical). Upstream licence and author notices are kept. Do not edit these
 files; put changes in `geoloc/uav_query.py` or `geoloc/samf_embed.py`.
 
 ## uav_pipeline/ — branch `pre-processing-UAV-image-pipeline` @ 1a493e2
@@ -14,11 +17,11 @@ Only the files the serve path runs, at the same relative paths:
 |---|---|
 | `pipeline/m1_calibration/calib_from_csv.py` | lens model for `nadir.py`, fitted from the row's `cam_*` columns |
 | `pipeline/m2_tilt/tilt.py` | yaw/pitch/roll -> tilt, tilt direction |
-| `pipeline/m3_nadir/nadir.py` | undistort, rotate to nadir, 320x320 crop (Parate) |
+| `pipeline/m3_nadir/nadir.py` | undistort, rotate to nadir, 320x320 crop |
 | `pipeline/m3_nadir/nadir_runner.py` | runs `nadir.py` and keeps its matrices |
 | `pipeline/m4_offset/offset.py` | image centre vs drone, in metres |
 | `pipeline/m5_rescale/rescale.py` | resize to 0.28 m/px with TAD x2 passes |
-| `components/tad_upsampler/model.py` | TAD encoder/decoder (Parate) |
+| `components/tad_upsampler/model.py` | TAD encoder/decoder |
 
 Weights: `models/tad_x2_epoch13.pth` = that branch's
 `components/tad_upsampler/checkpoints/tad_x2_epoch13.pth`.
