@@ -114,3 +114,10 @@ GPU-server specs and time limits; the x86_64 base image; the updated freeze tool
 - Do not commit weights, maps, datasets, images, archives or engines (see `.gitignore`); `scripts/check_guidelines.py` and CI (`.github/workflows/guidelines.yml`) enforce the basics.
 - The mid-term setup (env-only image, kit harness, evidence/) was removed; the end-term uses the kit interface again, but kit files are not tracked here.
 - Checks: `python3 -m unittest discover tests` and `python3 scripts/check_guidelines.py`.
+
+## CI tests
+
+- `.github/workflows/tests.yml` (job `pytest`) runs `python -m pytest` on PRs and pushes for `jetson` and `gpu`. CPU only (numpy, OpenCV; pins in `requirements-ci.txt`); tests that need torch, a GPU, weights or the map are never part of it (`@pytest.mark.gpu`, excluded by default).
+- It protects the behaviour of the low-altitude code against the golden outputs in `tests/golden/` (provenance in `tests/golden/README.md`) and the `code/run serve` transcript. A failing golden test means behaviour changed.
+- Goldens change only for an intended behaviour change: `python scripts/update_golden.py --accept-behaviour-change`, then justify every changed golden file in the PR. Never regenerate to turn a red check green.
+- Test modules that need numpy/pytest are named `golden_test_*.py`, because the guidelines workflow runs `unittest discover` with the stdlib only.

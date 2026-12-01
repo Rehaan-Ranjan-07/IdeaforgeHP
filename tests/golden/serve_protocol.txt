@@ -1,0 +1,21 @@
+--- stdout ---
+READY
+RESULT,low1.png,match,10.08000000,72.50000000,0.580
+RESULT,edge_low.png,match,10.12000000,72.50000000,0.620
+RESULT,edge_high.png,match,30.00000000,70.00000000,0.250
+RESULT,high1.png,no_match,,,
+RESULT,has,comma.png,match,10.13000000,72.50000000,0.630
+RESULT,missing_alt.png,no_match,,,
+RESULT,nan_alt.png,no_match,,,
+RESULT,bad_cx.png,no_match,,,
+RESULT,short_row.png,no_match,,,
+RESULT,boom.png,no_match,,,
+RESULT,alt_100.png,match,10.11000000,72.50000000,0.610
+RESULT,low_after_bad.png,match,10.17000000,72.50000000,0.670
+--- stderr ---
+missing_alt.png: ValueError("row is missing required columns: ['alt']")
+bad_cx.png: ValueError("row is missing required columns: ['cam_cy']")
+short_row.png: ValueError("row is missing required columns: ['lon_sc', 'alt', 'yaw', 'pitch', 'roll', 'cam_fx', 'cam_fy', 'cam_cx', 'cam_cy']")
+unusable row, no filename, not answered: ValueError("row has no filename: ',26.1,72.2,300,0,0,0,500,500,160,128,10'")
+boom.png: RuntimeError('boom')
+--- exit 0 ---
