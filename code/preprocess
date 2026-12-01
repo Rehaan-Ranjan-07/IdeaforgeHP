@@ -1,28 +1,103 @@
 #!/usr/bin/env python3
-"""Optional preprocessing (kit interface/SPEC.md section 4). No arguments.
+"""Map preprocessing. interface/SPEC.md section 4 / end-term FAQ 4.
 
-Reads /data/map (read-only), /data/code and /data/models; writes
-/data/preprocess, including the log /data/preprocess/preprocess.log.
-Must be fully automatic. Skeleton: only writes the log.
+    /data/code/preprocess        (no arguments, no manual steps, no network)
+
+Runs once per map on the organisers' GPU server (x86_64, NVIDIA). /data/map, /data/code, /data/models are read-only; /data/preprocess is
+writable; the log goes to /data/preprocess/preprocess.log. It uses ONLY the map and our frozen code/models (no test frame exists here).
+
+What it writes (the same steps and settings as the validated run, tiling the WHOLE map instead of only around the test frames):
+
+    preprocess/pyramid/*.tif          shrunk copies of the map (x2 ... x64)                       map_prep/q00_pyramid.py
+    preprocess/samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   map_prep/q02_tiles.py --whole-map
+    preprocess/cfga/tiles/L*.npz      the same tiles embedded with Config A                        map_prep/q02_tiles.py --whole-map via map_prep/run_with_configA.py
+    preprocess/whiten/*.npz           PCA whitening learned from the two banks (levels with >= 3000 tiles)   map_prep/learn_whiten.py
+    preprocess/highalt/base/*.base.tif        a map finer than 0.56 m averaged down to 0.56 m           map_prep/highalt_prep.py (high-altitude pipeline)
+    preprocess/highalt/map_cache/*            hashed x2 / x4 / x8 copies of each map + manifest (SHA-256)   map_prep/highalt_prep.py
+    preprocess/highalt/maps.json              the map files the high-altitude pipeline reads, in order
+    preprocess/map_manifest.json      what was built, sizes, seconds
+    preprocess/preprocess.log
+
+The high-altitude step runs last and writes only under preprocess/highalt/; the low-altitude steps above are unchanged.
+
+Deterministic: fixed seeds, sorted scan order, no network. A re-run resumes: a finished pyramid copy or tile level is skipped, a verified
+high-altitude map copy is skipped.
 """
+import json
 import os
+import subprocess
 import sys
 import time
 
-MAP = os.environ.get("MAP_DIR", "/data/map")
-OUT = os.environ.get("PREPROCESS_DIR", "/data/preprocess")
+CODE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, CODE)
+from common import config                                # noqa: E402
+from common import serve_support as S                    # noqa: E402
+
+PRE = config.PREPROCESS
+LOG = os.path.join(PRE, "preprocess.log")
+TILE_FLAGS = ["--whole-map", "--gpu-prep", "on", "--read-workers", "6", "--batch", "128", "--prefetch-gb", "3"]
+
+
+def log(msg):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}"
+    print(line, file=sys.stderr, flush=True)
+    with open(LOG, "a", encoding="utf8") as fh:
+        fh.write(line + "\n")
+
+
+def env_for(out_dir):
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("GEOLOC_", "SAMF_", "NETVLAD_"))}
+    e.update({
+        "SAMF_EVAL_MAP_DIR": config.MAP, "SAMF_EVAL_MODELS": os.path.join(config.MODELS, "samf"),
+        "TORCH_HOME": os.path.join(config.MODELS, "torch"), "GEOLOC_CONFIGA_CKPT": os.path.join(config.MODELS, "configA", "ckpt_best.pth"),
+        "GEOLOC_TAD": "off", "GEOLOC_PYR_X2": "1", "SAMF_EVAL_N_LEVELS": "10",
+        "SAMF_EVAL_PYRAMID_DIR": os.path.join(PRE, "pyramid"), "SAMF_EVAL_OUT": out_dir,
+        "GEOLOC_SAMF_BATCH": "64", "GEOLOC_CONFIGA_BATCH": "128", "GEOLOC_GPU_PREP_MAX_PX": "100000000",
+        "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    return e
+
+
+def step(label, cmd, out_dir, extra_env=None):
+    log(f"[{label}] start: {' '.join(cmd)}")
+    t0 = time.time()
+    os.makedirs(out_dir, exist_ok=True)
+    with open(LOG, "ab") as fh:
+        rc = subprocess.run(cmd, env={**env_for(out_dir), **(extra_env or {})}, cwd=CODE, stdout=fh, stderr=subprocess.STDOUT).returncode
+    secs = time.time() - t0
+    log(f"[{label}] {'done' if rc == 0 else 'FAILED rc=' + str(rc)} in {secs / 60:.1f} min")
+    if rc:
+        raise SystemExit(f"step {label} failed with exit code {rc}; see {LOG}")
+    return secs
+
+
+def folder_bytes(d):
+    return sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(d) for f in fs) if os.path.isdir(d) else 0
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "preprocess.log"), "a") as log:
-        def say(msg):
-            line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
-            print(line, file=log, flush=True)
-            print(line, file=sys.stderr, flush=True)
-        say(f"preprocess start; map={MAP}")
-        say("skeleton: nothing to do")
-        say("preprocess done")
+    os.makedirs(PRE, exist_ok=True)
+    py = sys.executable
+    maps = S.map_files(config.MAP)
+    if not maps:
+        raise SystemExit(f"no GeoTIFF under {config.MAP}")
+    log(f"preprocess start: {len(maps)} map file(s), {sum(os.path.getsize(m) for m in maps) / 2**30:.1f} GB, data root {config.DATA_ROOT}")
+    secs = {}
+    secs["pyramid"] = step("pyramid", [py, "-m", "map_prep.q00_pyramid"], os.path.join(PRE, "samf"))
+    secs["tiles_samf"] = step("tiles SAMF", [py, "-m", "map_prep.q02_tiles", *TILE_FLAGS], os.path.join(PRE, "samf"))
+    secs["tiles_cfga"] = step("tiles Config A", [py, "-m", "map_prep.run_with_configA", "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, "cfga"))
+    secs["whiten"] = step("whitening", [py, "-m", "map_prep.learn_whiten", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
+                                        "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
+                          os.path.join(PRE, "whiten"))
+    # high-altitude map preparation: it reads the data root from common.config, which env_for strips of GEOLOC_* (so pass it on)
+    secs["highalt_map"] = step("high-altitude map", [py, "-m", "map_prep.highalt_prep"], os.path.join(PRE, "highalt"),
+                               extra_env={"GEOLOC_DATA_ROOT": config.DATA_ROOT})
+    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "highalt")}
+    man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
+               seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))))
+    with open(os.path.join(PRE, "map_manifest.json"), "w") as fh:
+        json.dump(man, fh, indent=1)
+    log(f"preprocess done: {man['total_bytes'] / 2**30:.2f} GB, {sum(secs.values()) / 60:.1f} min")
     return 0
 
 

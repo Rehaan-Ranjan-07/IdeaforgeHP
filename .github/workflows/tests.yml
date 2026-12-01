@@ -1,0 +1,29 @@
+name: tests
+
+# Runs on PRs into, and pushes to, jetson and gpu. A PR stacked on another feature
+# branch targets that branch, not jetson/gpu, so this does not run for it; the whole
+# stack is covered when it merges into jetson. Run `python -m pytest` locally before
+# opening a stacked PR.
+on:
+  pull_request:
+    branches: [jetson, gpu]
+  push:
+    branches: [jetson, gpu]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - name: Install CPU-only test dependencies
+        run: python -m pip install -r requirements-ci.txt
+      - name: Run the test suite
+        run: python -m pytest
