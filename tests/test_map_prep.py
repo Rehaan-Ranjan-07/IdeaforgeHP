@@ -18,7 +18,7 @@ from unittest import mock
 CODE = Path(__file__).resolve().parent.parent / "code"
 MAP_PREP = CODE / "map_prep"
 LOCAL = {p.name for p in CODE.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
-THIRD_PARTY_OK = {"numpy", "rasterio", "torch"}
+THIRD_PARTY_OK = {"numpy", "rasterio", "torch", "cv2"}     # cv2: common.serve_support and map_prep/highalt_base_map.py
 # modules that must stay light at import time (heavy libraries are imported inside their functions)
 LIGHT = ("sat_tiles.py", "gpu_prep.py")
 SCRIPTS = ("q00_pyramid.py", "q02_tiles.py", "learn_whiten.py", "run_with_configA.py")
@@ -92,7 +92,7 @@ class StaticRules(unittest.TestCase):
                     top = m.split(".")[0]
                     if top not in sys.stdlib_module_names and top not in LOCAL:
                         seen.add(top)
-        # cv2 only via common.serve_support, which the driver imports
+        # cv2 via common.serve_support (which the driver imports) and highalt_base_map.py
         self.assertLessEqual(seen, THIRD_PARTY_OK, seen)
 
     def test_sat_tiles_and_gpu_prep_stay_light(self):
@@ -168,10 +168,11 @@ class Driver(unittest.TestCase):
 
     def test_commands_paths_and_environment(self):
         self.assertEqual(self.run_main(), 0)
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.calls), 5)
         mods = [c[0][1:3] for c in self.calls]
         self.assertEqual(mods, [["-m", "map_prep.q00_pyramid"], ["-m", "map_prep.q02_tiles"],
-                                ["-m", "map_prep.run_with_configA"], ["-m", "map_prep.learn_whiten"]])
+                                ["-m", "map_prep.run_with_configA"], ["-m", "map_prep.learn_whiten"],
+                                ["-m", "map_prep.highalt_prep"]])
         self.assertEqual(self.calls[2][0][3], "q02_tiles.py")
         pre = str(self.root / "preprocess")
         for cmd, env, cwd in self.calls:
@@ -197,6 +198,10 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.calls[3][0][-1], pre + "/whiten")
         self.assertEqual(self.calls[1][1]["SAMF_EVAL_OUT"], pre + "/samf")
         self.assertEqual(self.calls[2][1]["SAMF_EVAL_OUT"], pre + "/cfga")
+        self.assertEqual(self.calls[4][0][3:], [])                       # no arguments: the high-altitude step reads /data via common.config
+        self.assertEqual(self.calls[4][1]["SAMF_EVAL_OUT"], pre + "/highalt")
+        self.assertEqual(self.calls[4][1]["GEOLOC_DATA_ROOT"], str(self.root))
+        self.assertNotIn("GEOLOC_DATA_ROOT", self.calls[0][1])           # the low-altitude steps get exactly the environment they always had
 
     def test_writes_only_under_preprocess_and_never_reads_dataset(self):
         opened = []
@@ -212,18 +217,19 @@ class Driver(unittest.TestCase):
         self.assertEqual(top, ["dataset", "map", "preprocess"])
         self.assertEqual(list((self.root / "dataset").iterdir()), [])
         pre = sorted(p.name for p in (self.root / "preprocess").iterdir())
-        self.assertEqual(pre, ["cfga", "map_manifest.json", "preprocess.log", "samf", "whiten"])
+        self.assertEqual(pre, ["cfga", "highalt", "map_manifest.json", "preprocess.log", "samf", "whiten"])
 
     def test_log_and_manifest(self):
         self.run_main()
         log = (self.root / "preprocess" / "preprocess.log").read_text()
-        for label in ("[pyramid] start", "[tiles SAMF] done", "[tiles Config A] done", "[whitening] done", "preprocess done"):
+        for label in ("[pyramid] start", "[tiles SAMF] done", "[tiles Config A] done", "[whitening] done", "[high-altitude map] done",
+                      "preprocess done"):
             self.assertIn(label, log)
         import json
         man = json.loads((self.root / "preprocess" / "map_manifest.json").read_text())
         self.assertEqual(man["map_files"], [os.path.join("scene1", "BAND.tif")])
         self.assertEqual(man["levels"], 1)
-        self.assertEqual(set(man["seconds"]), {"pyramid", "tiles_samf", "tiles_cfga", "whiten"})
+        self.assertEqual(set(man["seconds"]), {"pyramid", "tiles_samf", "tiles_cfga", "whiten", "highalt_map"})
 
     def test_deterministic_commands_and_resume_rerun(self):
         self.run_main()
