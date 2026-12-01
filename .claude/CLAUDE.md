@@ -35,7 +35,7 @@ Both run **fully offline** and return "no match" when not confident.
 - stdin: the CSV header first (the metadata columns without ground truth; `filename` first), then one metadata row per image. Parse with a CSV parser, not a comma split. The image is at `/data/dataset/images/<filename>`.
 - stdout: exactly one line per row, flushed: `RESULT,<filename>,match,<lat>,<lon>,<confidence>` or `RESULT,<filename>,no_match,,,`. `lat`/`lon` are the **UAV position** (WGS84, degrees), not the image centre. Confidence is optional and not scored. Other stdout lines are ignored. Logs go to stderr.
 - Time per image: **30 s**, from the row being sent to the `RESULT` line arriving. 30-60 s counts as no match; no answer within 60 s, or a crash, counts as no match and restarts the container; three failures in a row make all remaining images no match. Latency (first tie-breaker) is the sum over all images; a missing answer counts as 30 s.
-- Images are 16-bit grayscale PNG, 320x256, raw (lens distortion not removed). Each row carries its own intrinsics and distortion: use them (same camera model, FLIR Boson 320 uncooled, but the drone and unit can differ). The row also has `lat_sc`/`lon_sc`: the true position is within 5 km of them (in the development set they equal the ground truth; in the evaluation set they do not).
+- Images are 16-bit grayscale PNG, 320x256, raw (lens distortion not removed). Each row carries its own intrinsics and distortion: use them (same camera model, FLIR Boson 320 uncooled, but the drone and unit can differ). Use the supplied intrinsics, distortion and nominal mount as given; ideaForge will answer further boresight questions. The row also has `lat_sc`/`lon_sc`: the true position is within 5 km of them (in the development set they equal the ground truth; in the evaluation set they do not).
 - On exit of stdin, exit.
 
 ### Preprocessing (`code/preprocess`)
@@ -46,7 +46,7 @@ Both run **fully offline** and return "no match" when not confident.
 
 ## Deliverables
 
-What we submit (the kit's `tools/freeze.py` produces `frozen/`; the exact layout comes with the updated kit):
+What we submit (the kit's `tools/freeze.py` produces `frozen/`; the `frozen/` folder keeps the mid-term layout with one more image for the GPU server; the exact layout comes with the updated kit):
 
 | Item | Contents |
 |---|---|
@@ -95,15 +95,46 @@ Allowed:
 - Training or adapting models on the released region inside the automatic preprocessing step.
 - Training on the development frames, tuning thresholds on them and fitting constants from them, declared in the report. Constants stay fixed during the evaluation run. Boresight offsets may be estimated from development data (or the method made robust to them), never from test images.
 - Keeping map data in memory between images (loaded indexes, cached map tiles, a warm GPU).
+- Bringing our own Jetson Orin (or similar edge hardware) to test during the evaluation window; ideaForge runs preprocessing on its own GPU server, so we need no large compute.
 
 Not allowed:
 - Network access during preprocessing or evaluation.
 - Manual annotation or labelling of the reference region, or manual edits to the preprocessing output.
 - Reverse-engineering ground truth from file names, ordering, timestamps or timing.
 - **Answering an image with anything but that image's own inputs.** An answer may use only the image, its metadata row, the map, our code, models and preprocessing output. No tracking, filtering, "stay near the last answer", mosaics or indexes built from test images, matches between test images, adaptation or normalisation with statistics from more than one test image. Test: if the other test images were different, missing or in another order, the answer must not change.
+- Using earlier answers or confidences to adapt later answers, or making more than one pass over the images. Each image is shown once and there is no feedback on answers during the run.
 - Using reference or training imagery of the evaluation region other than what ideaForge supplies and declared public datasets.
 
 Data handling: supplied imagery is for this competition only, must not be redistributed (never commit maps, datasets or ground truth) and must be deleted afterwards. Derived indexes and model weights may be kept.
+
+## Code layout and pipelines
+
+Two pipelines by altitude and two preprocessing stages, one shared `code/` tree. Altitude is the metadata column `alt` (UAV altitude above the take-off point, metres); the split value is one constant (`ALT_SPLIT_M = 500`).
+
+```
+code/
+  run                   serve protocol + altitude dispatch only (no method code)
+  preprocess            map preprocessing driver (/data/map -> /data/preprocess)
+  common/               config (paths, budgets), io, camera, serve_support
+  uav_prep/             UAV-image preprocessing (thermal cleanup, nadir/orthorectify, north-up query)
+  map_prep/             map preprocessing (low-alt: pyramid, tile banks, whitening; high-alt: hashed map copies)
+  retrieval/            embedders shared by map_prep and the pipelines (SAMF, Config A, whitening)
+  pipelines/low_alt/    alt < 500 m: retrieval + CFOG rerank + MINIMA-ELoFTR + frozen answer rule (built first)
+  pipelines/high_alt/   alt >= 500 m: sobel3 / tile-consensus / sigma pipeline (after low_alt)
+  third_party/          vendored code with VENDORED.md (licence status in docs/low_alt)
+```
+
+- A pipeline object exposes `localize_one(image_path, meta) -> Fix|None`; `run` owns the protocol, a pipeline never prints. Any failure is no_match, never a crash. A pipeline that fails to load disables only its own band.
+- The high-altitude pipeline reuses the low-altitude preprocessing (thermal cleanup, MaDCoW, DEM gate, same weights); do not write that code twice.
+- Serve keeps no frame cache: `GEOLOC_PREP_CACHE` must stay unset, nothing is written outside `/tmp`, nothing carries from one image to the next.
+- Every frozen constant lives in the pipeline's `constants.json`; the answer rule file is frozen and byte-identical to the validated one. Do not retune on the evaluation data.
+- The code came from team bundles built as one all-altitude pipeline. Moves must be faithful: imports and paths only, no change to method logic or constants unless an issue says so.
+- Licence status of vendored code, weights and datasets is tracked in `docs/low_alt/DECLARATIONS.md`. Items marked TO CONFIRM stay that way until the team closes them; never write that something is cleared.
+- No personal names or team identity (member names, GitHub org or repo URLs) in code, comments, docs, commits or PRs. Keep upstream third-party licence and author notices that licences require.
+
+## Testing on the Jetson
+
+Test on the Orin NX 16 GB in 15 W mode (`sudo nvpmodel -m 2`). The organisers' kit lives outside the repo; `scripts/kit.sh` wraps it (`check-base`, `build-jetson`, `sample`, `smoke`, `eval`, `freeze`; `KIT_DIR` points at the kit). The image is built from `docker/jetson` `FROM` the published base. Per test run: every image under 30 s, peak memory within 16 GB shared, no crashes or restarts, answers independent of image order (`--shuffle`), preprocessing run through the harness `--run-preprocess` and its time and output size recorded. Weights, maps, datasets, engines, `runs/` outputs and `frozen/` are never committed.
 
 ## Open items (check the 4 Dec kit and Discord)
 
