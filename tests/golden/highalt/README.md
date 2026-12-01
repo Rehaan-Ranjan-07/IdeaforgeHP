@@ -2,7 +2,7 @@
 
 Pinned outputs of the high-altitude code (`code/pipelines/high_alt`, alt >= 500 m) for fixed, seeded inputs. `tests/golden_test_high_alt.py` runs the
 same inputs through the code in this repository and compares: exact for integers, strings and booleans, `numpy.isclose` (rtol 1e-5, atol 1e-6) for
-floats; the files that run the whole Locator (`locate_*`, `tiles`) use rtol 1e-4, atol 3e-4 because the code itself rounds some columns (scores to 4
+floats; the files that run the whole Locator (`locate_*`, `tiles`) use rtol 1e-4, atol 1.5e-3 because the code itself rounds some columns (tile-vote columns to 3 decimals, so a value on a rounding boundary flips by 0.001 between CPUs; scores to 4
 decimals, degrees to 7).
 
 These tolerances hold on x86_64, where the goldens were made and where CI runs. On aarch64 (the Jetson Orin NX) OpenCV's SIMD paths and the
