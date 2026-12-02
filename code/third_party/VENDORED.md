@@ -59,7 +59,7 @@ Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files
 | File | From | Role |
 |---|---|---|
 | `nadir.py` | `madcow_saved_maps/code/nadir.py` | Flat-ground orthorectifier with the full calibrated lens model; `to_nadir`, `invert_map` are imported (loaded as module `newprep_nadir`; its CLI and pandas are not used) |
-| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (needs torch; imported only with `GEOLOC_PREP_MADCOW=1`) |
+| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (imported only with `GEOLOC_PREP_MADCOW=1`). Changed here, 2 Dec 2026: `solver="numpy"` (the default) runs the two L-BFGS solves in numpy with the gradients written out, no torch; `solver="torch"` is the source's code, unchanged, kept as the reference |
 | `tirpp/enhance.py` | same | `robust_normalize`, `adaptive_wallis`. `clahe` there imports a `denoise` module that is not vendored and is never called |
 | `tirpp/__init__.py` | same | package marker |
 | `thermal/thermal_prep.py`, `restormer_arch.py`, `camera_maps.npz`, `README.txt` | `restormer_deploy/` | ThermalPrep (devignette, destripe, Restormer). **`restormer_thermal_merged.pth` (100 MB) is NOT vendored**: set `GEOLOC_PREP_THERMAL_CKPT` |
