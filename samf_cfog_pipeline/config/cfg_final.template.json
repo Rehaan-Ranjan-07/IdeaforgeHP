@@ -1,0 +1,31 @@
+{
+ "samf_ckpt": "<D1 best_model.pth>",
+ "index_dir": "<D1 tile index folder>",
+ "radius_m": 5000,
+ "device": "cuda",
+ "batch": 64,
+ "prep_mode": "madcow",
+ "restormer_ckpt": "<restormer_thermal_merged.pth>",
+ "wallis": true,
+ "budget_after_prep": true,
+ "retrieval_models": [
+  "d1",
+  "configa"
+ ],
+ "fusion": "avgraw",
+ "configa_ckpt": "<configA_ckpt_best.zip>",
+ "index_configa": "<Config A tile index folder>",
+ "whiten_dim": 1024,
+ "whiten_sample": 40000,
+ "time_budget_s": 8.5,
+ "block_grid": 5,
+ "derived_eps": 0.3333333333333333,
+ "log_all_crops": false,
+ "max_checks": 50,
+ "pool_mult": 1.0,
+ "check_margin_frac": 0.4,
+ "check_rot_range": 12.0,
+ "check_scale_range": 0.12,
+ "check_tol_px": 3.0,
+ "check_search": "climb"
+}

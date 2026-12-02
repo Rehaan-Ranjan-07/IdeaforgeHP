@@ -1,0 +1,7 @@
+# Colab already has torch, torchvision, transformers, numpy, scipy, pandas, opencv
+rasterio
+pyproj
+timm==1.0.22
+faiss-cpu
+einops
+googledrivedownloader

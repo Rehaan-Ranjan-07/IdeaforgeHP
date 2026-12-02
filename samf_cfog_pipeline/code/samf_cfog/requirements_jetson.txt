@@ -1,0 +1,13 @@
+# Install the NVIDIA JetPack builds of torch and torchvision first (pip install torch from PyPI would give a CPU-only wheel).
+# Then:
+numpy
+scipy
+pandas
+opencv-python
+rasterio
+pyproj
+timm==1.0.22
+einops
+transformers
+safetensors
+googledrivedownloader

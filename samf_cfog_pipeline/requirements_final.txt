@@ -1,0 +1,16 @@
+# Python 3.10+ ; Config A needs peft (and Colab's torchao must be uninstalled: pip uninstall -y torchao); a CUDA GPU for SAMF-D1 and Restormer (MaDCoW runs on the CPU). Colab already has torch, torchvision, numpy, scipy, pandas, opencv.
+torch
+torchvision
+numpy
+scipy
+pandas
+opencv-python>=4.5.1      # MaDCoW needs cv2.createLineSegmentDetector
+rasterio
+pyproj
+timm==1.0.22
+einops
+transformers
+safetensors
+faiss-cpu                 # Colab notebooks only; the pipeline itself does not need it on the Jetson
+googledrivedownloader
+peft
