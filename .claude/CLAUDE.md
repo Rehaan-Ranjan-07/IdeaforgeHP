@@ -109,7 +109,7 @@ Data handling: supplied imagery is for this competition only, must not be redist
 
 ## Code layout and pipelines
 
-Two pipelines by altitude and two preprocessing stages, one shared `code/` tree. Altitude is the metadata column `alt` (UAV altitude above the take-off point, metres); the split value is one constant (`ALT_SPLIT_M = 500`).
+Two pipelines by altitude and two preprocessing stages, one shared `code/` tree. Altitude is the metadata column `alt` (UAV altitude above the take-off point, metres); the split value is one constant (`ALT_SPLIT_M = 1000`).
 
 ```
 code/
@@ -119,8 +119,8 @@ code/
   uav_prep/             UAV-image preprocessing (thermal cleanup, nadir/orthorectify, north-up query)
   map_prep/             map preprocessing (low-alt: pyramid, tile banks, whitening; high-alt: hashed map copies)
   retrieval/            embedders shared by map_prep and the pipelines (SAMF, Config A, whitening)
-  pipelines/low_alt/    alt < 500 m: retrieval + CFOG rerank + MINIMA-ELoFTR + frozen answer rule (built first)
-  pipelines/high_alt/   alt >= 500 m: sobel3 / tile-consensus / sigma pipeline (after low_alt)
+  pipelines/low_alt/    alt < 1000 m: retrieval + CFOG rerank + MINIMA-ELoFTR + frozen answer rule (built first)
+  pipelines/high_alt/   alt >= 1000 m: sobel3 / tile-consensus / sigma pipeline (after low_alt)
   third_party/          vendored code with VENDORED.md (licence status in docs/low_alt)
 ```
 

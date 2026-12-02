@@ -1,4 +1,4 @@
-"""The low-altitude pipeline (alt < 500 m): one frame in, one answer out, nothing carried from one frame to the next.
+"""The low-altitude pipeline (alt < 1000 m): one frame in, one answer out, nothing carried from one frame to the next.
 
     square search (SAMF + Config A, whitened) -> multi-crop vote -> CFOG rerank -> MINIMA-ELoFTR on the top 10 -> frozen R2na_x3 rule
 

@@ -1,4 +1,4 @@
-# High-altitude pipeline (alt >= 500 m)
+# High-altitude pipeline (alt >= 1000 m)
 
 Source: the "sobel3 / tile / fast" package of the high-altitude method (`ideaforge_sobel3_tile_fast`, its own README files: `README.md`,
 `README_FAST.md`), the reference version of the high-altitude method. Its README reports 0.847 on the Rajasthan 290 development set with the tile rule
@@ -32,7 +32,7 @@ does not reuse the low-altitude pyramid: that one is built with a different aver
 
 `pipelines.high_alt.load()` returns a Localizer; `localize_one(image_path, meta, max_seconds=None)` answers one frame with a `Fix` (UAV position,
 WGS84; confidence = the tile vote's share of agreeing tiles) or `None` (no_match: refused, nothing matched, or any failure). `code/run` sends every row
-with `alt >= 500` to it (`common.pipelines.BANDS`).
+with `alt >= 1000` to it (`common.pipelines.BANDS`).
 
 Per frame: read the 16-bit frame, `Preprocessor` (Restormer, MaDCoW + Wallis, mapped back to the raw grid), then the source package's `Locator`:
 coarse CFOG (Sobel 3) FFT search over the +-5 km square around `lat_sc` / `lon_sc`, precise check of coarse rank 1 (+-60 m, 11 turns), +-250 m re-check, tilt

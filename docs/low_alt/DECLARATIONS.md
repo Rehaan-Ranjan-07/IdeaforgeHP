@@ -1,6 +1,6 @@
 # DECLARATIONS: public data, pretrained models, fitted constants, licences
 
-Team 5624, UAV Visual Geo-Localisation, End-term, low-altitude pipeline (< 500 m). Draft of 1 Dec 2026. Items marked **TO CONFIRM** have not been closed:
+Team 5624, UAV Visual Geo-Localisation, End-term, low-altitude pipeline (< 1000 m). Draft of 1 Dec 2026. Items marked **TO CONFIRM** have not been closed:
 nothing marked that way may be treated as cleared. Markers as in the mid-term file: **shipped** (inside the container: code or models), **preparation only** (used by map preprocessing
 or by our tooling before the freeze; its output may ship), **development only** (used to build or validate the method; never shipped).
 

@@ -411,9 +411,9 @@ class Dispatch(unittest.TestCase):
         run.serve({"low": low, "high": high}, stdio.StringIO(HEADER + f"a.png,26.1,72.2,{alt},0,0,0,500,500,160,128\n"), out)
         return out.getvalue().splitlines(), low.calls, high.calls
 
-    def test_499_9_goes_low_and_500_goes_high(self):
-        self.assertEqual(self.serve("499.9")[1:], (["a.png"], []))
-        out, low, high = self.serve("500")
+    def test_999_9_goes_low_and_1000_goes_high(self):
+        self.assertEqual(self.serve("999.9")[1:], (["a.png"], []))
+        out, low, high = self.serve("1000")
         self.assertEqual((low, high), ([], ["a.png"]))
         self.assertEqual(out, ["RESULT,a.png,match,26.50000000,72.50000000,0.900"])
 

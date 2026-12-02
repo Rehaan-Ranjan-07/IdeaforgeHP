@@ -499,8 +499,8 @@ def compute(M):
 PROTOCOL_HEADER = "filename,lat_sc,lon_sc,alt,yaw,pitch,roll,cam_fx,cam_fy,cam_cx,cam_cy,alt_takeoff_pt_dem\n"
 PROTOCOL_ROWS = [
     "low1.png,26.1,72.2,300,0,0,0,500,500,160,128,10\n",
-    "edge_low.png,26.1,72.2,499.9,0,0,0,500,500,160,128,10\n",
-    "edge_high.png,26.1,72.2,500,0,0,0,500,500,160,128,10\n",
+    "edge_low.png,26.1,72.2,999.9,0,0,0,500,500,160,128,10\n",
+    "edge_high.png,26.1,72.2,1000,0,0,0,500,500,160,128,10\n",
     "high1.png,26.1,72.2,1500,0,0,0,500,500,160,128,10\n",
     '"has,comma.png",26.1,72.2,120,352,-4,1,500,500,160,128,\n',
     "missing_alt.png,26.1,72.2,,0,0,0,500,500,160,128,10\n",

@@ -41,4 +41,4 @@ SEARCH_RADIUS_M = 5000.0      # the true position is within 5 km of (lat_sc, lon
 
 # Altitude split between the two pipelines. `alt` is the UAV altitude above the take-off point, metres.
 # alt < ALT_SPLIT_M goes to the low-altitude pipeline, alt >= ALT_SPLIT_M to the high-altitude one.
-ALT_SPLIT_M = 500.0
+ALT_SPLIT_M = 1000.0
