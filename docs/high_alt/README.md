@@ -58,12 +58,28 @@ height gate and no terrain in the tilt refinement; it does not fail.
 
 ### Per-image rule
 Audited: the only state that outlives a frame is read-only (map reader, DEM tiles, weights) or a pure function of its key (Gaussian kernels, log-Gabor
-banks, device choice, speed flags, the CFOG kernel, the coarse search's GPU duty); the package keeps no frame cache.
+banks, device choice, speed flags, the CFOG kernel, the coarse search's GPU duty); the package keeps no frame cache. The thread of
+`serve.overlap_prep` lives for one frame: it works on that frame's own image and row and is joined before the answer.
 `tests/test_high_alt_pipeline.py` fails if a new module-level mutable appears. Nothing is written outside `/tmp` at serve.
 
 ### Time
 The package's Locator has no time limit of its own and one chain per frame (no fallback candidates), so the Localizer adds no guard; `max_seconds` of
-`localize_one` is part of the pipeline interface and is not used here. The speed on the Orin NX is not measured.
+`localize_one` is part of the pipeline interface and is not used here.
+
+Measured on the test Orin NX (15 W mode, 2 Dec 2026, development frames, through the harness). A frame is, in order: pre-processing about 5 to 6 s
+(Restormer 2.3 s on the GPU in FP32; MaDCoW's two L-BFGS solves 2.2 to 3.1 s on one CPU core; the inverse map 0.25 s), map features 2 to 3 s, the paced
+coarse scoring loop 4 s (2000 m) to 15 s (1015 m), then precise check, height sweep and tile vote 5 to 7 s. The frames just above the 1000 m split are
+the slow ones (the coarse grid is largest there).
+
+The source's `prefetch` (pre-process frame k+1 while frame k is matched) cannot apply at serve: there is one frame at a time. Instead
+`constants.json` `serve.overlap_prep` (true) runs two parts of the SAME frame side by side (`localizer.py` `_locate_overlapped`): after Restormer, the
+CPU half of the pre-processing (`Preprocessor.warp`: MaDCoW, Wallis, back to the raw grid) runs in a thread while the calling thread prepares the map
+side of the coarse search (`Locator.prepare_coarse` -> `area.bands_map_side`: search window, height bands, map features, spectra), which needs the
+metadata row and the frame's size but no pixel. The coarse search uses a prepared map side only when it was prepared for exactly its own frame geometry
+(`area._bands_key`), and otherwise works it out itself. Each part computes what it computed before from the same inputs, so answers do not change:
+`tests/golden_test_high_alt_map_side.py` (needs torch, marked `gpu`) checks the coarse candidates bit for bit, and on 18 development frames at
+1000 to 2009 m all 18 answers were identical with a mean of 22.2 s per frame instead of 24.9 s and 1 frame over 30 s instead of 5 (the one left was
+the first frame after start-up). `false` gives the source's order.
 
 ### GPU pacing of the coarse search
 The coarse scoring loop (`ppt/search/area.py` `score_map_gpu_t`, and the map spectra before it) is seconds of unbroken full-grid FFTs and
@@ -76,8 +92,10 @@ time. It only waits and sleeps, so answers are the same at every value; the cost
 - `0.5` (the value set): the GPU rests as long as it works, the load level that survived on the test board; the scoring loop takes about twice as long.
 - `1.0`: not paced (no synchronisation, no sleep), the source package's behaviour.
 
-Not yet measured: whether `0.5` is enough on the test board, the time it adds per frame, and whether a board without the fault needs it at all. If
-the evaluation board does not need it, `1.0` is the faster setting.
+Measured on the test board (2 Dec 2026): `0.5` survives whole runs. Its cost is not small: during the paced phase the GPU sits at about 55 % and the
+process at about 5 % of a core, and that phase lasts about 4 s at 2000 m, 8 s around 1400 m and 15 s at 1015 m, so about half of that is rest (2 to
+7 s per frame). A higher value has not been tried on the board. Not known: whether a board without the fault needs the pacing at all; if the evaluation
+board does not, `1.0` is the faster setting.
 
 ### Weights and data expected
 `/data/models/thermal/restormer_thermal_merged.pth` (the low-altitude thermal weight, the same file), `/data/models/dem/*.tif` (optional, see above),

@@ -73,9 +73,19 @@ class Preprocessor:
             self._invert_map = load_vendored("newprep_nadir", "nadir.py").invert_map
 
     def __call__(self, raw, meta):
-        x = raw
-        if self.prep is not None:
-            x, _ = self.prep(raw)                                   # float32, > 0
+        return self.warp(self.restore(raw), raw.shape, meta)
+
+    def restore(self, raw):
+        """First half, on the GPU: ThermalPrep (day/night, devignette, destripe, Restormer). The raw frame itself when the step is off."""
+        if self.prep is None:
+            return raw
+        x, _ = self.prep(raw)                                       # float32, > 0
+        return x
+
+    def warp(self, x, raw_shape, meta):
+        """Second half, on the CPU only: MaDCoW + Wallis, mapped back onto the raw sensor grid (raw_shape = the raw frame's shape). x = restore()'s
+        result, returned as it is when the step is off. It touches neither the GPU nor the map, so serving runs it in a thread next to the map
+        side of the coarse search (localizer.py); restore() then warp() is exactly __call__."""
         if "madcow" not in self.steps:
             return x
         adaptive_wallis, robust_normalize, Camera, MaDCoWWarper = self._tirpp
@@ -84,7 +94,7 @@ class Preprocessor:
         W.prepare(xn)
         out = W.undistort(xn)
         out, _ = adaptive_wallis(out, W.mask.copy())
-        ix, iy, iv = self._invert_map(W.map_x, W.map_y, raw.shape[1], raw.shape[0], tol=INVERT_TOL_PX)
+        ix, iy, iv = self._invert_map(W.map_x, W.map_y, int(raw_shape[1]), int(raw_shape[0]), tol=INVERT_TOL_PX)
         iv = iv & (cv2.remap((out > 0).astype(np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0) > 0.999)
         g = cv2.remap(np.ascontiguousarray(out, np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0)
         return np.where(iv, 1 + np.round(np.clip(g, 0, 1) * 65534), 0).astype(np.uint16)

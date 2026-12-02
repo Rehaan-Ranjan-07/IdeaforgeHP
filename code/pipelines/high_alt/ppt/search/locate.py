@@ -333,7 +333,20 @@ class Locator:
         hs["_anchor"] = anchor
         return res, frame_fn, hs
 
-    def locate_area(self, img, m) -> dict:
+    def prepare_coarse(self, shape_hw, m):
+        """The map side of this row's coarse search (search window, height bands, map features, spectra), from the metadata row and the frame's
+        size alone: no pixel of the frame is read, so it can run while the frame is still being pre-processed. Pass the result to
+        locate(img, m, coarse_pre=...). None where there is nothing to prepare (near mode, no DEM, no GPU). The answer is the same with or
+        without it: the coarse search checks that it was prepared for exactly its own frame, and otherwise works the map side out itself."""
+        if not self.area_radius_m > 0:
+            return None
+        from .area import area_coarse_map_side
+        fr = LocalFrame(float(m["lat_sc"]), float(m["lon_sc"]), self.map.crs)  # origin = search centre
+        frame_fn, hfn = self._frame_fn(np.zeros(tuple(shape_hw)[:2], np.uint16), m, fr)   # geometry only: a blank frame of the same size
+        sampler = lambda w: self.map.sample_window(fr, w)  # noqa: E731
+        return area_coarse_map_side(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, **self.coarse_kw)
+
+    def locate_area(self, img, m, coarse_pre=None) -> dict:
         """Whole-area search: coarse search -> (gap rules: refusal) -> fine stage (coarse rank 1 refined, +-250 m
         re-check, tilt refinement) -> (tile rule: height sweep on the winner, then tile consensus = refusal) -> answer."""
         from .area import area_coarse, area_fine
@@ -341,7 +354,7 @@ class Locator:
         fr = LocalFrame(float(m["lat_sc"]), float(m["lon_sc"]), self.map.crs)  # origin = search centre
         frame_fn, hfn = self._frame_fn(img, m, fr)
         sampler = lambda w: self.map.sample_window(fr, w)  # noqa: E731
-        cands, info = area_coarse(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, **self.coarse_kw)
+        cands, info = area_coarse(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, pre=coarse_pre, **self.coarse_kw)
         relgap = _reject.coarse_stat([c["score"] for c in cands], "relgap")   # always logged (diagnostics)
         coarse_rule = self.reject_rule in _reject.COARSE_RULES
         rej = (_reject.decide([c["score"] for c in cands], self.reject_rule, self.reject_thr) if coarse_rule else
@@ -462,10 +475,10 @@ class Locator:
             out.update(status="ok", lat=float(la[0]), lon=float(lo[0]))
         return out
 
-    def locate(self, img, m) -> dict:
-        """One photo -> dict (status, lat, lon, ...; see the module docstring)."""
+    def locate(self, img, m, coarse_pre=None) -> dict:
+        """One photo -> dict (status, lat, lon, ...; see the module docstring). coarse_pre: prepare_coarse's result for this row (optional)."""
         from ..matching.dense import edge_tag
-        out = self.locate_area(img, m) if self.area_radius_m > 0 else self.locate_near(img, m)
+        out = self.locate_area(img, m, coarse_pre) if self.area_radius_m > 0 else self.locate_near(img, m)
         out["edge"] = edge_tag()
         out["map_cache"] = self.map_cache
         out["map_levels"] = json.dumps(self.map.level_usage(reset=True))   # windows read per map pixel size (m)

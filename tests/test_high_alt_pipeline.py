@@ -13,6 +13,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -208,10 +209,35 @@ def fake_modules(locator_cls, calls):
     mods = {
         "pipelines.high_alt.ppt.search.locate": types.SimpleNamespace(Locator=locator_cls),
         "pipelines.high_alt.ppt.preprocess": types.SimpleNamespace(
-            Preprocessor=lambda steps: (lambda img, m: calls.append(("pre", dict(m))) or img),
+            Preprocessor=lambda steps: FakePreprocessor(calls),
             parse_steps=lambda s: tuple(x for x in s.split(",") if x)),
     }
     return mods
+
+
+class FakeImage:
+    shape = (256, 320)
+
+
+class FakePreprocessor:
+    """The two halves of the pre-processing (restore on the GPU, warp on the CPU); calling it runs both, as the real one does."""
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def restore(self, img):
+        self.calls.append("restore")
+        return ("restored", img)
+
+    def warp(self, x, raw_shape, m):
+        if m.get("yaw") == 666.0:
+            raise RuntimeError("warp failed")
+        self.calls.append(("pre", dict(m)))
+        self.calls.append(("warp", threading.current_thread().name, tuple(raw_shape)))
+        return ("warped", x)
+
+    def __call__(self, img, m):
+        return self.warp(self.restore(img), img.shape, m)
 
 
 class FakeLocator:
@@ -220,7 +246,15 @@ class FakeLocator:
     def __init__(self, maps, **kw):
         type(self).kw, type(self).maps = kw, maps
 
-    def locate(self, img, m):
+    seen = None
+
+    def prepare_coarse(self, shape_hw, m):
+        if m.get("pitch") == 666.0:
+            raise RuntimeError("no map side")
+        return ("map side", tuple(shape_hw), m["lat_sc"])
+
+    def locate(self, img, m, coarse_pre=None):
+        type(self).seen = (img, coarse_pre)
         # the answer is a pure function of this row: the same whatever was asked before
         status = "refused" if m["alt"] > 2000 else "ok"
         if m["alt"] < 0:
@@ -234,7 +268,7 @@ class Wiring(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "models").mkdir()
         self.calls = []
-        self.cv2 = types.SimpleNamespace(IMREAD_UNCHANGED=-1, imread=lambda p, flag: object() if "missing" not in p else None)
+        self.cv2 = types.SimpleNamespace(IMREAD_UNCHANGED=-1, imread=lambda p, flag: FakeImage() if "missing" not in p else None)
         mods = fake_modules(FakeLocator, self.calls)
         mods["map_prep.highalt_prep"] = types.SimpleNamespace(used_maps=lambda: ["/m/a.tif", "/m/b.tif"])
         import map_prep
@@ -284,6 +318,39 @@ class Wiring(unittest.TestCase):
             self.assertEqual(pace.PACE["coarse_gpu_duty"], CONSTANTS["serve"]["coarse_gpu_duty"])
             self.assertIn(f"coarse GPU duty {CONSTANTS['serve']['coarse_gpu_duty']:g}", err)
 
+    def test_the_cpu_half_of_the_preprocessing_runs_next_to_the_map_side(self):
+        """serve.overlap_prep: Restormer on the calling thread, the CPU half in a thread while the map side is prepared, then the Locator with both."""
+        self.assertIs(CONSTANTS["serve"]["overlap_prep"], True)
+        loc, err = self.load()
+        self.assertIn("overlapped with the map side", err)
+        with contextlib.redirect_stderr(stdio.StringIO()) as log:
+            self.assertIsNotNone(loc.localize_one("/i/a.png", self.meta()))
+            img, pre = FakeLocator.seen
+            self.assertEqual((img[0], img[1][0]), ("warped", "restored"))
+            self.assertEqual(pre, ("map side", (256, 320), 26.0))
+            warp = [c for c in self.calls if c[0] == "warp"][-1]
+            self.assertEqual(warp[1:], ("high_alt-prep", (256, 320)))
+            self.assertEqual(self.calls[0], "restore")                                         # before the thread starts
+            self.assertFalse([t for t in threading.enumerate() if t.name == "high_alt-prep"])   # the thread ended before the answer
+            self.assertIsNone(loc.localize_one("/i/a.png", self.meta(yaw=666.0)))               # the CPU half failed: no_match, no crash
+            self.assertIn("warp failed", log.getvalue())
+            FakeLocator.seen = None
+            self.assertIsNotNone(loc.localize_one("/i/a.png", self.meta(pitch=666.0)))          # no map side ahead: the Locator does it itself
+            self.assertEqual(FakeLocator.seen[1], None)
+            self.assertEqual(FakeLocator.seen[0][0], "warped")
+            self.assertIn("map side not prepared ahead", log.getvalue())
+
+    def test_overlap_off_is_the_source_order_and_the_same_answer(self):
+        loc, _ = self.load()
+        a = loc.localize_one("/i/a.png", self.meta())
+        on = FakeLocator.seen
+        loc.overlap = False
+        b = loc.localize_one("/i/a.png", self.meta())
+        self.assertEqual((a.lat, a.lon, a.confidence), (b.lat, b.lon, b.confidence))
+        self.assertEqual(FakeLocator.seen[1], None)                                             # nothing prepared ahead
+        self.assertEqual(FakeLocator.seen[0][0], on[0][0])                                      # the same pre-processed frame
+        self.assertEqual([c for c in self.calls if c[0] == "warp"][-1][1], threading.current_thread().name)
+
     def test_no_dem_file_is_a_soft_fallback(self):
         _, err = self.load()
         self.assertIsNone(FakeLocator.kw["dem_dir"])
@@ -306,7 +373,7 @@ class Wiring(unittest.TestCase):
     def test_no_ground_truth_reaches_the_pipeline_and_blanks_are_filled(self):
         loc, _ = self.load()
         loc.localize_one("/i/a.png", self.meta())
-        row = [c[1] for c in self.calls if isinstance(c, tuple)][0]
+        row = [c[1] for c in self.calls if isinstance(c, tuple) and c[0] == "pre"][0]
         self.assertNotIn("lat_gtruth", row)
         self.assertNotIn("lon_gtruth", row)
         self.assertTrue(math.isnan(row["alt_takeoff_pt_dem"]))
