@@ -333,13 +333,13 @@ class Dispatch(unittest.TestCase):
                 run.serve(loaded, stdio.StringIO(HEADER + f"a.png,26.1,72.2,{alt},0,0,0,500,500,160,128\n"), out)
         return out.getvalue().splitlines(), calls
 
-    def test_499_9_goes_to_the_low_altitude_pipeline(self):
-        out, calls = self.serve("499.9")
+    def test_999_9_goes_to_the_low_altitude_pipeline(self):
+        out, calls = self.serve("999.9")
         self.assertEqual(out, ["RESULT,a.png,match,26.50000000,72.50000000,0.900"])
-        self.assertEqual(calls, [(os.path.join(config.IMAGES, "a.png"), "a.png", 499.9)])
+        self.assertEqual(calls, [(os.path.join(config.IMAGES, "a.png"), "a.png", 999.9)])
 
-    def test_500_does_not(self):
-        out, calls = self.serve("500")
+    def test_1000_does_not(self):
+        out, calls = self.serve("1000")
         self.assertEqual(out, ["RESULT,a.png,no_match,,,"])
         self.assertEqual(calls, [])
 

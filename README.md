@@ -46,7 +46,7 @@ into `jetson` and `gpu`. The suite is CPU only (numpy, OpenCV, scipy, pyproj and
 rasterio, see `requirements-ci.txt`) and protects the **behaviour** of both pipelines.
 Low altitude: the answer rule, the multi-crop vote, CFOG, camera/scoring geometry,
 protocol parsing, whitening, map tile geometry and the serve protocol. High altitude
-(alt >= 500 m): the sigma-sized windows, the 4/9 tile vote and its fallback gate, the
+(alt >= 1000 m): the sigma-sized windows, the 4/9 tile vote and its fallback gate, the
 height sweep, scoring bands, CFOG Sobel-3 and dense matching, camera and rectify
 geometry, the map reader and cache, the DEM gate, and the whole per-frame Locator on a
 small synthetic scene (CPU), plus the 30 s guard and the per-image rule (the same

@@ -53,16 +53,16 @@ class Dispatch(unittest.TestCase):
         self.loaded = {"low": self.low, "high": self.high}
 
     def test_split_constant(self):
-        self.assertEqual(config.ALT_SPLIT_M, 500.0)
+        self.assertEqual(config.ALT_SPLIT_M, 1000.0)
 
     def test_band_boundaries(self):
-        self.assertEqual(serve([row("a.png", "499.9")], self.loaded), ["RESULT,a.png,match,1.00000000,72.50000000,0.900"])
-        self.assertEqual(serve([row("b.png", "500")], self.loaded), ["RESULT,b.png,match,2.00000000,72.50000000,0.900"])
+        self.assertEqual(serve([row("a.png", "999.9")], self.loaded), ["RESULT,a.png,match,1.00000000,72.50000000,0.900"])
+        self.assertEqual(serve([row("b.png", "1000")], self.loaded), ["RESULT,b.png,match,2.00000000,72.50000000,0.900"])
         self.assertEqual(len(self.low.calls), 1)
         self.assertEqual(len(self.high.calls), 1)
 
     def test_high_band_without_pipeline_is_no_match(self):
-        out = serve([row("b.png", "500"), row("c.png", "1200")], {"low": self.low, "high": None})
+        out = serve([row("b.png", "1000"), row("c.png", "1500")], {"low": self.low, "high": None})
         self.assertEqual(out, ["RESULT,b.png,no_match,,,", "RESULT,c.png,no_match,,,"])
         self.assertEqual(self.low.calls, [])
 
@@ -80,7 +80,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.low.calls[0][0], os.path.join(config.IMAGES, "a.png"))
 
     def test_nothing_carried_between_rows(self):
-        out = serve([row("a.png", "100"), row("b.png", "900"), row("c.png", "100")], {"low": self.low, "high": None})
+        out = serve([row("a.png", "100"), row("b.png", "1200"), row("c.png", "100")], {"low": self.low, "high": None})
         self.assertEqual([l.split(",")[2] for l in out], ["match", "no_match", "match"])
 
 
@@ -159,7 +159,7 @@ class Subprocess(unittest.TestCase):
     """The real executable, end to end: no pipelines exist yet, so every row is no_match."""
 
     def test_run_serve(self):
-        stdin = HEADER + row("a.png", "100") + row('"x,y.png"', "900") + "garbage\n"
+        stdin = HEADER + row("a.png", "100") + row('"x,y.png"', "1200") + "garbage\n"
         r = subprocess.run([sys.executable, "-I", str(CODE / "run"), "serve"], input=stdin, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["READY", "RESULT,a.png,no_match,,,", "RESULT,x,y.png,no_match,,,", "RESULT,garbage,no_match,,,"])

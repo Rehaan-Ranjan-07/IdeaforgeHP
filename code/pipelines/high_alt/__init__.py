@@ -1,4 +1,4 @@
-"""The high-altitude pipeline (alt >= 500 m): one frame in, one answer out, nothing carried from one frame to the next.
+"""The high-altitude pipeline (alt >= 1000 m): one frame in, one answer out, nothing carried from one frame to the next.
 
     Restormer -> MaDCoW + Wallis (mapped back to the raw grid) -> flatten with the row's own camera and the DEM-gated height -> CFOG (Sobel 3) FFT search over
     the +-5 km square -> precise check, +-8 sigma re-check, refinement -> height sweep -> 3 x 3 tile vote (answer iff >= 4 of 9)
