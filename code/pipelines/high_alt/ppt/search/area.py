@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from ..matching.dense import RefFFT, _turn, cfog, match_translation
+from ..photo.rectify import footprint_window
 from .pipeline import Frame, crop_from_state, finish_from_state, localize_dense, reference_window
 from .. import fast as _fast
 from ..pace import Pacer
@@ -607,7 +608,7 @@ FINE_WINDOW_M = 60.0
 
 def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations=AREA_COARSE_ROTATIONS, topk=4,
                   max_off_nadir_deg=60.0, height_fn=None, max_bands=4, min_height_m=20.0, smooth_frac=0.5,
-                  band_px=4.0, pool=1, pool_sigma=3.0):
+                  band_px=4.0, pool=1, pool_sigma=3.0, pre=None):
     """Slide the (shrunk) flattened frame over the whole search square. Returns (candidates, info):
     candidates = list of dict(ne=(n, e), score, rot[, band_h]) in coarse-score order (map frame metres), at most topk.
     height_fn(ne (N, 2) map-frame metres) -> flying height above the ground there (N,), from the DEM. If given (and
@@ -623,7 +624,7 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
         on_gpu = False
     if height_fn is not None and on_gpu:
         return _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
-                                    height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma)
+                                    height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma, pre=pre)
     gsd0 = frame.h / frame.cam.fx
     q, qm, uav = flatten(frame, gsd0, max_off_nadir_deg)
     fp_m = max(qm.shape) * gsd0                                   # rough footprint size
@@ -677,16 +678,31 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
     return cands, info
 
 
-def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
-                         height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma):
-    """GPU coarse search with the frame scale following the ground height (see coarse_search).
-    smooth_frac > 0: the height used for the frame SCALE is averaged over a box of smooth_frac x footprint size
-    (the photo's scale follows the mean surface it sees); the below-ground check always uses the raw heights."""
+def _bands_key(frame, shape_hw, start_ne, radius_m, max_px, max_off_nadir_deg, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma):
+    """Everything the map side of _coarse_search_bands depends on besides the map and the height function (both fixed by the frame's own metadata
+    row): a prepared map side is used only for exactly this key."""
+    c = frame.cam
+    return (tuple(int(v) for v in shape_hw), float(frame.h), tuple(float(v) for v in frame.att), int(c.width), int(c.height), float(c.fx),
+            float(c.fy), float(c.cx), float(c.cy), tuple(float(v) for v in c.dist), str(c.model), tuple(float(v) for v in start_ne),
+            float(radius_m), float(max_px), float(max_off_nadir_deg), int(max_bands), float(min_height_m), float(smooth_frac), float(band_px),
+            int(pool), float(pool_sigma))
+
+
+def bands_map_side(frame, ref_sampler, start_ne, radius_m, max_px, max_off_nadir_deg, height_fn, max_bands, min_height_m, smooth_frac, band_px,
+                   pool, pool_sigma, shape_hw=None):
+    """The MAP side of _coarse_search_bands: the search window, the height bands, the map features and their spectra. It never reads the frame's
+    pixels: it needs the frame's camera, attitude and height, and the size of the flattened frame (shape_hw; None = worked out from the same
+    footprint window flatten() uses). So it can run while the frame is still being pre-processed (serving: Locator.prepare_coarse); the lines
+    are the ones _coarse_search_bands always ran, and it calls this function itself when nothing was prepared."""
     import torch
     fx = frame.cam.fx
     gsd0 = frame.h / fx
-    q, qm, uav = flatten(frame, gsd0, max_off_nadir_deg)      # one flattening; each band only rescales it
-    fp_m = max(qm.shape) * gsd0
+    if shape_hw is None:
+        fw = footprint_window(frame.cam, frame.adapter.R_nc(*frame.att), frame.h, gsd0, max_off_nadir_deg)
+        shape_hw = (fw.height, fw.width)
+    key = _bands_key(frame, shape_hw, start_ne, radius_m, max_px, max_off_nadir_deg, max_bands, min_height_m, smooth_frac, band_px, pool,
+                     pool_sigma)
+    fp_m = max(shape_hw) * gsd0
     g_c = max(gsd0, (2 * radius_m + fp_m) / max_px)
     t0 = time.perf_counter()
     win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
@@ -733,6 +749,38 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
         del ref
     t_feat = time.perf_counter() - t0 - t_map
     _sync = (lambda: torch.cuda.synchronize()) if __import__("os").environ.get("PPT_PROFILE") else (lambda: None)
+    _sync(); t_b = time.perf_counter()
+    spec = ref_spectra_gpu(R, rv)
+    del R                                                    # free the features before scoring (GPU memory)
+    torch.cuda.empty_cache()
+    _sync(); t_c = time.perf_counter()
+    return dict(key=key, fp_m=fp_m, g_c=g_c, win=win, bands=bands, band_bits=band_bits, K=K, spec=spec, window_px=rv.shape, tol=tol, unc=unc,
+                t_map=t_map, t_feat=t_feat, t_spec=t_c - t_b, t_side=t_c - t0)
+
+
+def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
+                         height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma, pre=None):
+    """GPU coarse search with the frame scale following the ground height (see coarse_search).
+    smooth_frac > 0: the height used for the frame SCALE is averaged over a box of smooth_frac x footprint size
+    (the photo's scale follows the mean surface it sees); the below-ground check always uses the raw heights.
+    The map side (window, height bands, map features, spectra) is bands_map_side. pre = a map side prepared earlier for this frame
+    (Locator.prepare_coarse): used only when its key is exactly this call's, otherwise dropped and worked out here as before."""
+    import torch
+    fx = frame.cam.fx
+    gsd0 = frame.h / fx
+    q, qm, uav = flatten(frame, gsd0, max_off_nadir_deg)      # one flattening; each band only rescales it
+    t0 = time.perf_counter()
+    side = (frame, ref_sampler, start_ne, radius_m, max_px, max_off_nadir_deg, height_fn, max_bands, min_height_m, smooth_frac, band_px, pool,
+            pool_sigma)
+    prepared = pre is not None and pre.get("key") == _bands_key(frame, qm.shape, start_ne, radius_m, max_px, max_off_nadir_deg, max_bands,
+                                                                min_height_m, smooth_frac, band_px, pool, pool_sigma) and "spec" in pre
+    if pre is not None and not prepared:
+        pre.clear()                                          # not this frame's geometry: free its GPU memory, work the map side out here
+        torch.cuda.empty_cache()
+    ms = pre if prepared else bands_map_side(*side, shape_hw=qm.shape)
+    fp_m, g_c, win, bands, band_bits, K, rv_shape = ms["fp_m"], ms["g_c"], ms["win"], ms["bands"], ms["band_bits"], ms["K"], ms["window_px"]
+    spec = ms.pop("spec")                                    # used once: nothing of a prepared map side outlives this call
+    _sync = (lambda: torch.cuda.synchronize()) if __import__("os").environ.get("PPT_PROFILE") else (lambda: None)
     _sync(); t_a = time.perf_counter()
     tmpl = []
     fast_gpu = bool(_fast.ON.get("coarse_gpu"))
@@ -751,10 +799,6 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     if fast_gpu:
         tmpl = templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma)
     _sync(); t_b = time.perf_counter()
-    spec = ref_spectra_gpu(R, rv)
-    del R                                                    # free the features before scoring (GPU memory)
-    torch.cuda.empty_cache()
-    _sync(); t_c = time.perf_counter()
     score, tag = (score_map_gpu_t if fast_gpu else score_map_gpu)(spec, tmpl, band_bits=band_bits)
     del spec
     _sync(); t_d = time.perf_counter()
@@ -767,10 +811,11 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
         cands.append(dict(ne=(float(ne[0]), float(ne[1])), score=v, rot=float(rot), band_h=hb))
     del score, tag
     torch.cuda.empty_cache()
-    info = dict(coarse_gsd=g_c, frame_px=qm.shape, window_px=rv.shape, footprint_m=fp_m, t_map=t_map, t_feat=t_feat,
-                bands_h=[round(float(b), 1) for b in bands], t_total=time.perf_counter() - t0, pool=K,
-                tol=round(tol, 4), unc=round(unc, 4), t_tmpl=t_b - t_a, t_spec=t_c - t_b, t_score=t_d - t_c,
-                n_tmpl=len(tmpl))
+    # t_total: the coarse search's own work, wherever its map side ran (a prepared one ran before this call, next to the frame's pre-processing)
+    info = dict(coarse_gsd=g_c, frame_px=qm.shape, window_px=rv_shape, footprint_m=fp_m, t_map=ms["t_map"], t_feat=ms["t_feat"],
+                bands_h=[round(float(b), 1) for b in bands], t_total=time.perf_counter() - t0 + (ms["t_side"] if prepared else 0.0), pool=K,
+                tol=round(ms["tol"], 4), unc=round(ms["unc"], 4), t_tmpl=t_b - t_a, t_spec=ms["t_spec"], t_score=t_d - t_b,
+                n_tmpl=len(tmpl), map_side_prepared=bool(prepared))
     return cands, info
 
 
@@ -828,19 +873,43 @@ def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotat
     return b
 
 
-def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS,
-                max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=1,
-                pool_sigma=3.0, height_fn=None):
-    """Step 1, coarse search. frame_fn(ne) -> Frame flattened with the ground height at map-frame position ne (DEM);
-    frame_fn(None) -> Frame with the raw altitude. Returns (candidates, info): max(topk, 2) peaks (so the refusal rule
-    always has s1 and s2), in coarse-score order; only the first topk get the precise check (area_fine)."""
+def _coarse_frame(frame_fn, start_ne, min_height_m):
+    """The frame of the coarse pass: the height above the ground at the start point, or the raw altitude when the start point is on high ground."""
     F0 = frame_fn(start_ne)
     if not np.isfinite(F0.h) or F0.h < min_height_m:  # start point on high ground: raw altitude for the coarse pass
         F0 = frame_fn(None)
+    return F0
+
+
+def area_coarse_map_side(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS,
+                         max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=1,
+                         pool_sigma=3.0, height_fn=None):
+    """The map side of area_coarse for a frame whose pixels are not ready yet (same arguments; frame_fn may carry a blank image of the frame's
+    size, only its geometry is read). Returns what area_coarse takes as `pre`, or None where the coarse search has no separate map side (no
+    DEM, or no GPU): area_coarse then does everything itself, as it does without `pre`."""
+    try:
+        from ..device import device
+        on_gpu = device() == "cuda"
+    except Exception:
+        on_gpu = False
+    if height_fn is None or not on_gpu:
+        return None
+    return bands_map_side(_coarse_frame(frame_fn, start_ne, min_height_m), ref_sampler, start_ne, radius_m, max_px, max_off_nadir_deg,
+                          height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma)
+
+
+def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS,
+                max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=1,
+                pool_sigma=3.0, height_fn=None, pre=None):
+    """Step 1, coarse search. frame_fn(ne) -> Frame flattened with the ground height at map-frame position ne (DEM);
+    frame_fn(None) -> Frame with the raw altitude. Returns (candidates, info): max(topk, 2) peaks (so the refusal rule
+    always has s1 and s2), in coarse-score order; only the first topk get the precise check (area_fine).
+    pre = area_coarse_map_side's result for this frame (optional; the answer is the same with or without it)."""
+    F0 = _coarse_frame(frame_fn, start_ne, min_height_m)
     cands, info = coarse_search(F0, ref_sampler, start_ne, radius_m, max_px, tuple(coarse_rotations), max(int(topk), 2),
                                 max_off_nadir_deg=max_off_nadir_deg, height_fn=height_fn, max_bands=max_bands,
                                 min_height_m=min_height_m, smooth_frac=smooth_frac, band_px=band_px, pool=pool,
-                                pool_sigma=pool_sigma)
+                                pool_sigma=pool_sigma, pre=pre)
     info["_F0"] = F0
     return cands, info
 
