@@ -39,7 +39,6 @@ import time
 
 import cv2
 import numpy as np
-import torch
 
 from .geometry import Camera, Undistorter
 
@@ -85,6 +84,193 @@ def _merge_collinear(seg, ang_tol=np.deg2rad(3.0), off_tol=2.5):
     return np.array(out, np.float64).reshape(-1, 4)
 
 
+# ----------------------------------------------------------------------------- numpy solver (2 Dec 2026)
+# The two solves of a frame (one 6-parameter problem per ROI, one over the mesh) are small: a few thousand unknowns. Through torch autograd they
+# cost seconds on the Jetson, almost all of it per-call overhead (about 150 backward passes on tiny tensors). solver="numpy" (the default) runs
+# the SAME algorithm in numpy: _lbfgs_np follows torch.optim.LBFGS(lr=1, line_search_fn="strong_wolfe") statement by statement, and the energies
+# below are the torch ones with their gradients written out. solver="torch" is the original code, kept as the reference the tests compare with.
+def _cubic_interpolate_np(x1, f1, g1, x2, f2, g2, bounds=None):
+    if bounds is not None:
+        xmin_bound, xmax_bound = bounds
+    else:
+        xmin_bound, xmax_bound = (x1, x2) if x1 <= x2 else (x2, x1)
+    d1 = g1 + g2 - 3 * (f1 - f2) / (x1 - x2)
+    d2_square = d1 ** 2 - g1 * g2
+    if d2_square >= 0:
+        d2 = float(np.sqrt(d2_square))
+        if x1 <= x2:
+            min_pos = x2 - (x2 - x1) * ((g2 + d2 - d1) / (g2 - g1 + 2 * d2))
+        else:
+            min_pos = x1 - (x1 - x2) * ((g1 + d2 - d1) / (g1 - g2 + 2 * d2))
+        return min(max(min_pos, xmin_bound), xmax_bound)
+    return (xmin_bound + xmax_bound) / 2.0
+
+
+def _strong_wolfe_np(obj_func, x, t, d, f, g, gtd, c1=1e-4, c2=0.9, tolerance_change=1e-9, max_ls=25):
+    d_norm = float(np.abs(d).max())
+    f_new, g_new = obj_func(x, t, d)
+    ls_func_evals = 1
+    gtd_new = float(g_new.dot(d))
+    t_prev, f_prev, g_prev, gtd_prev = 0, f, g, gtd
+    done = False
+    ls_iter = 0
+    while ls_iter < max_ls:
+        if f_new > (f + c1 * t * gtd) or (ls_iter > 1 and f_new >= f_prev):
+            bracket, bracket_f, bracket_g, bracket_gtd = [t_prev, t], [f_prev, f_new], [g_prev, g_new], [gtd_prev, gtd_new]
+            break
+        if abs(gtd_new) <= -c2 * gtd:
+            bracket, bracket_f, bracket_g = [t], [f_new], [g_new]
+            done = True
+            break
+        if gtd_new >= 0:
+            bracket, bracket_f, bracket_g, bracket_gtd = [t_prev, t], [f_prev, f_new], [g_prev, g_new], [gtd_prev, gtd_new]
+            break
+        min_step = t + 0.01 * (t - t_prev)
+        max_step = t * 10
+        tmp = t
+        t = _cubic_interpolate_np(t_prev, f_prev, gtd_prev, t, f_new, gtd_new, bounds=(min_step, max_step))
+        t_prev, f_prev, g_prev, gtd_prev = tmp, f_new, g_new, gtd_new
+        f_new, g_new = obj_func(x, t, d)
+        ls_func_evals += 1
+        gtd_new = float(g_new.dot(d))
+        ls_iter += 1
+    if ls_iter == max_ls:
+        bracket, bracket_f, bracket_g = [0, t], [f, f_new], [g, g_new]
+    insuf_progress = False
+    low_pos, high_pos = (0, 1) if bracket_f[0] <= bracket_f[-1] else (1, 0)
+    while not done and ls_iter < max_ls:
+        if abs(bracket[1] - bracket[0]) * d_norm < tolerance_change:
+            break
+        t = _cubic_interpolate_np(bracket[0], bracket_f[0], bracket_gtd[0], bracket[1], bracket_f[1], bracket_gtd[1])
+        eps = 0.1 * (max(bracket) - min(bracket))
+        if min(max(bracket) - t, t - min(bracket)) < eps:
+            if insuf_progress or t >= max(bracket) or t <= min(bracket):
+                t = max(bracket) - eps if abs(t - max(bracket)) < abs(t - min(bracket)) else min(bracket) + eps
+                insuf_progress = False
+            else:
+                insuf_progress = True
+        else:
+            insuf_progress = False
+        f_new, g_new = obj_func(x, t, d)
+        ls_func_evals += 1
+        gtd_new = float(g_new.dot(d))
+        ls_iter += 1
+        if f_new > (f + c1 * t * gtd) or f_new >= bracket_f[low_pos]:
+            bracket[high_pos], bracket_f[high_pos], bracket_g[high_pos], bracket_gtd[high_pos] = t, f_new, g_new, gtd_new
+            low_pos, high_pos = (0, 1) if bracket_f[0] <= bracket_f[1] else (1, 0)
+        else:
+            if abs(gtd_new) <= -c2 * gtd:
+                done = True
+            elif gtd_new * (bracket[high_pos] - bracket[low_pos]) >= 0:
+                bracket[high_pos], bracket_f[high_pos], bracket_g[high_pos], bracket_gtd[high_pos] = (
+                    bracket[low_pos], bracket_f[low_pos], bracket_g[low_pos], bracket_gtd[low_pos])
+            bracket[low_pos], bracket_f[low_pos], bracket_g[low_pos], bracket_gtd[low_pos] = t, f_new, g_new, gtd_new
+    return bracket_f[low_pos], bracket_g[low_pos], bracket[low_pos], ls_func_evals
+
+
+def _lbfgs_np(fg, x0, max_iter, tolerance_grad=1e-7, tolerance_change=1e-9, history_size=100):
+    """One torch.optim.LBFGS(lr=1, max_iter, line_search_fn="strong_wolfe").step in numpy (float64). fg(x) -> (energy, gradient as a NEW array).
+    Returns the parameters after the step."""
+    max_eval = max_iter * 5 // 4
+    x = np.array(x0, np.float64)
+    loss, flat_grad = fg(x)
+    loss = float(loss)
+    current_evals = 1
+    if np.abs(flat_grad).max() <= tolerance_grad:
+        return x
+    old_dirs, old_stps, ro, H_diag = [], [], [], 1
+    d = t = prev_flat_grad = None
+    al = [None] * history_size
+    n_iter = 0
+
+    def obj_func(x_, t_, d_):
+        f_, g_ = fg(x_ + t_ * d_)
+        return float(f_), g_
+
+    while n_iter < max_iter:
+        n_iter += 1
+        if n_iter == 1:
+            d = -flat_grad
+        else:
+            y = flat_grad - prev_flat_grad
+            s_ = d * t
+            ys = float(y.dot(s_))
+            if ys > 1e-10:
+                if len(old_dirs) == history_size:
+                    old_dirs.pop(0); old_stps.pop(0); ro.pop(0)
+                old_dirs.append(y); old_stps.append(s_); ro.append(1.0 / ys)
+                H_diag = ys / float(y.dot(y))
+            num_old = len(old_dirs)
+            q = -flat_grad
+            for i in range(num_old - 1, -1, -1):
+                al[i] = float(old_stps[i].dot(q)) * ro[i]
+                q += old_dirs[i] * (-al[i])
+            d = r = q * H_diag
+            for i in range(num_old):
+                be_i = float(old_dirs[i].dot(r)) * ro[i]
+                r += old_stps[i] * (al[i] - be_i)
+        prev_flat_grad = flat_grad.copy()
+        prev_loss = loss
+        t = min(1.0, 1.0 / float(np.abs(flat_grad).sum())) if n_iter == 1 else 1
+        gtd = float(flat_grad.dot(d))
+        if gtd > -tolerance_change:
+            break
+        loss, flat_grad, t, ls_func_evals = _strong_wolfe_np(obj_func, x, t, d, loss, flat_grad, gtd)
+        x = x + t * d
+        opt_cond = np.abs(flat_grad).max() <= tolerance_grad
+        current_evals += ls_func_evals
+        if n_iter == max_iter or current_evals >= max_eval or opt_cond:
+            break
+        if np.abs(d * t).max() <= tolerance_change:
+            break
+        if abs(loss - prev_loss) < tolerance_change:
+            break
+    return x
+
+
+def _conformal_np(P, w, cosphi, rows=None):
+    """MaDCoWWarper._conformal and its gradient with respect to P (numpy)."""
+    u, v = P[..., 0], P[..., 1]
+    du_l = u[:-1, 1:] - u[:-1, :-1]; dv_l = v[:-1, 1:] - v[:-1, :-1]
+    du_p = u[1:, :-1] - u[:-1, :-1]; dv_p = v[1:, :-1] - v[:-1, :-1]
+    c = cosphi[:-1, :-1]
+    A = dv_l + c * du_p; B = du_l - c * dv_p
+    ww = w[:-1, :-1] ** 2
+    if rows is not None:
+        ww = np.where(rows, ww, 0.0)
+    e = float((ww * (A ** 2 + B ** 2)).sum())
+    gA = 2 * ww * A; gB = 2 * ww * B
+    G = np.zeros_like(P)
+    gu, gv = G[..., 0], G[..., 1]
+    gu[:-1, 1:] += gB; gu[:-1, :-1] -= gB; gu[1:, :-1] += c * gA; gu[:-1, :-1] -= c * gA
+    gv[:-1, 1:] += gA; gv[:-1, :-1] -= gA; gv[1:, :-1] -= c * gB; gv[:-1, :-1] += c * gB
+    return e, G
+
+
+def _smooth_np(P, w, cosphi):
+    """MaDCoWWarper._smooth and its gradient with respect to P (numpy)."""
+    u, v = P[..., 0], P[..., 1]
+    ww = (w[1:-1, :-1] * cosphi[1:-1, :-1]) ** 2
+    G = np.zeros_like(P)
+    e = 0.0
+    for k, a in ((0, u), (1, v)):
+        d2 = a[2:, :-1] - 2 * a[1:-1, :-1] + a[:-2, :-1]
+        mx = a[2:, 1:] - a[2:, :-1] - a[1:-1, 1:] + a[1:-1, :-1]
+        e += float((ww * (d2 ** 2 + mx ** 2)).sum())
+        g2 = 2 * ww * d2; gm = 2 * ww * mx
+        g = G[..., k]
+        g[2:, :-1] += g2; g[1:-1, :-1] -= 2 * g2; g[:-2, :-1] += g2
+        g[2:, 1:] += gm; g[2:, :-1] -= gm; g[1:-1, 1:] -= gm; g[1:-1, :-1] += gm
+    return e, G
+
+
+def _scatter2(n, idx, val):
+    """Sum val (..., 2) into n rows at idx (...): the gradient of flat[idx]."""
+    i = idx.ravel()
+    return np.stack([np.bincount(i, weights=val[..., 0].ravel(), minlength=n), np.bincount(i, weights=val[..., 1].ravel(), minlength=n)], 1)
+
+
+
 class MaDCoWWarper:
     """Drop-in replacement for ``geometry.Undistorter`` with a per-frame, content-aware warp.
 
@@ -96,9 +282,12 @@ class MaDCoWWarper:
                  margin_deg: float = 2.0, w_line: float = 25.0, w_conf: float = 1.0, w_smooth: float = 12.0,
                  w_dvc: float = 1.0, w_rect: float = 50.0, w_anchor: float = 1.0, c_blend: float = 30.0,
                  iters: int = 80, max_rois: int = 4, max_lines: int = 40, roi_min_radius: float = 0.40,
-                 content_aware: bool = True):
+                 content_aware: bool = True, solver: str = "numpy"):
         self.camera = camera or Camera()
         self.mode = mode
+        if solver not in ("numpy", "torch"):
+            raise ValueError(f"solver must be 'numpy' or 'torch', got {solver!r}")
+        self.solver = solver                 # "numpy": the same solves without autograd (fast); "torch": the original code (reference)
         self.p = dict(w_line=w_line, w_conf=w_conf, w_smooth=w_smooth, w_dvc=w_dvc, w_rect=w_rect,
                       w_anchor=w_anchor, c_blend=c_blend, iters=iters, max_rois=max_rois, max_lines=max_lines,
                       roi_min_radius=roi_min_radius, content_aware=content_aware, step_deg=step_deg)
@@ -295,6 +484,10 @@ class MaDCoWWarper:
         lam0, phi0 = _lp_from_dirs(mid)
         theta = np.arccos(np.clip(mid[2], -1, 1))
         t0 = _stereo(mid[None])[0]
+        if self.solver == "numpy":
+            return self._roi_projection_np(inr, np.asarray(w_t, np.float64), np.asarray(cos_t, np.float64), np.asarray(sg_t, np.float64),
+                                           np.array([lam0, phi0, 1.0 / np.cos(theta / 2) ** 2, 0.0, t0[0], t0[1]], np.float64))
+        import torch
         prm = torch.tensor([lam0, phi0, 1.0 / np.cos(theta / 2) ** 2, 0.0, t0[0], t0[1]], dtype=torch.float64, requires_grad=True)
         Vd = torch.tensor(self.V_dir, dtype=torch.float64)
         inr_t = torch.tensor(inr)
@@ -323,16 +516,54 @@ class MaDCoWWarper:
         with torch.no_grad():
             return T_of(prm).numpy()
 
+    def _roi_T_np(self, prm, grad_T=None):
+        """T_of of _roi_projection in numpy. With grad_T (dE/dT, same shape as T): also dE/dprm."""
+        lam, phi, a, b, tx, ty = prm
+        Vd = self.V_dir
+        sl, cl, sp, cp = np.sin(lam), np.cos(lam), np.sin(phi), np.cos(phi)
+        z = np.array([cp * sl, sp, cp * cl]); x = np.array([cl, 0.0, -sl]); y = np.cross(z, x)
+        sz = (Vd * z).sum(-1); pz = np.maximum(sz, 1e-3)
+        sx = (Vd * x).sum(-1); sy = (Vd * y).sum(-1)
+        px = sx / pz; py = sy / pz
+        T = np.stack([a * px + b * py + tx, -b * px + a * py + ty], -1)
+        if grad_T is None:
+            return T
+        g0, g1 = grad_T[..., 0], grad_T[..., 1]
+        gpx = a * g0 - b * g1; gpy = b * g0 + a * g1
+        g_sz = np.where(sz >= 1e-3, -(gpx * sx + gpy * sy) / pz ** 2, 0.0)
+        gx = ((gpx / pz)[..., None] * Vd).sum((0, 1)); gy = ((gpy / pz)[..., None] * Vd).sum((0, 1)); gz = (g_sz[..., None] * Vd).sum((0, 1))
+        gz = gz + np.cross(x, gy); gx = gx + np.cross(gy, z)                    # y = z x x
+        g_lam = gz @ np.array([cp * cl, 0.0, -cp * sl]) + gx @ np.array([-sl, 0.0, -cl])
+        g_phi = gz @ np.array([-sp * sl, cp, -sp * cl])
+        return T, np.array([g_lam, g_phi, (g0 * px + g1 * py).sum(), (g0 * py - g1 * px).sum(), g0.sum(), g1.sum()])
+
+    def _roi_projection_np(self, inr, w, cosphi, sg, prm0):
+        """_roi_projection's solve without autograd: the same energy, its gradient written out, the same L-BFGS (numpy)."""
+        a0 = inr[:-1, :-1].astype(int) + inr[:-1, 1:].astype(int) + inr[1:, :-1].astype(int)
+        bq = (a0 > 0) & (a0 < 3)
+        m = inr[..., None]
+
+        def fg(prm):
+            T = self._roi_T_np(prm)
+            e, G = _conformal_np(np.where(m, T, sg), w, cosphi, rows=bq)
+            return e, self._roi_T_np(prm, np.where(m, G, 0.0))[1]
+        return self._roi_T_np(_lbfgs_np(fg, prm0, 60))
+
     # ------------------------------------------------------------------ per-frame solve
     def prepare(self, img: np.ndarray) -> "MaDCoWWarper":
         t0 = time.perf_counter()
         lines, roi_v, wv, r8, rois = self._content(img)
         t1 = time.perf_counter()
-        torch.set_num_threads(max(1, torch.get_num_threads()))
         sg = self.V_sg
-        w_t = torch.tensor(wv, dtype=torch.float64)
-        cos_t = torch.tensor(np.cos(self.V_phi), dtype=torch.float64)
-        sg_t = torch.tensor(sg, dtype=torch.float64)
+        use_np = self.solver == "numpy"
+        if use_np:                               # no torch at all on this path
+            w_t, cos_t, sg_t = wv.astype(np.float64), np.cos(self.V_phi).astype(np.float64), sg.astype(np.float64)
+        else:
+            import torch
+            torch.set_num_threads(max(1, torch.get_num_threads()))
+            w_t = torch.tensor(wv, dtype=torch.float64)
+            cos_t = torch.tensor(np.cos(self.V_phi), dtype=torch.float64)
+            sg_t = torch.tensor(sg, dtype=torch.float64)
         Ts = [self._roi_projection(inr, w_t, cos_t, sg_t) for inr in roi_v]
         t2 = time.perf_counter()
         # Eqs. 7-8: initial mapping = blend of the ROI projections and the stereographic projection
@@ -348,7 +579,6 @@ class MaDCoWWarper:
             init = acc / k + (1 - asum / k)[..., None] * sg
             for T, inr in zip(Ts, roi_v):
                 init[inr] = T[inr]
-        P = torch.tensor(init, dtype=torch.float64, requires_grad=True)
         # line terms: sample 12 points along each great-circle arc
         L_idx, L_w, L_se = [], [], []
         for a, b, _ in lines:
@@ -362,54 +592,122 @@ class MaDCoWWarper:
         if self.mode == "rect":
             for side, (lam, phi) in self.border_lp.items():
                 rect_terms[side] = self._bilinear(lam, phi)
-        params = [P]
+        sides0 = None
         if self.mode == "rect":
             ext = {s: _stereo(self._sensor_xy_to_dir(self.border[s])) for s in self.border}
-            sides = torch.tensor([ext["left"][:, 0].mean(), ext["right"][:, 0].mean(), ext["top"][:, 1].mean(),
-                                  ext["bottom"][:, 1].mean()], dtype=torch.float64, requires_grad=True)
-            params.append(sides)
-        anc = torch.tensor(self.anchor); sg_anc = sg_t[anc]
-        roi_t = [(torch.tensor(inr), torch.tensor(T[inr])) for T, inr in zip(Ts, roi_v)]
-        L_idx_t = torch.tensor(np.stack(L_idx)) if L_idx else None          # (nL, 12, 4)
-        L_w_t = torch.tensor(np.stack(L_w)) if L_w else None
-        R_t = {s: (torch.tensor(i), torch.tensor(w_)) for s, (i, w_) in rect_terms.items()}
+            sides0 = np.array([ext["left"][:, 0].mean(), ext["right"][:, 0].mean(), ext["top"][:, 1].mean(), ext["bottom"][:, 1].mean()], np.float64)
         pr = self.p
-        R90 = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.float64)
-
-        def energy():
-            flat = P.reshape(-1, 2)
-            e = pr["w_conf"] * self._conformal(P, w_t, cos_t) + pr["w_smooth"] * self._smooth(P, w_t, cos_t)
-            for inr_t, T_t in roi_t:
-                e = e + pr["w_dvc"] * ((P[inr_t] - T_t) ** 2).sum()
-            if L_idx_t is not None:                                         # Eq. 4-5, all lines at once
-                q = (flat[L_idx_t] * L_w_t[..., None]).sum(-2)              # (nL, 12, 2) points on each line
-                dvec = q[:, -1] - q[:, 0]
-                n = dvec / dvec.norm(dim=-1, keepdim=True).clamp_min(1e-9) @ R90.T
-                e = e + pr["w_line"] * ((((q - q[:, :1]) * n[:, None]).sum(-1)) ** 2).sum()
-            e = e + pr["w_anchor"] * ((P[anc] - sg_anc) ** 2).sum()
-            if self.mode == "rect":
-                for side, (i, w_) in R_t.items():
-                    q = (flat[i] * w_[..., None]).sum(-2)
-                    k, c = {"left": (0, 0), "right": (1, 0), "top": (2, 1), "bottom": (3, 1)}[side]
-                    e = e + pr["w_rect"] * ((q[:, c] - sides[k]) ** 2).sum()
-            return e * scale                    # constant factor: numerics only, the weights' balance is unchanged
-
         scale = 1.0 / self.step ** 2
-        opt = torch.optim.LBFGS(params, lr=1, max_iter=pr["iters"], line_search_fn="strong_wolfe")
+        if use_np:
+            wv64, cos64 = w_t, cos_t
+            shape, nP, N = init.shape, init.size, init.shape[0] * init.shape[1]
+            rect = self.mode == "rect"
+            roi_n = [(inr, T[inr]) for T, inr in zip(Ts, roi_v)]
+            Li, Lw = (np.stack(L_idx), np.stack(L_w)) if L_idx else (None, None)
+            R_n = [(i, w_, *{"left": (0, 0), "right": (1, 0), "top": (2, 1), "bottom": (3, 1)}[side]) for side, (i, w_) in rect_terms.items()]
+            anc_n, sg_anc_n = self.anchor, sg[self.anchor]
 
-        def closure():
-            opt.zero_grad()
-            e = energy()
-            e.backward()
-            return e
-        with torch.no_grad():
-            e0 = float(energy())
-        opt.step(closure)
-        with torch.no_grad():
-            e1 = float(energy())
-        t3 = time.perf_counter()
-        self._P = P.detach().numpy()
-        self._sides = sides.detach().numpy() if self.mode == "rect" else None
+            def fg(xv):
+                """energy() above and its gradient, for the parameters [P, sides] as one vector."""
+                Pn = xv[:nP].reshape(shape)
+                flat = Pn.reshape(-1, 2)
+                ec, Gc = _conformal_np(Pn, wv64, cos64)
+                es, Gs = _smooth_np(Pn, wv64, cos64)
+                e = pr["w_conf"] * ec + pr["w_smooth"] * es
+                G = pr["w_conf"] * Gc + pr["w_smooth"] * Gs
+                Gf = G.reshape(-1, 2)
+                for inr_, T_ in roi_n:
+                    dd = Pn[inr_] - T_
+                    e = e + pr["w_dvc"] * float((dd ** 2).sum())
+                    G[inr_] += 2 * pr["w_dvc"] * dd
+                if Li is not None:
+                    q = (flat[Li] * Lw[..., None]).sum(-2)
+                    dvec = q[:, -1] - q[:, 0]
+                    nr = np.sqrt((dvec ** 2).sum(-1, keepdims=True))
+                    nc = np.maximum(nr, 1e-9)
+                    tv_ = dvec / nc
+                    n = np.stack([-tv_[:, 1], tv_[:, 0]], 1)                 # tv_ @ R90.T
+                    rel = q - q[:, :1]
+                    res = (rel * n[:, None]).sum(-1)
+                    e = e + pr["w_line"] * float((res ** 2).sum())
+                    dr = 2 * pr["w_line"] * res
+                    gq = dr[..., None] * n[:, None]
+                    gq[:, 0] -= gq.sum(1)
+                    gn = (dr[..., None] * rel).sum(1)
+                    gt = np.stack([gn[:, 1], -gn[:, 0]], 1)
+                    gd = np.where(nr >= 1e-9, (gt - tv_ * (tv_ * gt).sum(-1, keepdims=True)) / nc, gt / nc)
+                    gq[:, -1] += gd; gq[:, 0] -= gd
+                    Gf += _scatter2(N, np.broadcast_to(Li, Lw.shape), gq[..., None, :] * Lw[..., None])
+                da = Pn[anc_n] - sg_anc_n
+                e = e + pr["w_anchor"] * float((da ** 2).sum())
+                G[anc_n] += 2 * pr["w_anchor"] * da
+                gs = np.zeros(4)
+                if rect:
+                    sd = xv[nP:]
+                    for i, w_, k, c in R_n:
+                        q = (flat[i] * w_[..., None]).sum(-2)
+                        r_ = q[:, c] - sd[k]
+                        e = e + pr["w_rect"] * float((r_ ** 2).sum())
+                        gr = 2 * pr["w_rect"] * r_
+                        gq = np.zeros(q.shape); gq[:, c] = gr
+                        Gf += _scatter2(N, i, gq[:, None, :] * w_[..., None])
+                        gs[k] -= gr.sum()
+                gvec = np.concatenate([G.ravel(), gs]) if rect else G.ravel().copy()
+                return e * scale, gvec * scale
+
+            x0 = np.concatenate([init.ravel(), sides0]) if rect else init.ravel().astype(np.float64)
+            e0 = float(fg(x0)[0])
+            xs_ = _lbfgs_np(fg, x0, pr["iters"])
+            e1 = float(fg(xs_)[0])
+            t3 = time.perf_counter()
+            self._P = xs_[:nP].reshape(shape).copy()
+            self._sides = xs_[nP:].copy() if rect else None
+        else:
+            P = torch.tensor(init, dtype=torch.float64, requires_grad=True)
+            params = [P]
+            if self.mode == "rect":
+                sides = torch.tensor(sides0, dtype=torch.float64, requires_grad=True)
+                params.append(sides)
+            anc = torch.tensor(self.anchor); sg_anc = sg_t[anc]
+            roi_t = [(torch.tensor(inr), torch.tensor(T[inr])) for T, inr in zip(Ts, roi_v)]
+            L_idx_t = torch.tensor(np.stack(L_idx)) if L_idx else None          # (nL, 12, 4)
+            L_w_t = torch.tensor(np.stack(L_w)) if L_w else None
+            R_t = {s: (torch.tensor(i), torch.tensor(w_)) for s, (i, w_) in rect_terms.items()}
+            R90 = torch.tensor([[0.0, -1.0], [1.0, 0.0]], dtype=torch.float64)
+
+            def energy():
+                flat = P.reshape(-1, 2)
+                e = pr["w_conf"] * self._conformal(P, w_t, cos_t) + pr["w_smooth"] * self._smooth(P, w_t, cos_t)
+                for inr_t, T_t in roi_t:
+                    e = e + pr["w_dvc"] * ((P[inr_t] - T_t) ** 2).sum()
+                if L_idx_t is not None:                                         # Eq. 4-5, all lines at once
+                    q = (flat[L_idx_t] * L_w_t[..., None]).sum(-2)              # (nL, 12, 2) points on each line
+                    dvec = q[:, -1] - q[:, 0]
+                    n = dvec / dvec.norm(dim=-1, keepdim=True).clamp_min(1e-9) @ R90.T
+                    e = e + pr["w_line"] * ((((q - q[:, :1]) * n[:, None]).sum(-1)) ** 2).sum()
+                e = e + pr["w_anchor"] * ((P[anc] - sg_anc) ** 2).sum()
+                if self.mode == "rect":
+                    for side, (i, w_) in R_t.items():
+                        q = (flat[i] * w_[..., None]).sum(-2)
+                        k, c = {"left": (0, 0), "right": (1, 0), "top": (2, 1), "bottom": (3, 1)}[side]
+                        e = e + pr["w_rect"] * ((q[:, c] - sides[k]) ** 2).sum()
+                return e * scale                    # constant factor: numerics only, the weights' balance is unchanged
+
+            opt = torch.optim.LBFGS(params, lr=1, max_iter=pr["iters"], line_search_fn="strong_wolfe")
+
+            def closure():
+                opt.zero_grad()
+                e = energy()
+                e.backward()
+                return e
+            with torch.no_grad():
+                e0 = float(energy())
+            opt.step(closure)
+            with torch.no_grad():
+                e1 = float(energy())
+            t3 = time.perf_counter()
+            self._P = P.detach().numpy()
+            self._sides = sides.detach().numpy() if self.mode == "rect" else None
         self._build_maps()
         t4 = time.perf_counter()
         self.lines, self.roi_vertices, self.rois_rect = lines, roi_v, rois
