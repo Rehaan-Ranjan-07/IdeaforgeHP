@@ -83,18 +83,27 @@ def main():
         raise SystemExit(f"no GeoTIFF under {config.MAP}")
     log(f"preprocess start: {len(maps)} map file(s), {sum(os.path.getsize(m) for m in maps) / 2**30:.1f} GB, data root {config.DATA_ROOT}")
     secs = {}
-    secs["pyramid"] = step("pyramid", [py, "-m", "map_prep.q00_pyramid"], os.path.join(PRE, "samf"))
-    secs["tiles_samf"] = step("tiles SAMF", [py, "-m", "map_prep.q02_tiles", *TILE_FLAGS], os.path.join(PRE, "samf"))
-    secs["tiles_cfga"] = step("tiles Config A", [py, "-m", "map_prep.run_with_configA", "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, "cfga"))
-    secs["whiten"] = step("whitening", [py, "-m", "map_prep.learn_whiten", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
-                                        "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
-                          os.path.join(PRE, "whiten"))
+    log(f"low-altitude pipeline: {config.LOW_ALT_PIPELINE}")
+    if config.LOW_ALT_PIPELINE == "low_alt_blocks":
+        # its two whitened tile indexes (D1, Config A) and nothing else: pipelines/low_alt_blocks/prep_index.py. The data root is passed on
+        # because env_for strips GEOLOC_*.
+        secs["low_alt_blocks"] = step("low-altitude blocks indexes", [py, "-m", "pipelines.low_alt_blocks.prep_index"],
+                                      os.path.join(PRE, "low_alt_blocks"), extra_env={"GEOLOC_DATA_ROOT": config.DATA_ROOT})
+    else:
+        secs["pyramid"] = step("pyramid", [py, "-m", "map_prep.q00_pyramid"], os.path.join(PRE, "samf"))
+        secs["tiles_samf"] = step("tiles SAMF", [py, "-m", "map_prep.q02_tiles", *TILE_FLAGS], os.path.join(PRE, "samf"))
+        secs["tiles_cfga"] = step("tiles Config A", [py, "-m", "map_prep.run_with_configA", "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, "cfga"))
+        secs["whiten"] = step("whitening", [py, "-m", "map_prep.learn_whiten", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
+                                            "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
+                              os.path.join(PRE, "whiten"))
     # high-altitude map preparation: it reads the data root from common.config, which env_for strips of GEOLOC_* (so pass it on)
     secs["highalt_map"] = step("high-altitude map", [py, "-m", "map_prep.highalt_prep"], os.path.join(PRE, "highalt"),
                                extra_env={"GEOLOC_DATA_ROOT": config.DATA_ROOT})
-    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "highalt")}
+    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "low_alt_blocks", "highalt")}
+    tiles = os.path.join(PRE, "samf", "tiles")
     man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
-               seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))))
+               low_alt_pipeline=config.LOW_ALT_PIPELINE, seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()),
+               levels=len(os.listdir(tiles)) if os.path.isdir(tiles) else 0)
     with open(os.path.join(PRE, "map_manifest.json"), "w") as fh:
         json.dump(man, fh, indent=1)
     log(f"preprocess done: {man['total_bytes'] / 2**30:.2f} GB, {sum(secs.values()) / 60:.1f} min")

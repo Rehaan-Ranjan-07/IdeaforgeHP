@@ -19,6 +19,7 @@ No imagery of the evaluation region from any source other than the organisers' m
 |---|---|---|---|
 | SAMF (Swin-T + DSEM + MARM + NetVLAD, `samf/samf_best_model.pth`) | **shipped** | the team's `samf` branch | **TO CONFIRM** |
 | DINOv2 ViT-B/14 backbone (`torch/hub/`) | **shipped** | Meta, torch hub | **TO CONFIRM** (code Apache-2.0 per the repo; weights licence to be checked) |
+| SAMF-D1: DINOv2-B/14 + DSEM + MARM + NetVLAD (`samf_d1/best_model.pth`), only for the optional `low_alt_blocks` pipeline | **shipped** only if `LOW_ALT_PIPELINE = "low_alt_blocks"` | the team's `samf-dinov2` branch (code in `code/pipelines/low_alt_blocks/samf_cfog/samf/`) | **TO CONFIRM** (same training data as the rows above, and the DINOv2 row) |
 | Config A: DINOv2 + LoRA + SALAD head (`configA/ckpt_best.pth`) | **shipped** | our fine-tune of the DINOv2 backbone on the training sets above | depends on the rows above: **TO CONFIRM** |
 | Restormer architecture | **shipped** (code) | Zamir et al., CVPR 2022, MIT licence (text in `licenses/`) | MIT; the licence text does not mention pretrained weights |
 | Restormer thermal weights (`thermal/restormer_thermal_merged.pth`) | **shipped** | our own thermal fine-tune (validation 32.56 dB) | **TO CONFIRM**: starting weights and licence |
@@ -34,9 +35,10 @@ Weight paths above are relative to the models folder (`/data/models` at run time
 | The 14 weights, the 14 means and spreads and the cut (0.4803) of the answer rule `frozen_R2na_x3.json` | the Mumbai development set, with a seeded 5 km start-point offset | fitted once, frozen; scored on newD1 afterwards |
 | Pipeline settings in the constants file (candidate counts, CFOG margin/scale, dedupe, flat-field, matcher thresholds, 10-candidate matcher check) | chosen on development data over earlier experiments; **newD1 was also looked at while some of them were chosen** (see the experiment log) | declared as such; no per-image adaptation |
 | Retrieval model weights | see section 2 | trained on the datasets above |
+| `low_alt_blocks` settings (`code/pipelines/low_alt_blocks/constants.json`): 50 places, 0.4 window margin, heading +-12 deg and scale +-12 % ranges, 5 x 5 blocks, 8.5 s check budget; the answer threshold log10(50 / (1/3)) is derived from the scoring rule | chosen while the pipeline was built on Dahisar and Pokaran development frames (the window margin was set by looking at Dahisar) | only used when that pipeline is selected; declared as such |
 
 ## 4. Learned from the released map inside preprocessing (allowed)
-PCA whitening of the SAMF and Config A tile embeddings (`whiten/` in the map-preprocessing output), learned from the two tile banks of the released map. Nothing else is trained or fitted on the map.
+PCA whitening of the SAMF and Config A tile embeddings (`whiten/` in the map-preprocessing output), learned from the two tile banks of the released map. With the optional `low_alt_blocks` pipeline selected, instead: PCA whitening of its SAMF-D1 and Config A tile indexes (`low_alt_blocks/index_*/whiten.npz`), learned from a seeded random 40,000 of each model's own map tiles per tile size. Nothing else is trained or fitted on the map.
 
 ## 5. Python packages
 Exact versions are pinned in `docker/jetson/` (`Dockerfile` for torch, torchvision, numpy and OpenCV; `requirements.txt` for the rest; the Jetson uses NVIDIA's JetPack PyTorch build). Licences of the packages: **TO CONFIRM** (all are standard open-source libraries; not yet audited).

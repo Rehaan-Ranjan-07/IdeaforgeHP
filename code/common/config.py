@@ -42,3 +42,11 @@ SEARCH_RADIUS_M = 5000.0      # the true position is within 5 km of (lat_sc, lon
 # Altitude split between the two pipelines. `alt` is the UAV altitude above the take-off point, metres.
 # alt < ALT_SPLIT_M goes to the low-altitude pipeline, alt >= ALT_SPLIT_M to the high-altitude one.
 ALT_SPLIT_M = 1000.0
+
+# Which low-altitude pipeline serves alt < ALT_SPLIT_M, and which one code/preprocess prepares the map for (only that one):
+#   "low_alt"         retrieval + CFOG rerank + MINIMA-ELoFTR + frozen R2na_x3 rule (pipelines/low_alt, the validated default)
+#   "low_alt_blocks"  SAMF-D1 + Config A retrieval, CFOG check of 50 places, block-evidence answer rule (pipelines/low_alt_blocks)
+# The evaluation sets no environment, so the default below is what runs there; GEOLOC_LOW_ALT_PIPELINE overrides it for our own tests.
+# No check here: code/run imports this before READY. An unknown name fails to import in common.pipelines, and that band answers no_match.
+LOW_ALT_PIPELINES = ("low_alt", "low_alt_blocks")
+LOW_ALT_PIPELINE = os.environ.get("GEOLOC_LOW_ALT_PIPELINE", "low_alt")

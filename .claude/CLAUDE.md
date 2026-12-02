@@ -120,6 +120,8 @@ code/
   map_prep/             map preprocessing (low-alt: pyramid, tile banks, whitening; high-alt: hashed map copies)
   retrieval/            embedders shared by map_prep and the pipelines (SAMF, Config A, whitening)
   pipelines/low_alt/    alt < 1000 m: retrieval + CFOG rerank + MINIMA-ELoFTR + frozen answer rule (built first)
+  pipelines/low_alt_blocks/  optional alt < 1000 m alternative, off by default (common.config.LOW_ALT_PIPELINE): SAMF-D1 + Config A
+                        retrieval, CFOG check of 50 places, block-evidence rule; its own vendored code in samf_cfog/ (see its README)
   pipelines/high_alt/   alt >= 1000 m: sobel3 / tile-consensus / sigma pipeline (after low_alt)
   third_party/          vendored code with VENDORED.md (licence status in docs/low_alt)
 ```
