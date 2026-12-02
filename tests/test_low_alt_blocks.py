@@ -111,6 +111,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.c["pipe"], RESEARCH_PIPE)
 
     def test_model_files_and_folders(self):
+        self.assertEqual(self.c["models"]["samf_ckpt"], "samf/best_model.pth")                     # D1, beside low_alt's samf_best_model.pth
         self.assertEqual(self.c["models"]["configa_ckpt"], "configA/ckpt_best.pth")              # the same file pipelines/low_alt loads
         self.assertEqual(self.c["models"]["restormer_ckpt"], "thermal/restormer_thermal_merged.pth")
         self.assertEqual(set(self.c["preprocess"]["index"]), {"d1", "configa"})

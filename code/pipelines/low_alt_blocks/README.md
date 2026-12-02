@@ -48,7 +48,7 @@ environment).
 
 | file | size | notes |
 |---|---|---|
-| `samf_d1/best_model.pth` | ~571 MB | SAMF-D1 checkpoint. **New**: not the same file as `samf/samf_best_model.pth` |
+| `samf/best_model.pth` | 599 MB (598,910,745 bytes) | SAMF-D1 checkpoint. **New**: next to, and not the same file as, `low_alt`'s `samf/samf_best_model.pth` |
 | `configA/ckpt_best.pth` | 9.4 MB | shared with `pipelines/low_alt` (md5 `a3d23526d9aa10d770b64cebbe7c7162`, same as the research branch's) |
 | `thermal/restormer_thermal_merged.pth` | ~100 MB | shared with `pipelines/low_alt` |
 | `torch/hub/` | | DINOv2 ViT-B/14 repo and weights for Config A, shared with `pipelines/low_alt` (`TORCH_HOME`) |

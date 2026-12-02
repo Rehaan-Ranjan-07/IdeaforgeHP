@@ -19,7 +19,7 @@ No imagery of the evaluation region from any source other than the organisers' m
 |---|---|---|---|
 | SAMF (Swin-T + DSEM + MARM + NetVLAD, `samf/samf_best_model.pth`) | **shipped** | the team's `samf` branch | **TO CONFIRM** |
 | DINOv2 ViT-B/14 backbone (`torch/hub/`) | **shipped** | Meta, torch hub | **TO CONFIRM** (code Apache-2.0 per the repo; weights licence to be checked) |
-| SAMF-D1: DINOv2-B/14 + DSEM + MARM + NetVLAD (`samf_d1/best_model.pth`), only for the optional `low_alt_blocks` pipeline | **shipped** only if `LOW_ALT_PIPELINE = "low_alt_blocks"` | the team's `samf-dinov2` branch (code in `code/pipelines/low_alt_blocks/samf_cfog/samf/`) | **TO CONFIRM** (same training data as the rows above, and the DINOv2 row) |
+| SAMF-D1: DINOv2-B/14 + DSEM + MARM + NetVLAD (`samf/best_model.pth`), only for the optional `low_alt_blocks` pipeline | **shipped** only if `LOW_ALT_PIPELINE = "low_alt_blocks"` | the team's `samf-dinov2` branch (code in `code/pipelines/low_alt_blocks/samf_cfog/samf/`) | **TO CONFIRM** (same training data as the rows above, and the DINOv2 row) |
 | Config A: DINOv2 + LoRA + SALAD head (`configA/ckpt_best.pth`) | **shipped** | our fine-tune of the DINOv2 backbone on the training sets above | depends on the rows above: **TO CONFIRM** |
 | Restormer architecture | **shipped** (code) | Zamir et al., CVPR 2022, MIT licence (text in `licenses/`) | MIT; the licence text does not mention pretrained weights |
 | Restormer thermal weights (`thermal/restormer_thermal_merged.pth`) | **shipped** | our own thermal fine-tune (validation 32.56 dB) | **TO CONFIRM**: starting weights and licence |

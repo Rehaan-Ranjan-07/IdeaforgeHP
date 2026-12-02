@@ -24,7 +24,7 @@
     "check_search": "climb"
   },
   "models": {
-    "samf_ckpt": "samf_d1/best_model.pth",
+    "samf_ckpt": "samf/best_model.pth",
     "configa_ckpt": "configA/ckpt_best.pth",
     "restormer_ckpt": "thermal/restormer_thermal_merged.pth",
     "torch_home": "torch"
