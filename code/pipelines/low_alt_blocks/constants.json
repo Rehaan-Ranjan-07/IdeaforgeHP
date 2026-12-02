@@ -31,11 +31,15 @@
   },
   "preprocess": {
     "dir": "low_alt_blocks",
+    "maps_dir": "low_alt_blocks/maps",
+    "maps_json": "low_alt_blocks/maps.json",
+    "overviews": [2, 4, 8, 16, 32, 64],
+    "gpu_duty": 0.33,
     "index_raw": {"d1": "low_alt_blocks/raw_d1", "configa": "low_alt_blocks/raw_configa"},
     "index": {"d1": "low_alt_blocks/index_d1", "configa": "low_alt_blocks/index_configa"},
     "keep_raw": false,
     "max_size_m": 640.0,
-    "threads": 4,
+    "threads": 2,
     "chunk": 256,
     "shard_every": 40
   }

@@ -116,6 +116,8 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.c["models"]["restormer_ckpt"], "thermal/restormer_thermal_merged.pth")
         self.assertEqual(set(self.c["preprocess"]["index"]), {"d1", "configa"})
         self.assertEqual(self.c["preprocess"]["max_size_m"], 640.0)                                # final_pipeline.py index default
+        self.assertEqual(self.c["preprocess"]["overviews"], [2, 4, 8, 16, 32, 64])                # the research prep/overviews.py LEVELS
+        self.assertTrue(0.05 <= self.c["preprocess"]["gpu_duty"] <= 1.0)                         # pacing: time only, never an embedding
         for d in list(self.c["preprocess"]["index"].values()) + list(self.c["preprocess"]["index_raw"].values()):
             self.assertTrue(d.startswith(self.c["preprocess"]["dir"] + "/"), d)
 

@@ -72,9 +72,7 @@ class Localizer:
         offline_env(c)
         from pipelines.low_alt_blocks.samf_cfog.pipeline.locate import Locator
         from pipelines.low_alt_blocks.samf_cfog.pipeline.settings import PipeConfig
-        maps = S.map_files(config.MAP)
-        if not maps:
-            raise FileNotFoundError(f"no GeoTIFF under {config.MAP}")
+        maps = self.map_vrts(c)
         for name, path in (("D1", "index_dir"), ("Config A", "index_configa")):
             d = pipe_settings(c)[path]
             if not os.path.exists(os.path.join(d, "whitened.json")):     # whitened index: nothing raw is loaded, nothing is learned here
@@ -86,6 +84,23 @@ class Localizer:
         if os.environ.get("GEOLOC_WARMUP", "1") != "0":
             self._warmup()
         return self
+
+    @staticmethod
+    def map_vrts(c):
+        """The map as prep_index.py left it: one VRT per map file with average overviews beside it, in map order (maps.json). The research
+        runs read the map through such overviews; without them the area-averaged reads differ and are many times slower, so a missing or
+        stale list is an error (this band then answers no_match)."""
+        path = os.path.join(config.PREPROCESS, c["preprocess"]["maps_json"])
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{path} missing (run code/preprocess with LOW_ALT_PIPELINE = 'low_alt_blocks')")
+        with open(path) as fh:
+            m = json.load(fh)
+        if m["sources"] != S.map_files(config.MAP):
+            raise RuntimeError(f"{path} was built for other map files: {m['sources']}")
+        missing = [v for v in m["maps"] if not (os.path.exists(v) and os.path.exists(v + ".ovr"))]
+        if missing:
+            raise FileNotFoundError(f"map VRT or its overviews missing: {missing}")
+        return m["maps"]
 
     def _warmup(self):
         """Each embedder once on blank images at its input size (CUDA / cuDNN initialisation before READY). The embedders keep no state."""
