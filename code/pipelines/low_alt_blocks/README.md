@@ -74,6 +74,8 @@ Then for D1 and Config A, each step in its own process:
    (`gpu_duty` 0.33: after each GPU batch of 64 it rests twice as long as it worked, with 2 map-reading threads; the idea of `pipelines/high_alt/ppt/pace.py`): on the Orin NX in
    15 W mode the unpaced embedding loop reset the board. Pacing changes the time only, never an embedding; 1.0 turns it off.
 2. **whiten**: per size, mean + top 1024 PCA directions from a seeded random 40,000 of the model's own tiles, cached in the raw index
+   (the eigendecomposition falls back to the CPU where torch's CUDA linear algebra does not load, as in the Jetson image: same PCA,
+   an eigenvector may flip sign, which changes no cosine)
 3. **export**: the whitened 1024-d fp16 embeddings + each size's mean and projection -> `/data/preprocess/low_alt_blocks/index_<model>/`
    (what serve loads; the format of the branch's `export_whitened.py`), then the raw index is removed (`keep_raw: false`)
 

@@ -198,12 +198,34 @@ def _cached(pc):
     return PipeConfig.load(None, **dict(pc.__dict__, whiten_cache=os.path.join(pc.index_dir, f"whiten_d{pc.whiten_dim}.npz")))
 
 
+def _eigh_cpu_fallback(torch):
+    """torch.linalg.eigh (and svd) on the CPU when the CUDA one cannot run. In the Jetson image torch's CUDA linear-algebra library does not load
+    (undefined symbol cusolverDnXsyevBatched_bufferSize in libcusolver.so.11), so locate.Index._learn's eigh of the covariance fails there.
+    The covariance itself is still summed on the GPU; only its eigendecomposition moves, and the result is moved back. The same PCA: an
+    eigenvector may change sign, which changes no cosine (index and queries share the one projection). Whitening step only, not serve."""
+    def wrap(name):
+        f = getattr(torch.linalg, name)
+
+        def safe(A, *args, **kw):
+            try:
+                return f(A, *args, **kw)
+            except RuntimeError as exc:
+                if A.device.type != "cuda":
+                    raise
+                print(f"{name} on the CPU (CUDA {name} unavailable: {str(exc)[:120]})", file=sys.stderr, flush=True)
+                return tuple(t.to(A.device) for t in f(A.cpu(), *args, **kw))
+        setattr(torch.linalg, name, safe)
+    for name in ("eigh", "svd"):      # _learn uses eigh (sample >= dim, every case here) or svd (fewer tiles than dimensions)
+        wrap(name)
+
+
 def whiten(cfg_path):
     """One model's whitening, learned and cached in the raw index by loading it (the branch's `whiten` command), one size at a time."""
     import torch
     from pipelines.low_alt_blocks.samf_cfog.pipeline.locate import Index
     from pipelines.low_alt_blocks.samf_cfog.pipeline.settings import PipeConfig
     pc = _cached(PipeConfig.load(cfg_path))
+    _eigh_cpu_fallback(torch)
     for L, view, _ in _size_views(pc):
         idx = Index(view, pc)
         del idx
