@@ -1,12 +1,8 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/mapprep/learn_whiten.py; changed: code/ (two levels up) on sys.path; geoloc -> low_alt.
-"""PCA_ADOPTION_PLAN.md Step 2: learn (mu, W) per model, per tile level, from the existing
-tiles/Lxx.npz banks. No re-embedding -- this only reads the tile embeddings already on disk.
+"""Learn whitening (mu, W) per model and tile level from the existing tiles/Lxx.npz embeddings.
 
     python learn_whiten.py --tiles samf <samf tiles dir> --tiles cfga <cfga tiles dir> --out <whiten dir>
 
-Writes <out>/<prefix>_L<nn>.npz (mu, W) for every level with >= whiten.MIN_TILES_FOR_WHITEN
-tiles; levels below that count are skipped (reported, not written) -- q04_vote_cfog.py's
-GEOLOC_WHITEN_DIR support falls back to the raw embedding for any level with no file.
+Levels with fewer than whiten.MIN_TILES_FOR_WHITEN tiles are skipped and stay raw downstream.
 """
 import argparse
 import hashlib
@@ -15,7 +11,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))   # code/, where the low_alt package lives
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))   # code/
 from low_alt.whiten import MIN_TILES_FOR_WHITEN, N_DIRECTIONS, fit_whiten, save_whiten
 
 
@@ -28,8 +24,7 @@ def sha256_file(path):
 
 
 def level_files(tiles_dir):
-    """Sorted list of (level_name, path) for Lxx.npz files in tiles_dir, ascending by name
-    (L00, L01, ...) -- the ladder's own ascending-footprint order."""
+    """Sorted (level_name, path) for the Lxx.npz files in tiles_dir, in ascending footprint order."""
     names = sorted(f for f in os.listdir(tiles_dir) if f.endswith(".npz"))
     return [(os.path.splitext(f)[0], os.path.join(tiles_dir, f)) for f in names]
 

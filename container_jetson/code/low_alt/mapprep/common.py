@@ -1,43 +1,21 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/mapprep/common.py; changed: REPO_CODE = code/ (two levels up: mapprep/ now lives in
-# low_alt/); imports geoloc.* -> low_alt.*.
 """Shared paths and the metadata adapter for the SAMF evaluation.
 
-The pipeline code is imported from ../low_alt. Data, map and weights are not
-in git: set the environment variables below for your machine. Everything the
-scripts write goes to SAMF_EVAL_OUT (default ../outputs, which .gitignore
-keeps out of git).
-
-Two dataset layouts are read:
-
-- SPEC layout (kit/interface/metadata.schema.json), used by the organisers'
-  d1 and newD1: set SAMF_EVAL_META to that metadata.csv. Columns filename,
-  lat_sc/lon_sc (search centre), lat_gtruth/lon_gtruth (truth), alt, yaw,
-  pitch, roll, cam_*.
-- the older mideval layout (in_dev/metadata.csv + camera.json + truth.csv
-  under SAMF_EVAL_DATA): used when SAMF_EVAL_META is not set.
-
-Nothing about the map is typed in here. SAMF_EVAL_MAP_DIR is scanned for
-GeoTIFFs; scenes are ordered newest DateOfPass first (from BAND_META.txt,
-when present), and the working projection is read from the first scene.
-
-Ground truth is read only by truth(); it is used to label hits and score,
-never to rank. The search circle is centred on priors().
+Data, map and weights are not in git; configure them via environment variables.
+Two metadata layouts: SPEC (SAMF_EVAL_META set) or the older mideval layout
+(in_dev/ under SAMF_EVAL_DATA). Ground truth is read only by truth(), for scoring.
 
 Environment variables:
-  SAMF_EVAL_META         SPEC metadata.csv (unset: old in_dev layout)
-  SAMF_EVAL_IMAGES       folder of the UAV images
-  SAMF_EVAL_MAP_DIR      folder holding the map GeoTIFFs (any depth)
-  SAMF_EVAL_MODELS       samf_best_model.pth, tad_x2_epoch13.pth
-  SAMF_EVAL_OUT          output folder
-  SAMF_EVAL_N_LEVELS     tile levels from 160 m up, x1.41 apart (default 6 = up to 905 m)
-  SAMF_EVAL_RADIUS_M     search radius around the search centre (default 5000)
-  SAMF_EVAL_LIMIT        only the first N frames, sorted by filename (0 = all)
-  SAMF_EVAL_PRIOR_OFFSET_M  move each search centre by a random offset of up to this
-                         many metres, uniform over the disc, seeded per filename
-                         (default 0: the search centre is lat_sc/lon_sc as given)
-  SAMF_EVAL_PRIOR_SEED   seed for that offset (default 0)
-  SAMF_EVAL_PYRAMID_DIR  where q00_pyramid.py writes the map's shrunk copies
-                         (default <SAMF_EVAL_OUT>/pyramid)
+  SAMF_EVAL_META            SPEC metadata.csv (unset: old in_dev layout)
+  SAMF_EVAL_IMAGES          folder of the UAV images
+  SAMF_EVAL_MAP_DIR         folder of map GeoTIFFs (any depth), ordered newest DateOfPass first
+  SAMF_EVAL_MODELS          folder with samf_best_model.pth, tad_x2_epoch13.pth
+  SAMF_EVAL_OUT             output folder
+  SAMF_EVAL_N_LEVELS        tile levels from 160 m up, x1.41 apart (default 6 = up to 905 m)
+  SAMF_EVAL_RADIUS_M        search radius around the search centre (default 5000)
+  SAMF_EVAL_LIMIT           only the first N frames by filename (0 = all)
+  SAMF_EVAL_PRIOR_OFFSET_M  random search-centre offset up to this many metres (default 0)
+  SAMF_EVAL_PRIOR_SEED      seed for that offset (default 0)
+  SAMF_EVAL_PYRAMID_DIR     where q00_pyramid.py writes shrunk map copies (default <OUT>/pyramid)
 """
 import csv
 import hashlib
@@ -47,7 +25,7 @@ import os
 import re
 import sys
 
-REPO_CODE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")   # code/, where the low_alt package lives
+REPO_CODE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")   # code/
 if REPO_CODE not in sys.path:
     sys.path.insert(0, REPO_CODE)
 
@@ -55,7 +33,7 @@ DATA = os.environ.get("SAMF_EVAL_DATA", "<set SAMF_EVAL_DATA>")
 META = os.environ.get("SAMF_EVAL_META", "")
 IMAGES = os.environ.get("SAMF_EVAL_IMAGES", "<set SAMF_EVAL_IMAGES>")
 MAP_DIR = os.environ.get("SAMF_EVAL_MAP_DIR", "")
-MODELS = os.environ.get("SAMF_EVAL_MODELS", "<set SAMF_EVAL_MODELS>")   # folder with samf_best_model.pth, tad_x2_epoch13.pth
+MODELS = os.environ.get("SAMF_EVAL_MODELS", "<set SAMF_EVAL_MODELS>")
 OUT = os.environ.get("SAMF_EVAL_OUT", os.path.join(REPO_CODE, "outputs"))
 os.makedirs(OUT, exist_ok=True)
 RADIUS_M = float(os.environ.get("SAMF_EVAL_RADIUS_M", "5000"))
@@ -64,15 +42,14 @@ LIMIT = int(os.environ.get("SAMF_EVAL_LIMIT", "0"))
 PRIOR_OFFSET_M = float(os.environ.get("SAMF_EVAL_PRIOR_OFFSET_M", "0"))
 PRIOR_SEED = int(os.environ.get("SAMF_EVAL_PRIOR_SEED", "0"))
 
-# Reporting bands, metres above take-off: they cover 100 m to the PS's 3000 m.
+# reporting bands, metres above take-off
 ALT_BINS = [(100, 250), (250, 500), (500, 1000), (1000, 1500), (1500, 3100)]
 
 MAP_EXT = (".tif", ".tiff")
 
 
 def _date_of_pass(tif):
-    """DateOfPass from the BAND_META.txt next to a scene, as a sortable
-    (year, month, day), or None."""
+    """DateOfPass from BAND_META.txt next to a scene as (year, month, day), or None."""
     meta = os.path.join(os.path.dirname(tif), "BAND_META.txt")
     try:
         with open(meta, encoding="utf-8", errors="ignore") as fh:
@@ -86,9 +63,7 @@ def _date_of_pass(tif):
 
 
 def map_files(map_dir):
-    """Every GeoTIFF under map_dir, newest DateOfPass first, then by path.
-    Where scenes overlap, the first one in this order wins (q02 tiles, the
-    CFOG map window), so the newest imagery is preferred."""
+    """GeoTIFFs under map_dir, newest DateOfPass first, then by path. The first wins where scenes overlap."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -107,15 +82,14 @@ if MAP_DIR:
     if not MAPS:
         raise FileNotFoundError(f"no GeoTIFF under SAMF_EVAL_MAP_DIR={MAP_DIR}")
 else:
-    # the mid-eval layout: 931 first, the frames lie inside it
+    # mideval layout: 931 first, the frames lie inside it
     MAPS = [f"{DATA}/map/268234931/BAND.tif", f"{DATA}/map/268234921/BAND.tif"]
 
 _UTM = []
 
 
 def utm():
-    """The working projection: the first scene's own CRS. Every scene must
-    share it (mixed projections are refused, not silently mixed)."""
+    """The first scene's CRS; mixed projections raise."""
     if not _UTM:
         import rasterio
         crs = []
@@ -146,9 +120,7 @@ def _limit(names):
 
 
 def rows():
-    """Rows with the SPEC's column names (kit/interface/metadata.schema.json),
-    sorted by filename. No position columns: the query pipeline does not need
-    them."""
+    """Rows with the SPEC column names, sorted by filename; no position columns."""
     out = []
     if META:
         for r in _spec_rows():
@@ -156,13 +128,13 @@ def rows():
             for k in ("alt", "yaw", "pitch", "roll", "cam_fx", "cam_fy", "cam_cx", "cam_cy",
                       "cam_k1", "cam_k2", "cam_k3", "cam_p1", "cam_p2"):
                 d[k] = _num(r.get(k)) or 0.0
-            t = _num(r.get("alt_takeoff_pt_dem"))                       # G2 needs it; NaN (not 0) when missing
+            t = _num(r.get("alt_takeoff_pt_dem"))   # NaN (not 0) when missing
             d["alt_takeoff_pt_dem"] = float("nan") if t is None else t
             out.append(d)
     else:
         with open(f"{DATA}/in_dev/camera.json") as fh:
             cam = json.load(fh)
-        k1, k2, p1, p2, k3 = cam["dist"]           # OpenCV order
+        k1, k2, p1, p2, k3 = cam["dist"]   # OpenCV order
         with open(f"{DATA}/in_dev/metadata.csv", newline="") as fh:
             for r in csv.DictReader(fh):
                 out.append(dict(
@@ -176,8 +148,7 @@ def rows():
 
 
 def _offset(name, lat, lon):
-    """A seeded random offset of up to PRIOR_OFFSET_M, uniform over the disc,
-    the same every run for the same filename and seed."""
+    """Deterministic per (seed, filename) offset up to PRIOR_OFFSET_M, uniform over the disc."""
     if PRIOR_OFFSET_M <= 0:
         return lat, lon
     h = hashlib.sha256(f"{PRIOR_SEED}:{name}".encode()).digest()
@@ -189,9 +160,7 @@ def _offset(name, lat, lon):
 
 
 def priors():
-    """{filename: (lat, lon)} -- the search centre: lat_sc/lon_sc (SPEC) or
-    prior_lat/prior_lon (in_dev). In d1 and newD1 it equals the truth; set
-    SAMF_EVAL_PRIOR_OFFSET_M to move it the way the evaluation set does."""
+    """{filename: (lat, lon)} search centre: lat_sc/lon_sc (SPEC) or prior_lat/prior_lon (in_dev)."""
     if META:
         p = {r["filename"]: (float(r["lat_sc"]), float(r["lon_sc"])) for r in _spec_rows()}
     else:
@@ -201,7 +170,7 @@ def priors():
 
 
 def truth():
-    """{filename: (lat, lon)} -- the UAV's GPS position. Scoring only."""
+    """{filename: (lat, lon)} UAV GPS position. Scoring only."""
     if META:
         return {r["filename"]: (float(r["lat_gtruth"]), float(r["lon_gtruth"])) for r in _spec_rows()}
     with open(f"{DATA}/in_dev/truth.csv", newline="") as fh:
@@ -216,14 +185,13 @@ def to_utm(lats, lons):
     return np.stack([xs, ys], axis=1)
 
 
-GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"      # G1 (P1_ACCURACY_EXPERIMENTS.md); off = today
+GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"   # G1; off by default
 
 
 def grid_correction(lat, lon):
-    """G1: (alpha_deg, k) of the map's projection at (lat, lon), computed numerically from the map CRS.
-    alpha = azimuth of true north measured clockwise from grid north (meridian convergence), so a
-    true-north bearing b is the grid bearing b + alpha; k = point scale, map metres per ground metre on
-    the WGS84 ellipsoid. Pure geodesy: no fitted number."""
+    """G1: (alpha_deg, k) of the map projection at (lat, lon).
+    alpha = meridian convergence (true-north bearing b is grid bearing b + alpha);
+    k = point scale, map metres per WGS84 ground metre."""
     import numpy as np
     d = 1e-4
     xy = to_utm([lat, lat + d], [lon, lon])
@@ -232,18 +200,17 @@ def grid_correction(lat, lon):
     a, f = 6378137.0, 1 / 298.257223563
     e2 = f * (2 - f)
     s = math.sin(math.radians(lat))
-    m = a * (1 - e2) / (1 - e2 * s * s) ** 1.5                       # meridian radius of curvature
+    m = a * (1 - e2) / (1 - e2 * s * s) ** 1.5   # meridian radius of curvature
     return alpha, float(np.hypot(de, dn)) / (m * math.radians(d))
 
 
-AGL = os.environ.get("GEOLOC_AGL") == "1"                    # G2 (P1_ACCURACY_EXPERIMENTS.md); off = today
-DEM_DIR = os.environ.get("GEOLOC_DEM_DIR", "")              # public DEM GeoTIFF tiles (Copernicus GLO-30)
+AGL = os.environ.get("GEOLOC_AGL") == "1"   # G2; off by default
+DEM_DIR = os.environ.get("GEOLOC_DEM_DIR", "")   # Copernicus GLO-30 GeoTIFF tiles
 _DEM = []
 
 
 def dem_height(lat, lon):
-    """G2: ground height (m, the DEM's vertical datum) at (lat, lon), bilinear between the four nearest DEM
-    posts; NaN outside the tiles. Tiles are any GeoTIFFs in GEOLOC_DEM_DIR, in geographic coordinates."""
+    """G2: DEM ground height (m) at (lat, lon), bilinear over the four nearest posts; NaN outside the tiles."""
     import numpy as np
     import rasterio
     from rasterio.windows import Window
@@ -271,11 +238,9 @@ def alt_bins(rs, key="alt"):
     return out
 
 
-# ------------------------------------------------------------------------------- the map, with its pyramid
-# one pyramid per map, shareable between runs (SAMF_EVAL_PYRAMID_DIR)
+# one pyramid per map, shareable between runs
 PYRAMID_DIR = os.environ.get("SAMF_EVAL_PYRAMID_DIR", os.path.join(OUT, "pyramid"))
-# E2b fix 2: GEOLOC_PYR_X2=1 adds a x2 (0.56 m) copy, for the fine windows of low-altitude frames.
-# Off by default, so earlier runs read exactly what they read before.
+# GEOLOC_PYR_X2=1 adds a x2 (0.56 m) copy for fine windows of low-altitude frames
 PYRAMID_FACTORS = ((2,) if os.environ.get("GEOLOC_PYR_X2") == "1" else ()) + (4, 8, 16, 32, 64)
 
 
@@ -287,14 +252,12 @@ def pyramid_path(scene_path, factor):
 
 
 class PyramidSource:
-    """A map scene plus its shrunk copies. Behaves like the scene's rasterio
-    dataset (attribute access falls through to it); low_alt.cfog.read_box
-    also sees `levels` and reads from the coarsest copy that is still at
-    least as fine as the window it is asked for."""
+    """A scene plus its shrunk copies; attributes fall through to the base dataset.
+    low_alt.cfog.read_box reads from the coarsest level still as fine as the window."""
 
     def __init__(self, base, levels):
         self.base = base
-        self.levels = levels                  # [base, x4, x8, ...], finest first
+        self.levels = levels   # finest first
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -305,8 +268,7 @@ class PyramidSource:
 
 
 def open_maps(pyramid=True):
-    """The map scenes in priority order, as rasterio datasets, wrapped with
-    their pyramid when q00_pyramid.py has built one."""
+    """Map scenes in priority order, wrapped with their pyramid when one is built."""
     import rasterio
     out = []
     for p in MAPS:
@@ -321,24 +283,16 @@ def open_maps(pyramid=True):
     return out
 
 
-# ------------------------------------------------------------------------------- frames
 def frames_dir(sfx=""):
-    """Where q01/q01b put the north-up frame each query was cut from.
-    q04_vote_cfog.py needs it: the vote cuts sub-squares out of it and CFOG
-    slides the whole thing over the map."""
+    """Folder of the north-up frames each query was cut from."""
     d = os.path.join(OUT, f"frames{sfx}")
     os.makedirs(d, exist_ok=True)
     return d
 
 
 def save_frame(sfx, filename, grey, mask, gsd_m, grey_match=None):
-    """grey: north-up frame already stretched to [0, 1] (no-data filled with
-    the mean, as uav_query.stretch leaves it); mask: True on real ground;
-    gsd_m: its metres per pixel. Stored 8-bit.
-
-    grey_match (PREP v2, GEOLOC_PREP_WALLIS=match only): the same frame with
-    enhanced pixel values, for CFOG / X3 alone. Absent in the file when None,
-    so a v1 run writes exactly what it always wrote."""
+    """Store 8-bit. grey: north-up frame in [0, 1] (no-data filled with the mean); mask: True on real
+    ground; gsd_m: metres per pixel; grey_match: optional enhanced copy for CFOG / X3 (PREP v2)."""
     import numpy as np
     stem = os.path.splitext(filename)[0]
     extra = {}
@@ -358,9 +312,7 @@ def load_frame(sfx, filename):
 
 
 def load_frame_match(sfx, filename):
-    """The frame CFOG / X3 should see: `grey_match` when save_frame wrote one
-    (PREP v2 with GEOLOC_PREP_WALLIS=match), else the ordinary frame. Same
-    mask and gsd_m as load_frame."""
+    """`grey_match` if save_frame wrote one, else `grey`, as float32 [0, 1]."""
     import numpy as np
     stem = os.path.splitext(filename)[0]
     z = np.load(os.path.join(OUT, f"frames{sfx}", f"{stem}.npz"))
