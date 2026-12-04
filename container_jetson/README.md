@@ -12,12 +12,12 @@ improves accuracy on only one platform: ideaForge compares the two runs and pena
 Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9.3, TensorRT 10.3 (JetPack 6.0 and 7 not compatible).
 
 ## Code status
-- `code/run` (run 1.2.0): serve protocol; every metadata row goes through `code/altitude_router.py` (1.0.0):
+- `code/run` (run 1.3.0, caps GDAL's block cache at 512 MB): serve protocol; every metadata row goes through `code/altitude_router.py` (1.0.0):
   `alt >= GEOLOC_ALT_SPLIT_M` (default **500 m**, the lowest altitude the high pipeline supports on the Jetson; best split on the 500-frame dev set) -> high-altitude pipeline, else low-altitude pipeline.
-- High-altitude pipeline: `code/high_alt/` **7.0.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
-  `run_tile.sh`). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
-- Low-altitude pipeline: `code/low_alt/` **1.0.0** = p1_pipeline (`aquibvishesh` @ 4f7a57d, `geoloc/`) ported unchanged in
-  method and constants (Python 3.11 -> 3.10; imports and paths only), via `code/pipeline_low.py` (1.0.0). Changes, what was
+- High-altitude pipeline: `code/high_alt/` **7.2.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
+  `run_tile.sh`; 7.1.0 torch-free MaDCoW; 7.2.0 adds precomputed coarse map features, off until checked on the dev set). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
+- Low-altitude pipeline: `code/low_alt/` **1.2.0** (1.1.0 torch-free MaDCoW; 1.2.0 precomputed map ladder for the CFOG rerank, off until checked) = p1_pipeline (`aquibvishesh` @ 4f7a57d, `geoloc/`) ported unchanged in
+  method and constants (Python 3.11 -> 3.10; imports and paths only), via `code/pipeline_low.py` (1.1.0). Changes, what was
   dropped, checks and open risks: `code/low_alt/CHANGELOG.md`. Needs its weights in `models/low_alt/` (not here yet) and
   extra packages (timm, peft, ...) in the image; without them it logs the error and its frames answer `no_match`.
 - **Not yet run on a Jetson.** Checked on x86 with the exact target library versions (CPU torch): see the changelog.
@@ -28,9 +28,10 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   1.15.3, rasterio 1.4.4, pyproj 3.7.1 and their dependencies; offline env).
 - `code/` (mounted at `/data/code`):
   - `run`: entry point (`/data/code/run serve`). Prints `READY`, then one `RESULT,...` line per metadata row, 30 s each.
-  - `preprocess` (7.1.0): no arguments; reads `/data/map`, writes `/data/preprocess/high_alt/` (map base copies, hashed map
-    cache, `manifest.json` with format and component versions), then `/data/preprocess/low_alt/` (pyramid, SAMF and Config A
-    tile banks, whitening, `map_manifest.json`; needs CUDA) and `preprocess.log`. One failing pipeline does not stop the
+  - `preprocess` (7.2.0): no arguments; reads `/data/map`, writes `/data/preprocess/high_alt/` (map base copies, hashed map
+    cache (uncompressed), precomputed coarse features `coarse_feat/`, `manifest.json` with format and component versions), then `/data/preprocess/low_alt/` (pyramid, SAMF and Config A
+    tile banks, whitening, map ladder `ladder/`, `map_manifest.json`; needs CUDA), `index.json` (each pipeline's folder, manifest,
+    status, seconds) and `preprocess.log`. The precomputed features / ladder are optional (a failure is a WARNING) and memory-mapped at serve. One failing pipeline does not stop the
     other; exit 1 if either failed. ideaForge runs it once on the GPU server (x86_64, Blackwell, offline, with the
     `container_gpu` image); both images load its output, so it must write platform-independent formats and no TensorRT
     engines. Everything it reads (weights, DEM) must be in `models/`.
@@ -56,8 +57,11 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   `GEOLOC_PREPROCESS_LOG`.
 - Router: `GEOLOC_ALT_SPLIT_M` (metres), `GEOLOC_ALT_FALLBACK` (`high` / `low` for a missing altitude).
 - High-altitude pipeline: `HIGH_ALT_WEIGHTS` (weights folder), `HIGH_ALT_WARMUP` (`auto` / `0` / `1`),
-  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning).
-- Low-altitude pipeline: folders as above (`<models>/low_alt`, `<preprocess>/low_alt`), `GEOLOC_WARMUP=0` (skip its warm-up).
+  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning; dev check of the
+  precomputed coarse features: `'{"coarse_precomputed": true}'`).
+- Low-altitude pipeline: folders as above (`<models>/low_alt`, `<preprocess>/low_alt`), `GEOLOC_WARMUP=0` (skip its warm-up),
+  `GEOLOC_LOW_LADDER` (`off` / `grey` / `cfog`: the CFOG rerank's map ladder; default from `low_alt/speed.json`, `off`).
+- `GDAL_CACHEMAX` (MB, default 512 set by `code/run`).
 
 ## Build
 1. `sha256sum uav-geoloc-base_jp6-arm64.tar.gz` must equal `81efc39a80360761b8df4de842352a63953ba75ed164a1584afa8bef1086117f`; then `docker load -i uav-geoloc-base_jp6-arm64.tar.gz`.

@@ -3,6 +3,35 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 1.2.0 (2026-12-05): precomputed map ladder for the CFOG rerank (opt-in), uncompressed pyramid, first-frame loads at start-up
+
+Answers with the shipped settings: **unchanged** (`speed.json` `ladder.use = "off"`; the uncompressed pyramid holds the
+same pixels; `compose_box` + `stretch_box` = the old `read_box`). `constants.json` and `rule/` are untouched (byte-identical).
+Why: on the Jetson (4 Dec 2026, average per frame) CFOG took 3.2 s of 16.5 s, worst frame 22.5 s.
+
+- `ladder.py` (new) + `speed.json` (new): map preprocessing resamples the map once onto a ladder of pixel sizes (1-32 m,
+  4 steps per octave) -> `<preprocess>/low_alt/ladder/` (`g<gsd>.grey.npy` uint16 area means, the same composition as
+  `read_box`; from 2 m also `g<gsd>.cfog.npy`, the level's CFOG with one stretch and one normaliser, uint8). Disk per
+  100 km2: grey ~0.7 GB, cfog ~0.8 GB. Built in-process after whitening; a failure is logged, the partial folder removed, and
+  `map_manifest.json` records `ladder: null`.
+- `cfog.Reranker(ladder=, ladder_mode=)`: `grey` = windows cropped from the ladder (read replaced; same stretch and
+  `cfog_t`), `cfog` = precomputed features straight into the NCC. The rerank pixel is rounded up to the ladder level
+  (<= +19 %); windows lie on whole grid pixels and their true centre is used for the refined position (no bias). No level
+  within one step -> the original reads. `read_box` split into `compose_box` + `stretch_box` (same numbers).
+- `locate.py`: ladder memory-mapped in `load()` when `speed.json` `ladder.use` or env `GEOLOC_LOW_LADDER` is `grey` / `cfog`
+  (missing ladder -> log line, original reads); `_preload()` loads the DEM tiles, the nadir / MaDCoW modules and each reader
+  thread's map handles before READY (they used to load on the first frame); `trace["cfog_stats"]` = read / GPU split.
+- `mapprep/q00_pyramid.py`: compression from `GEOLOC_PYR_COMPRESS` (`speed.json` `pyramid_compress`, now `none`).
+- `code/pipeline_low.py` 1.1.0: the frame log line also prints the step seconds and the CFOG read / GPU split + source.
+
+Checks (x86, CPU, synthetic 2 km map; `tests/low_alt`: 9 passed): a ladder crop on the grid equals `compose_box` exactly;
+refine-pass rerank, true centre found and ranked first in every mode: read peak 0.960 / PSR 22.5 / 0.44 m vs grey 0.964 /
+21.6 / 0.33 m (T = 200 m); read 0.951 / 29.1 / 0.62 m vs cfog 0.941 / 27.8 / 0.68 m (T = 280 m). Reader threads all hold
+their map handles after `_preload`. Not checked here (no weights / CUDA on this laptop): full frames.
+
+To do before switching it on: dev-set run with `GEOLOC_LOW_LADDER=grey` (then `cfog`) on the Jetson: answers, the frozen
+rule's inputs (CFOG peak, PSR, margin), and the `cfog read / gpu` split in the log.
+
 ## 1.1.0 (2026-12-04): MaDCoW without torch, same answers
 
 `prep_v2` runs MaDCoW (`GEOLOC_PREP_MADCOW=1`, the serve default from `constants.json`) on the new non-vendored

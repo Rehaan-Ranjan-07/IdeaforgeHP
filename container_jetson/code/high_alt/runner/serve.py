@@ -1,6 +1,9 @@
 """Serve adapter of the high-altitude pipeline: load() once before READY, localize_one() once per metadata row.
 
-Version 7.0.0 (2026-12-04)
+Version 7.2.0 (2026-12-05)
+7.2.0: setting coarse_precomputed (precomputed coarse map features, loaded and SHA-256 verified in load() when on);
+the per-frame log line also gives the time split of the Locator (map read, map features, coarse, fine, height sweep, tile
+vote) and where the coarse map features came from (coarse_src).
 Target: Jetson Orin NX 16 GB (15 W), JetPack 6.x / L4T R36.4, Python 3.10.12, torch 2.8.0 (Jetson build, CUDA 12.6),
 numpy 1.26.4, OpenCV 4.10.0.84, scipy 1.15.3, rasterio 1.4.4, pyproj 3.7.1. No pandas.
 
@@ -80,6 +83,12 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
     frame_time_limit_s   25.0             --frame-time-limit default (the protocol allows 30 s per row)
     trace                False            run_tile.sh writes --trace; it only adds a JSON log column (never an answer),
                                           so serve leaves it off
+    coarse_precomputed   False            7.2.0: the coarse search crops the precomputed map features
+                                          (<preprocess>/high_alt/coarse_feat/, map_prep/coarse_feat.py) instead of reading
+                                          the +-5 km map window and computing its features every frame. OFF until checked
+                                          on the dev set (the coarse scores move a little; the precise checks and the tile
+                                          vote are unchanged). Turn on for a dev run with
+                                          HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}', then set True here.
     The Locator's own defaults (max_off_nadir_deg 60, refine True) are not passed, as in run_frame.py.
 
 Environment (local testing; the defaults are the container paths):
@@ -98,7 +107,7 @@ import sys
 import time
 import traceback
 
-__version__ = "7.0.0"
+__version__ = "7.2.0"
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")        # as run_tile.sh (only matters where two OpenMP runtimes load)
 
@@ -131,6 +140,7 @@ SETTINGS = dict(
     coarse_centre_temp=None,
     frame_time_limit_s=25.0,
     trace=False,
+    coarse_precomputed=False,
 )
 
 # metadata columns the pipeline reads as numbers (runner/locate.py, image_proc/photo/camera.py camera_from_meta,
@@ -292,6 +302,21 @@ def load(map_dir=MAP_DIR, preprocess_dir=PREPROCESS_DIR, models_dir=MODELS_DIR, 
             log(f"WARNING: no DEM in {os.path.join(models_dir, 'dem')}: running without the DEM (terrain-following "
                 "height bands and the DEM gate are off).")
             steps = tuple(x for x in steps if x != "demgate")
+        cfeat = None
+        if s["coarse_precomputed"]:
+            from high_alt.map_prep.coarse_feat import CoarseFeatures
+            if prep.get("coarse_feat"):
+                try:
+                    cfeat = CoarseFeatures.load(prep["coarse_feat"], verify=True, log=log)
+                    if cfeat.edge_ksize != int(s["edge_ksize"]):
+                        log(f"WARNING: precomputed coarse features use sobel{cfeat.edge_ksize}, the run sobel"
+                            f"{s['edge_ksize']}: not used")
+                        cfeat = None
+                except Exception as e:  # noqa: BLE001  (optional speed-up: fall back to on-the-fly features)
+                    log(f"WARNING: precomputed coarse features not usable ({type(e).__name__}: {e}); on the fly")
+                    cfeat = None
+            else:
+                log("WARNING: coarse_precomputed is on but the preprocess output has no coarse features; on the fly")
         loc = Locator(maps, dem_dir=dem, area_radius_m=s["area_radius_m"], topk=s["topk"], area_pool=s["area_pool"],
                       edge_ksize=s["edge_ksize"], reject_rule=s["reject_rule"], reject_thr=s["reject_thr"],
                       skip_fine_if_refused=s["skip_fine_if_refused"], search_m=s["search_m"],
@@ -300,14 +325,14 @@ def load(map_dir=MAP_DIR, preprocess_dir=PREPROCESS_DIR, models_dir=MODELS_DIR, 
                       map_cache=s["map_cache"], dem_gate="demgate" in steps, fallback_thr=s["fallback_thr"],
                       fallback_min_score=s["fallback_min_score"], fallback_gate=s["fallback_gate"],
                       coarse_temp_max=s["coarse_temp_max"], coarse_centre_temp=s["coarse_centre_temp"],
-                      frame_time_limit_s=s["frame_time_limit_s"])
+                      frame_time_limit_s=s["frame_time_limit_s"], coarse_feat=cfeat)
         wdir = os.path.join(models_dir, "high_alt", "weights")
         pre = Preprocessor(steps, weights_dir=wdir if os.path.isdir(wdir) else None) if steps else None
     rule = f"tile consensus >= {reject.threshold(s['reject_rule'], s['reject_thr']):.3g}" if s["reject_rule"] == "tile" \
         else s["reject_rule"]
     log(f"Locator: whole-area +-{s['area_radius_m']:g} m, top {s['topk']} | fine stage {loc.fine_stage} | height sweep "
         f"{'on' if loc.sweep else 'off'} | refusal {rule} | map cache {'on (verified)' if loc.map_cache else 'off'} | "
-        f"DEM {dem or 'none'} | preprocessing {','.join(steps) or 'none'} | fast {fast.tag()} | "
+        f"DEM {dem or 'none'} | coarse features {'precomputed' if cfeat is not None else 'on the fly'} | preprocessing {','.join(steps) or 'none'} | fast {fast.tag()} | "
         f"device {torch.cuda.get_device_name(0) if cuda else 'CPU only (no CUDA device visible)'}")
     state = dict(loc=loc, pre=pre, steps=steps, dem=dem, cuda=cuda, settings=s, log=log, maps=maps,
                  cache_root=cache_root, prepared=prep, n=0)
@@ -374,8 +399,13 @@ def localize_one(image_path, meta, state):
         peak = f", gpu peak {torch.cuda.max_memory_allocated() / 2**20:.0f} MB"
     detail = (f"tile_cons {stat:.3f} (n {o.get('tile_n', 0)}), score {o.get('score', float('nan')):.3f}, "
               f"height_T {o.get('height_T', float('nan'))}" if _finite(stat) else o.get("error", ""))
+    def _s(k):
+        v = o.get(k, float("nan"))
+        return f"{v:.2f}" if _finite(v) else "-"
     timing = (f"{wall:.1f} s (prep {t_prep:.1f} s, locate {o.get('ms', float('nan')) / 1000:.1f} s"
-              f"{', timeout after ' + o['timeout'] if o.get('timeout') else ''}{peak})")
+              f"{', timeout after ' + o['timeout'] if o.get('timeout') else ''}{peak}) | split s: map {_s('t_map')} "
+              f"feat {_s('t_feat')} coarse {_s('t_coarse')} fine {_s('t_fine')} sweep {_s('t_height')} "
+              f"tile {_s('t_tile')} [coarse {o.get('coarse_src') or '-'}]")
     if status == "ok" and _finite(o.get("lat")) and _finite(o.get("lon")):
         conf = float(stat) if _finite(stat) else 0.0
         conf = min(1.0, max(0.0, conf))

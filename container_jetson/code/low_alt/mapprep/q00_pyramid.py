@@ -17,6 +17,8 @@ from rasterio.windows import Window
 from common import MAPS, PYRAMID_DIR, PYRAMID_FACTORS, pyramid_path
 
 STRIP_OUT_ROWS = 256      # output rows per strip, bounds memory
+# 1.2.0: GEOLOC_PYR_COMPRESS = deflate (default) | none (uncompressed: same pixels, no deflate decode on read, ~1.5-2x disk).
+COMPRESS = os.environ.get("GEOLOC_PYR_COMPRESS", "deflate").strip().lower()
 
 
 def shrink(src_path, dst_path, step):
@@ -26,8 +28,9 @@ def shrink(src_path, dst_path, step):
         W, H = src.width // step, src.height // step
         prof = dict(driver="GTiff", dtype="uint16", count=1, width=W, height=H, crs=src.crs,
                     transform=src.transform * src.transform.scale(step), nodata=0,
-                    tiled=True, blockxsize=256, blockysize=256, compress="deflate", predictor=2,
-                    BIGTIFF="IF_SAFER")
+                    tiled=True, blockxsize=256, blockysize=256, BIGTIFF="IF_SAFER")
+        if COMPRESS != "none":                         # low_alt 1.2.0: GEOLOC_PYR_COMPRESS (constants.json pyramid_compress)
+            prof.update(compress=COMPRESS, predictor=2)
         tmp = dst_path + ".part"
         with rasterio.open(tmp, "w", **prof) as dst:
             for r0 in range(0, H, STRIP_OUT_ROWS):

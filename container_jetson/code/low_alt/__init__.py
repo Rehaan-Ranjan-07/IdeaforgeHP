@@ -12,11 +12,13 @@ Modules:
     constants.json, rule/frozen_R2na_x3.json   frozen constants and answer rule
     mapprep/           map preprocessing scripts run by code/preprocess
     third_party/       vendored code, verbatim
+    speed.json         1.2.0 speed settings (pyramid compression, map ladder build / use), apart from the frozen constants
+    ladder.py          1.2.0 precomputed map ladder of the CFOG rerank (built in preprocessing, memory-mapped crops at serve)
 
 Nothing here may import a GPU library at module import time: code/run must reach READY even when a
 heavy dependency is missing, so cv2/torch imports live inside functions.
 """
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 SOURCE = "p1_pipeline (aquibvishesh @ 4f7a57d)"
 
 __all__ = ["camera", "cfog", "config", "io", "multicrop", "prep_v2", "uav_query", "samf_embed", "sat_tiles"]
