@@ -1,0 +1,107 @@
+# high_alt changelog
+
+One entry per version: what changed, whether answers changed, and how that was checked.
+Versioning rules: `high_alt/__init__.py`.
+
+## 7.0.0 (2026-12-04): code_v7_fast ported to the Jetson
+
+Source: `code_v7_fast` (Python 3.11, numpy 2.4.6, opencv-python 5.0.0.93, torch 2.14.1, scipy 1.17.1, pyproj 3.7.2,
+rasterio 1.4.4, pandas 3.1.1).
+Target: Python 3.10, numpy 1.26.4, opencv-contrib-python-headless 4.10.0.84, torch 2.8.0 (Jetson), scipy 1.15.3,
+pyproj 3.7.1, rasterio 1.4.4; no pandas.
+
+Same algorithm and settings as `code_v7_fast/run_tile.sh` (FAST=all, tile rule 5/9, coarse temperature bands up to 25 C).
+
+Layout: `ppt/` is split into components. Module moves:
+
+| v7 | 7.0.0 |
+|---|---|
+| `ppt/device.py`, `scoring.py`, `fast.py` | `common/` |
+| `ppt/maps/` (cache, geo, dem, dem_gate) | `map_prep/` |
+| `ppt/preprocess/` (incl. `tirpp/`) | `image_proc/` |
+| `ppt/photo/` | `image_proc/photo/` |
+| `ppt/search/` | `runner/` |
+| `ppt/matching/dense.py` | `runner/matching/dense.py` |
+| `ppt/preprocess/weights/` | `models/high_alt/weights/` (mounted at `/data/models`) |
+
+Not ported (development only): `tests/` (moved to `container_jetson/tests/high_alt/`), `tools/`, `scripts/evaluate.py`,
+`coarse_recall.py`, `compare_timing.py`, `equiv_check.py`, the unused `matching/descriptors.py`.
+
+Step 1, mechanical: files copied, every `ppt` import rewritten to an absolute `high_alt.*` import. A diff against v7
+shows no changed line other than imports. Every module imports under Python 3.10 with the target versions.
+
+### map_prep (7.0.0, FORMAT_VERSION 1)
+- `cache.py`: `set_cache_root(path | None)` / `get_cache_root()`. The hashed copies and manifest of every map live in
+  one folder (same v7 file names `<stem>.x2/.x4/.x8.tif`, `<stem>.cache.json`), because `/data/map` is read-only.
+  None = v7 (`<map dir>/map_cache/`). Two maps with one stem raise `CacheError`.
+- New `prepare.py` = v7 `scripts/prepare_map.py` (maps finer than 0.56 m averaged down, k = round(0.56 / pixel)) +
+  `scripts/build_map_cache.py` + `run.py`'s map search. `run()` writes `/data/preprocess/high_alt/{maps/, map_cache/,
+  manifest.json}`; `load_manifest()` / `ensure_prepared()` for serve. `ensure_prepared` falls back to building in
+  `/tmp/high_alt_prep` when `/data/preprocess` is missing, stale or fails verification, and never writes to
+  `/data/preprocess` or `/data/map`.
+- `code/preprocess`: runs `prepare.run`, appends to `preprocess.log` with the component versions, keeps `map_files.json`.
+- Answers unchanged. Checked: base copies and x2/x4/x8 copies byte-identical (SHA-256) to v7's scripts on the same
+  synthetic maps (0.28 m 1-band with nodata, 0.30 m 3-band, 0.56 m); `cache.json` identical apart from `created`.
+- Not byte-reproducible across runs: `created` and `timings` in `manifest.json` and `cache.json`. All `.tif` files are.
+- **Lat/lon maps fixed.** v7 used `abs(transform.a)` as the pixel size in metres everywhere. For a geographic CRS
+  (EPSG:4326, as in the kit's sample map) that is degrees: the base copy came out 0 x 0 px and preprocessing crashed, and
+  every cache-level choice was wrong. New `geo.pixel_size_m(ds)`: identical to `abs(transform.a)` for projected maps
+  in metres; for lat/lon maps the geodesic size of one pixel step at the raster centre, the larger of x and y (so a
+  read is never coarser than the window's pixel). Used by `OrthoRaster.res`, `cache.build` and `prepare.base_factor` /
+  `base_copy`. Checked: the 11 synthetic UTM outputs are still byte-identical to v7; a smooth 0.28 m EPSG:4326 map
+  prepares (k = 2, levels 1.11 / 2.23 / 4.46 m) and windows read at gsd 0.33-5 m, incl. the > 4 Mpx path, correlate
+  1.0000 with the known field; the kit's sample map prepares.
+- `code/preprocess` folder overrides renamed to `GEOLOC_MAP_DIR`, `GEOLOC_PREPROCESS_DIR`, `GEOLOC_PREPROCESS_LOG`
+  (the names `code/run` and `runner/serve.py` use).
+- Kept on `cv2` on purpose: the bilinear `warpAffine` / `remap` map-window reads in `geo.py` still round to 1/32 px on
+  OpenCV 4.10. An OpenCV-5-exact emulation moved answers by < 4 mm on synthetic frames and cost about 12 s per frame
+  of CPU (mostly the 25 Mpx coarse window).
+
+### image_proc (7.0.0)
+- `Preprocessor(steps, weights_dir=None)`: weights from `weights_dir`, else `$HIGH_ALT_WEIGHTS`, else
+  `/data/models/high_alt/weights`, else the repo copy `models/high_alt/weights`; `FileNotFoundError` lists the paths.
+- **OpenCV 4.10 fix.** OpenCV 4.x rounds `cv2.remap` / `cv2.warpAffine` sample coordinates to 1/32 px for bilinear and
+  bicubic interpolation; OpenCV 5.0 (v7's version) uses the exact value (remap at x = 7.016: 7.03125 on 4.10, 7.016 on
+  5.0). `nadir_invert.invert_map` keeps a pixel only when its residual is < 0.01 px, so on 4.10 about 75 % of every frame
+  became no-data. New `image_proc/cv_compat.py`: `remap` / `remap_multi` reproduce OpenCV 5.0's remap in numpy,
+  bit-exact against opencv-python 5.0.0.93 (one exception never used here: bicubic + BORDER_CONSTANT with a huge border
+  value, 1 ulp); on OpenCV 5 they call `cv2.remap`. Used by `nadir_invert`, `Preprocessor`, `tirpp.geometry.Undistorter`,
+  `tirpp.madcow`, `photo.rectify`. Cost: CPU numpy, about 2-4x `cv2.remap`.
+- `enhance.clahe(valid=...)` and `make_undistorter("carroll_*" | "recdiffusion_*")` raise `NotImplementedError`: v7
+  imports `tirpp/denoise`, `carroll`, `recdiffusion` lazily but never shipped them, and nothing calls these paths.
+- Answers: identical to v7 on v7's stack; identical to v7 (with the same remap fix) on the target stack. Original stack
+  vs target stack on 4 synthetic frames: mean 0.007-8 LSB of 65 535, up to 17 of 81 920 valid-mask flips, MaDCoW maps
+  within 0.1 px; `rectify` bit-identical. Cause: 1-ulp torch / numpy-1.26 promotion differences amplified by the MaDCoW
+  solver; changing torch CPU threads 2 -> 6 moves the output by the same order.
+
+### runner (7.0.0) and the serve wiring
+- New `runner/serve.py`: the competition serve adapter, replacing v7's batch loop `scripts/run_frame.py`.
+  - `load()`: logs `high_alt.versions()`; `map_prep.prepare.ensure_prepared(verify=True, check_hashes=True)` and
+    `cache.set_cache_root`; builds `Locator` and `Preprocessor` with `run_tile.sh`'s settings (one `SETTINGS` dict:
+    FAST=all with prefetch off, since prefetch is a run_frame-only thread; area radius 5000 m, topk 4, Sobel 3, fine
+    stage rank1, map cache, tile rule 5/9, height temps 10-50 C, coarse temp max 25 C, preprocess
+    restormer,madcow,demgate, frame time limit 25 s). DEM from `<models>/dem` (none: warning, demgate off, as v7
+    `run.py`). cuFFT plan cache capped at 64 plans (window sizes change every frame; answers unchanged). Warm-up of one
+    synthetic frame when CUDA is visible (`HIGH_ALT_WARMUP` auto|0|1), with every per-frame cache reset after it.
+  - `localize_one()`: v7's per-frame body. Metadata strings are converted to floats exactly as v7's pandas 3.1.1 did
+    (bit-checked on 417 rows). `ok` -> `(lat, lon, tile_cons)`; refused / no_match / error / time limit -> None, with
+    the reason and the would-be answer on stderr. The pipeline's own prints go to stderr, never stdout.
+  - Confidence = `tile_cons`, v7's tile-consensus refusal statistic, in [0, 1] (>= 5/9 when answered).
+- `runner/*` and `common/*`: unchanged from v7 apart from imports. `matching/dense.py:265` (`warpAffine` in the turn
+  warp) is left on cv2: on CUDA, FAST=all's `gpu_warp` replaces it with `grid_sample`, and an OpenCV-5-exact version
+  changed nothing on the CPU path.
+- New `code/pipeline_high.py` (adapter the altitude router imports). If `serve.load()` raises, it logs the traceback
+  and its frames answer no_match instead of failing the start-up.
+- `code/run` 1.1.0: uses `altitude_router.AltitudeRouter`; folder overrides `GEOLOC_*`; skips blank stdin lines and
+  rows without a filename (the kit template raised `KeyError`).
+- Answers on a synthetic scene (6 km UTM map, flat DEM, 3 frames at 600 / 900 / 1200 m, start 1.5-3.2 km off, no time
+  limit): identical to v7 to 8 decimals on the target stack with the same remap numerics; 0.9-4.6 mm from v7 on its
+  original stack (Py 3.11, numpy 2.4.6, OpenCV 5.0.0.93, torch 2.14.1), same statuses, all within 2 m of the truth.
+  Kit noise sample: 8/8 `no_match`, no crash.
+
+### Not yet measured (to do on the Jetson)
+- Per-frame time on the Orin NX at 15 W. The 25 s Locator cap starts after reading and preprocessing the frame, and a
+  running stage cannot be interrupted. On an x86 CPU without a GPU, preprocessing alone took 31-39 s (Restormer) and
+  MaDCoW 6-12 s; Restormer runs on the GPU on the Jetson, MaDCoW stays on the CPU.
+- GPU numerics (TF32 convolutions in Restormer, cuFFT), the warm-up, GPU memory peaks (coarse search about 2-3 GB).
+- Map preparation time on the Jetson if `/data/preprocess` is missing (fallback build into `/tmp`, 10 min start-up cap).

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Map preprocessing (interface/SPEC.md section 4): /data/map -> /data/preprocess, no arguments, no manual steps.
+
+Version 7.1.0 (2026-12-04). Target: Python 3.10 (Jetson JetPack 6.x image, or the x86 GPU-server image), numpy 1.26.4,
+OpenCV 4.10.0.84, rasterio 1.4.4; the low_alt steps also torch 2.8.0 and CUDA.
+7.1.0: also runs the low-altitude preprocessing (low_alt 1.0.0, low_alt/preprocess.py), after high_alt. A failure of one
+pipeline no longer stops the other: each is run, logged and timed on its own, and the script exits non-zero if either
+failed. high_alt's steps, outputs and log line are unchanged.
+7.0.0: high_alt 7.0.0 map preparation (high_alt.map_prep.prepare.run).
+
+Runs as /data/code/preprocess, so /data/code is on sys.path and `high_alt` / `low_alt` import. Folders:
+    /data/map         read-only: the released map (GeoTIFFs)
+    /data/code        read-only: this folder
+    /data/models      read-only: low_alt/ (SAMF, Config A, DINOv2 hub cache) for the low_alt tile embeddings
+    /data/preprocess  writable: everything serve needs (read-only during serve)
+Writes:
+    /data/preprocess/high_alt/       high_alt.map_prep.prepare.run: base copies (maps/), hashed map cache (map_cache/),
+                                     manifest.json (format version, component versions, source map SHA-256, timings)
+    /data/preprocess/low_alt/        low_alt.preprocess.run (subprocesses low_alt/mapprep/*.py, needs CUDA): pyramid/,
+                                     samf/tiles/, cfga/tiles/, whiten/, map_manifest.json (sizes, seconds, versions)
+    /data/preprocess/map_files.json  every file in /data/map with its size (kit template)
+    /data/preprocess/preprocess.log  one summary line per pipeline per run (kit template style), plus the full log of the run
+                                     (the low_alt steps' own output included)
+For local tests the paths can be overridden: GEOLOC_MAP_DIR, GEOLOC_PREPROCESS_DIR, GEOLOC_PREPROCESS_LOG,
+GEOLOC_MODELS_DIR (defaults /data/map, /data/preprocess, <preprocess dir>/preprocess.log, /data/models).
+"""
+import json
+import os
+import sys
+import time
+import traceback
+
+MAP = os.environ.get("GEOLOC_MAP_DIR", "/data/map")
+OUT = os.environ.get("GEOLOC_PREPROCESS_DIR", "/data/preprocess")
+LOG = os.environ.get("GEOLOC_PREPROCESS_LOG", os.path.join(OUT, "preprocess.log"))
+
+
+def main():
+    t0 = time.time()
+    os.makedirs(OUT, exist_ok=True)
+    logf = open(LOG, "a", encoding="utf-8")
+
+    def stamp():
+        return time.strftime('%Y-%m-%d %H:%M:%S')
+
+    def log(msg):
+        print(msg, flush=True)
+        logf.write(f"{stamp()}   {msg}\n")
+        logf.flush()
+
+    def log_failure(what, t_start):
+        for line in traceback.format_exc().rstrip().splitlines():
+            logf.write(f"{stamp()}   {line}\n")
+        e = sys.exc_info()[1]
+        logf.write(f"{stamp()} FAILED after {time.time() - t_start:.1f} s: listed {len(files)} map files; {what}: "
+                   f"{type(e).__name__}: {e}\n")
+        logf.flush()
+        traceback.print_exc()          # traceback on stderr too, as before
+
+    files = {}
+    for dirpath, _, names in os.walk(MAP, followlinks=True):
+        for n in names:
+            p = os.path.join(dirpath, n)
+            files[os.path.relpath(p, MAP)] = os.path.getsize(p)
+    with open(os.path.join(OUT, "map_files.json"), "w") as f:
+        json.dump(files, f, indent=1, sort_keys=True)
+
+    failed = []
+
+    # 1. high_alt (unchanged from 7.0.0)
+    try:
+        from high_alt.map_prep import prepare
+        man = prepare.run(MAP, OUT, log=log)
+    except BaseException as e:
+        log_failure("high_alt map preprocessing", t0)
+        if isinstance(e, KeyboardInterrupt):
+            logf.close()
+            raise
+        failed.append("high_alt")
+    else:
+        v = man["versions"]
+        vs = " ".join(f"{k}={v[k]}" for k in sorted(v))
+        logf.write(f"{stamp()} listed {len(files)} map files, prepared {len(man['maps'])} "
+                   f"high_alt map(s) in {time.time() - t0:.1f} s [{vs}]"
+                   + (f" [{man['versions_error']}]" if man.get("versions_error") else "") + "\n")
+        logf.flush()
+
+    # 2. low_alt (runs even if high_alt failed)
+    t1 = time.time()
+    try:
+        from low_alt import preprocess as low_prep
+        lman = low_prep.run(log, LOG)
+    except BaseException as e:
+        log_failure("low_alt map preprocessing", t1)
+        if isinstance(e, KeyboardInterrupt):
+            logf.close()
+            raise
+        failed.append("low_alt")
+    else:
+        vs = " ".join(f"{k}={v}" for k, v in sorted(lman["versions"].items()))
+        logf.write(f"{stamp()} prepared low_alt pyramid, {lman['levels']} tile levels, whitening "
+                   f"({lman['total_bytes'] / 2**30:.2f} GB) in {time.time() - t1:.1f} s [{vs}]\n")
+        logf.flush()
+
+    logf.close()
+    if failed:
+        sys.exit(f"preprocess FAILED for {', '.join(failed)} after {time.time() - t0:.1f} s; see {LOG}")
+
+
+if __name__ == "__main__":
+    main()      # each failure is logged above with its traceback; any failure -> exit status 1

@@ -1,0 +1,101 @@
+# requirements.txt 7.1.0 (2026-12-04): high_alt 7.0.0 pins unchanged + low_alt (port of p1_pipeline) pins added.
+# Extra dependencies, exact pins, aarch64 wheels only (the build must work offline-reproducibly).
+# torch, torchvision, numpy and opencv are installed by the Dockerfile; do not list them.
+# Target: Python 3.10, numpy 1.26.4 (fixed by the Dockerfile constraint). Resolved 2026-12-04 with
+#   uv pip compile --python-version 3.10 --python-platform aarch64-manylinux_2_35 --only-binary :all:
+#   (constraints: everything already in team5624-jetson:7.0.0, i.e. torch==2.8.0 torchvision==0.23.0 numpy==1.26.4
+#    opencv-contrib-python-headless==4.10.0.84 and the torch step's filelock/fsspec/typing-extensions/...)
+# Verified 2026-12-04: pip3 install --no-index of these wheels in team5624-jetson:7.0.0 (arm64), pip check clean,
+#   torch/numpy/cv2 unchanged, no second OpenCV; EfficientLoFTR + DINOv2/LoRA + SAMF built and run on CPU.
+#
+# Who needs what:
+#   high_alt 7.0.0 (port of code_v7_fast, which used scipy 1.17.1 / pyproj 3.7.2 / rasterio 1.4.4): scipy, rasterio, pyproj.
+#   low_alt (port of p1_pipeline, validated on lock-x86_64-union.txt, Python 3.11): rasterio (shared) + the low_alt block.
+#     Lock versions are kept except where the lock version has no Python 3.10 / aarch64 wheel (marked "lock X").
+# Not needed at run time: pandas (only CLI main()s in newprep/nadir.py and dem_block.py and v7's scripts/run_frame.py),
+#   faiss / googledrivedownloader (training only; samf_embed stubs them), h5py (EfficientLoFTR training data only),
+#   xformers (optional in DINOv2; must NOT be installed), matplotlib / albumentations (EfficientLoFTR training/plots).
+
+# high_alt: FFT search (scipy.fft), pose refinement (scipy.optimize.least_squares)
+scipy==1.15.3
+# high_alt + low_alt: map and DEM GeoTIFF reading (bundles GDAL in the wheel)
+rasterio==1.4.4
+# high_alt: map CRS transforms and geodesic distances
+pyproj==3.7.1
+
+# dependencies of the above, pinned so the build is reproducible
+affine==3.0.1
+attrs==26.1.0
+certifi==2026.11.20
+click==8.5.1
+click-plugins==1.1.1.2
+cligj==0.7.2
+pyparsing==3.3.3
+
+# ---------------------------------------------------------------------------------------------------- low_alt
+# low_alt: SAMF retrieval net (third_party/samf: `import timm`, Swin-T via timm.create_model); serve + preprocess
+timm==1.0.11
+# low_alt: Config A, LoRA on DINOv2 ViT-B/14 (configa_dinov2_embed.py: get_peft_model); serve + preprocess
+peft==0.14.0
+# low_alt: imported by peft at import time (lock 5.24.1 needs Python >= 3.11; 5.20.2 is the last 3.10 release)
+transformers==5.20.2
+# low_alt: imported by peft (lock 1.16.0 needs Python >= 3.11)
+accelerate==1.15.0
+# low_alt: EfficientLoFTR matcher (src/loftr: rearrange/repeat everywhere); serve
+einops==0.8.2
+# low_alt: EfficientLoFTR fine matching (kornia.geometry.subpix.dsnt, kornia.utils.grid.create_meshgrid); serve
+kornia==0.6.11
+# low_alt: EfficientLoFTR logging (src/loftr/*, src/utils/misc.py); serve
+loguru==0.8.0
+# low_alt: EfficientLoFTR config (full_default_cfg is a yacs CfgNode); serve
+yacs==0.1.8
+# low_alt: EfficientLoFTR src/utils/misc.py (imported by src/loftr/loftr.py for detect_NaN); serve
+joblib==1.6.0
+# low_alt: EfficientLoFTR src/utils/misc.py does `from pytorch_lightning.utilities import rank_zero_only`; serve
+pytorch-lightning==2.6.6
+# low_alt: SAMF model/aggregation.py imports it at module level (not stubbed); serve + preprocess
+tqdm==4.67.1
+
+# dependencies of the low_alt block, pinned so the build is reproducible
+# (filelock, fsspec, typing-extensions: same versions the Dockerfile's torch step put in 7.0.0, so nothing is reinstalled)
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+annotated-doc==0.0.6
+annotated-types==0.8.0
+anyio==4.16.0
+async-timeout==5.0.1
+cloudpickle==3.1.3
+exceptiongroup==1.3.2
+filelock==4.1.0
+frozenlist==1.8.0
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.14.0
+httpx2==2.14.0
+huggingface-hub==2.5.0
+idna==3.20
+lightning-utilities==0.15.3
+markdown-it-py==4.3.0
+mdurl==0.1.2
+multidict==7.1.0
+packaging==26.4
+propcache==0.5.4
+psutil==7.2.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+pyyaml==6.0.4
+regex==2026.9.29
+rich==15.0.0
+safetensors==0.8.0
+shellingham==1.5.4
+tokenizers==0.23.3
+tomli==2.5.0
+torchmetrics==1.9.0
+truststore==0.10.5
+typer==0.29.1
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+yarl==1.25.1

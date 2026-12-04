@@ -1,0 +1,5 @@
+# Docker base image tarball (2.3 GB, exceeds GitHub 100 MB limit)
+*.tar.gz
+*.tar
+__pycache__/
+*.pyc

@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Entry point (the serve protocol in interface/SPEC.md).
+
+run 1.2.0 (2026-12-04): docstring only. The low-altitude pipeline now exists: pipeline_low.py -> low_alt 1.0.0
+(p1_pipeline aquibvishesh @ 4f7a57d), reading /data/models/low_alt, /data/models/dem and /data/preprocess/low_alt. It
+redirects its own stdout prints to stderr while it runs (the source's run redirected stdout for the whole process).
+run 1.1.0 (2026-12-04): load() builds altitude_router.AltitudeRouter (the high-altitude pipeline, pipeline_high.py ->
+high_alt 7.0.0, and the low-altitude one, pipeline_low.py, then a no_match stub because it did not exist); localize_one()
+sends each row to the pipeline its altitude selects. Folders can be moved for local tests with GEOLOC_MAP_DIR,
+GEOLOC_MODELS_DIR, GEOLOC_PREPROCESS_DIR and GEOLOC_IMAGES_DIR (defaults: the /data paths below). Blank stdin lines
+and rows without a filename are skipped with a log line (the template crashed on them).
+run 1.0.0: the kit template (answers no_match).
+Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10.12 (standard library here; the pipelines pin the rest).
+
+    /data/code/run serve
+
+1. Load all the data that you need (models, indexes from /data/preprocess,
+   map tiles). Then print READY. The start-up is not timed (limit 10 min).
+   Thus, build TensorRT engines here, under /tmp.
+2. Read the metadata header line from stdin. Then read one metadata row for
+   each image. When a row arrives, its image is
+   /data/dataset/images/<filename>. It is the only image in that folder.
+3. For each row, print exactly one line within 30 s, and flush:
+       RESULT,<filename>,match,<lat>,<lon>,<confidence>
+       RESULT,<filename>,no_match,,,
+   lat/lon is the position of the UAV (WGS84).
+
+Only the lines that start with RESULT, count. The harness ignores all other
+lines on stdout. Write logs to stderr. All folders except /tmp are
+read-only. Use /tmp for scratch files.
+"""
+import csv
+import os
+import sys
+
+MAP = os.environ.get("GEOLOC_MAP_DIR", "/data/map")
+MODELS = os.environ.get("GEOLOC_MODELS_DIR", "/data/models")
+PREPROCESS = os.environ.get("GEOLOC_PREPROCESS_DIR", "/data/preprocess")
+IMAGES = os.environ.get("GEOLOC_IMAGES_DIR", "/data/dataset/images")
+
+
+def load():
+    """Runs one time, before READY: loads both pipelines (they read MAP, MODELS and PREPROCESS)."""
+    import altitude_router
+    return altitude_router.AltitudeRouter()
+
+
+def localize_one(image_path, meta, router):
+    """Return (lat, lon, confidence) or None for no_match.
+
+    image_path: 16-bit grayscale PNG, 320x256, as captured (not undistorted).
+    meta: the metadata row as a dict of strings (lat_sc, lon_sc, alt, yaw,
+        pitch, roll, cam_fx and more, see interface/metadata.schema.json).
+    """
+    return router.localize_one(image_path, meta)
+
+
+def main():
+    if sys.argv[1:] != ["serve"]:
+        sys.exit("usage: run serve")
+    state = load()
+    print("READY", flush=True)
+    header = next(csv.reader([sys.stdin.readline()]))
+    for line in iter(sys.stdin.readline, ""):
+        if not line.strip():  # a blank line is not an image row (the kit template raised KeyError here)
+            continue
+        meta = dict(zip(header, next(csv.reader([line]))))
+        name = meta.get("filename", "")
+        if not name:
+            print(f"row without a filename, skipped: {line.strip()[:200]!r}", file=sys.stderr, flush=True)
+            continue
+        try:
+            fix = localize_one(f"{IMAGES}/{name}", meta, state)
+        except Exception as e:  # one bad image must not end the run
+            print(f"{name}: {e!r}", file=sys.stderr, flush=True)
+            fix = None
+        if fix is None:
+            print(f"RESULT,{name},no_match,,,", flush=True)
+        else:
+            lat, lon, conf = fix
+            print(f"RESULT,{name},match,{lat:.8f},{lon:.8f},{conf:.3f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

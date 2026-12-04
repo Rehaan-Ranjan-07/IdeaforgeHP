@@ -1,0 +1,131 @@
+# low_alt changelog
+
+One entry per version: what changed, whether answers changed, and how that was checked.
+Versioning rules: `low_alt/__init__.py`.
+
+## 1.0.0 (2026-12-04): p1_pipeline (aquibvishesh @ 4f7a57d) ported to the Jetson
+
+Source: IdeaforgeHP `p1_pipeline/` on branch `aquibvishesh` @ 4f7a57d ("unified, all altitudes"; here it answers the frames
+below the `altitude_router.py` split). Validated there on Python 3.11, numpy 1.26.4, opencv-contrib-python-headless
+4.10.0.84, torch 2.8.0+cu126 (`docs/lock-x86_64-union.txt`, copied for reference).
+Target: Python 3.10.12, numpy 1.26.4, opencv-contrib-python-headless 4.10.0.84, torch 2.8.0 / torchvision 0.23.0 (Jetson
+wheels), rasterio 1.4.4, scipy 1.15.3, pyproj 3.7.1. The library versions the source was validated on are the target's
+(apart from the Jetson torch build), so the gap is Python 3.11 -> 3.10 only.
+
+Same algorithm, thresholds, constants, answer rule and numerics as the source. OpenCV 4.10 behaviour (remap rounding to
+1/32 px) is what the source was validated on, so nothing was "fixed" (cf. high_alt's `cv_compat`, not used here).
+
+Layout (mechanical: module layout inside the package kept):
+
+| p1_pipeline `code/` | container_jetson `code/` |
+|---|---|
+| `geoloc/` | `low_alt/` |
+| `constants.json`, `rule/frozen_R2na_x3.json` | `low_alt/constants.json`, `low_alt/rule/` (byte-identical; SHA-256 `61d8a18c...3568`, `80562edd...9223`) |
+| `mapprep/` (scripts `preprocess` runs) | `low_alt/mapprep/` |
+| `preprocess` (script) | `low_alt/preprocess.py` (module), called by `code/preprocess` 7.1.0 after high_alt |
+| `run` (serve protocol) | `code/run` + `altitude_router.py` (shared with high_alt) + new `code/pipeline_low.py` |
+| `docs/` DECLARATIONS, PLATFORM_DIFFERENCES, PREPROCESS_README, DECISIONS, THIRD_PARTY.txt, licenses/ | `low_alt/docs/` (verbatim: they still use the source's names `geoloc/`, `code/constants.json`, `/data/models/samf`, ...) |
+| `models/{samf,configA,thermal,torch,minima}/` | `models/low_alt/...` (mounted at `/data/models/low_alt`; see `models/README.md`) |
+| `models/dem/` | `models/dem/` (shared with high_alt) |
+
+Not ported (unreachable from `Localizer.load` / `Localizer.localize_one`, `preprocess`, and the four mapprep scripts it runs;
+traced by import):
+- `geoloc/thermal_prep_hook.py`: imported by nothing (the TP1 hook, replaced by `prep_v2`'s `GEOLOC_PREP_THERMAL`).
+- `geoloc/netvlad_dinov2_embed.py`: imported by nothing (an experiment embedder).
+- `geoloc/dinov2_vlad_embed.py`: imported only by `retrieval_model.get_embedder_cls` when `GEOLOC_RETRIEVAL_MODEL=dinov2`,
+  which nothing here sets and `preprocess` strips from its children's environment. `retrieval_model.py` itself is kept
+  (q02_tiles and run_with_configA use it); forcing that variable now raises `ModuleNotFoundError`.
+- `geoloc/matchers/TEMPLATE.py`, `sift.py`, `minima_splg.py`, `minima_xoftr.py`: `constants.json` fixes the matcher to
+  `minima_eloftr`; `matchers.load` imports only the module it is asked for. (`matchers/README.md` is kept verbatim and still
+  lists them.)
+- `mapprep/q01_queries.py`, `mapprep/q03_eval.py`: development evaluation (need the dev frames and truth); `preprocess`
+  runs neither and nothing imports them.
+- `harness_local/`, `README_FIRST.txt`, `docs/README_FOR_IMAGE_BUILDER.md` (the source zip's build notes: Python 3.11,
+  its own layout; superseded by `container_jetson/README.md`), `code/requirements/` (copied to `docs/` for reference only;
+  the image's pins are `container_jetson/requirements.txt`).
+- Kept although not on the serve path, because a kept module still calls them: `third_party/uav_pipeline/pipeline/` (M1-M5,
+  used by `uav_query.make_query` / its debug CLI) and `components/tad_upsampler/model.py` (`uav_query.load_tad`, only with
+  `GEOLOC_TAD` on; `constants.json` sets it off).
+
+### Changes, each with its check
+1. `geoloc` -> `low_alt` everywhere outside `third_party/` and `docs/` (imports, `from geoloc import ...` in mapprep, and
+   comments). Check: after reversing the rename and removing the header lines, `diff -r` against the source shows only the
+   lines listed in 2-4 below.
+2. Paths (`config.py`): `MAP` / `MODELS_ROOT` / `PREPROCESS_ROOT` / `IMAGES` read `GEOLOC_MAP_DIR` / `GEOLOC_MODELS_DIR` /
+   `GEOLOC_PREPROCESS_DIR` / `GEOLOC_IMAGES_DIR` (the names `code/run` and high_alt use), default `$GEOLOC_DATA_ROOT/...`
+   (default `/data`), so the per-folder variables win. `MODELS = <models>/low_alt`, `PREPROCESS = <preprocess>/low_alt`, new
+   `DEM = <models>/dem`. `locate.py`: `CODE_DIR = low_alt/` (constants and rule moved in) and the DEM folder is `config.DEM`
+   (the source's `<models>/dem`; `models` now means `<models>/low_alt`). mapprep: `common.REPO_CODE`, `learn_whiten`'s and
+   `run_with_configA`'s sys.path entry = `code/` (two levels up). `uav_query.main --models` default -> `models/low_alt`
+   (debug CLI). Check: arm64 image, folder overrides resolve in the parent and in a child launched with `env_for()`
+   (`/tmp/MAP /tmp/M/low_alt /tmp/M/dem /tmp/P/low_alt`); `code/preprocess` on a synthetic map wrote the pyramid to
+   `<preprocess>/low_alt/pyramid/` through the subprocess path.
+3. `low_alt/preprocess.py` (from the `preprocess` script; same steps, flags, child environment, order, resume behaviour):
+   - `env_for()` still strips every `GEOLOC_*` / `SAMF_*` / `NETVLAD_*` variable, then sets the source's set plus, new, the
+     resolved `GEOLOC_MAP_DIR` / `GEOLOC_MODELS_DIR` / `GEOLOC_PREPROCESS_DIR`, so a child's `low_alt.config` names the
+     same folders as the parent (the source stripped them: harmless at `/data`, wrong for local tests). Experiment switches
+     (`GEOLOC_PREP_THERMAL`, `GEOLOC_RETRIEVAL_MODEL`, ...) are still stripped (checked).
+   - the log function and log file come from `code/preprocess` (one `preprocess.log`; children's output appended as before);
+     a failed step raises `RuntimeError` (source: `SystemExit`) so `code/preprocess` can carry on with high_alt's result;
+     `map_manifest.json` gains `versions` (`low_alt.versions()`).
+4. `__init__.py`: docstring (version, source, target, components, versioning rules), `__version__`, `versions()`.
+   Every non-vendored module: one header comment line (version, source file, what changed).
+5. Python 3.10: no change needed. Searched for `tomllib`, `ExceptionGroup` / `except*`, `typing.Self`, `datetime.UTC`,
+   `StrEnum`, `TaskGroup`, `hashlib.file_digest`, `math.cbrt/exp2`, `operator.call`, `contextlib.chdir`, `match`
+   statements, atomic regex groups, `itertools.batched`, `Path.walk`, `shutil.rmtree(onexc=)` and other 3.11+/3.12 APIs:
+   none. `from __future__ import annotations` + `float | None` dataclass fields in `third_party/newprep/dem/ppt/dem_gate.py`
+   are fine on 3.10. No numpy 2 API (`samf_embed.numpy_core_alias` is a no-op on 1.26.4, which has `numpy._core`).
+   Vendored files: unchanged (`diff -r` against the source: identical).
+
+### New outside low_alt/
+- `code/pipeline_low.py` 1.0.0: `load()` = `low_alt.locate.Localizer().load()` (any exception: traceback to stderr, state None
+  = no_match, the serve process keeps running); `localize_one()` applies `io.parse_row`'s conversions to the router's dict of
+  strings (the router builds it exactly as `parse_row` does) and passes the router's image path, returns
+  `(lat, lon, confidence)` or None; logs the answer, reason and time per frame. Nothing heavy at import time. stdout is
+  redirected to stderr while low_alt runs (the source's `run` redirected it for the whole process).
+- `code/preprocess` 7.1.0: high_alt, then low_alt; each failure logged with its traceback, the other still runs, exit 1
+  if either failed. high_alt's part unchanged.
+- `code/run` 1.2.0: docstring only.
+
+### Shared process with high_alt (one serve process loads both)
+- `Localizer.load()` sets `GEOLOC_PREP*`, `GEOLOC_PREP_THERMAL_CKPT`, `GEOLOC_CONFIGA_CKPT`, `SAMF_MATCHER_REPOS/WEIGHTS`,
+  `TORCH_HOME` (= `<models>/low_alt/torch`), and `HF_HUB_OFFLINE` / `TRANSFORMERS_OFFLINE` as defaults. high_alt reads none of
+  them (it reads `PPT_DEVICE`, `PPT_REFINE_MIN_BLOCKS`, `HIGH_ALT_*`, `GEOLOC_*_DIR`) and does not use torch hub. No conflict.
+- sys.path: low_alt adds `third_party/samf` (top-level `model`, `parser`), `<models>/low_alt/minima/repos/EfficientLoFTR`
+  (top-level `src` and whatever else that checkout has at its root) at the front, and `third_party/newprep` (`tirpp`),
+  `newprep/thermal` (`thermal_prep`, `restormer_arch`), `newprep/dem` (`dem_block`, `ppt`) at the end. high_alt imports only
+  absolute `high_alt.*` names plus numpy / cv2 / torch / scipy / rasterio / pyproj, and the router loads high_alt first.
+  No conflict (Python 3.10 has no stdlib `parser` module).
+- Global torch state: none changed on this path (`load_tad`'s `torch.set_grad_enabled(False)` needs `GEOLOC_TAD` on;
+  `q02_tiles`' `cudnn.benchmark` runs only in preprocess children). The CFOG reranker keeps a 4-thread pool for the life of
+  the process.
+- GPU memory: both pipelines stay resident on the 16 GB Orin (SAMF, DINOv2-B + LoRA, Restormer, ELoFTR here; Restormer and
+  the coarse search in high_alt). **Not measured.**
+
+### Verification (2026-12-04, laptop, arm64 image `team5624-jetson:7.0.0` under qemu)
+- `py_compile` of every file under `low_alt/` plus `pipeline_low.py`, `pipeline_high.py`, `altitude_router.py`, `run`,
+  `preprocess` with Python 3.10.12: 71 files, 0 failures.
+- Import of every ported module and of every vendored module the serve path loads lazily (newprep `nadir`, `tirpp.*`,
+  `thermal_prep`, `restormer_arch`, `dem_block`, `ppt.*`, TAD model, M1-M5): all OK. The SAMF network fails only on
+  `timm` (not in that image yet; dependencies are pinned separately).
+- CPU smoke test on a synthetic map and frame (PREP v2 with MaDCoW and Wallis "match", north-up, 256 px query, polarity
+  inversion, 8-bit frame, flat-field, multi-crop cut, texture, CRS round trip, CFOG rerank with 4 reader threads,
+  `cfog_t` / `ncc_t`, answer rule, whitening fit): source `geoloc` and port `low_alt` give identical SHA-256 for every
+  intermediate result on Python 3.10.12 (MaDCoW succeeded, no fallback).
+- `code/run serve`, `GEOLOC_ALT_SPLIT_M=300`, empty models dir: READY; a 100 m row answers `no_match` from low_alt (load
+  failed: no map; with a synthetic map and fake tile banks it got as far as building SAMF and failed on `timm`), an 800 m
+  row `no_match` from high_alt (no map). Tracebacks on stderr, exit 0.
+- `code/preprocess`: empty map -> both pipelines logged as failed, exit 1. Synthetic map -> high_alt prepared, low_alt
+  pyramid built under `<preprocess>/low_alt/pyramid/`, SAMF tile step failed on `timm` (logged with the child's
+  traceback), exit 1. `run_with_configA.py q02_tiles.py` swaps in `ConfigADinov2Embedder`; `learn_whiten.py` wrote
+  whitening files from synthetic banks.
+
+### Not yet checked (to do)
+- Anything with the real weights (not on this laptop): end-to-end answers vs the source on its dev frames, and on the
+  Jetson GPU (fp16 autocast in SAMF, cuFFT/cuDNN numerics).
+- Per-frame time on the Orin NX at 15 W against the 30 s limit (`constants.json` has no `max_seconds`, so the guard is
+  25.5 s); start-up time with both pipelines and the low_alt warm-up within the 10 min limit; GPU memory with both loaded.
+- Preprocessing time and size for the whole map on the organisers' server (the source never measured whole-map mode).
+- Packages for the serve path not in the base image (see the port report / `container_jetson/requirements.txt`): `timm`,
+  `peft` (+ `transformers`, `accelerate`, `safetensors`, `huggingface_hub`), `tqdm` (imported by SAMF's `aggregation.py`,
+  not stubbed), `einops`, and whatever the EfficientLoFTR checkout imports (`kornia`, `loguru`, `yacs` per the source lock).
