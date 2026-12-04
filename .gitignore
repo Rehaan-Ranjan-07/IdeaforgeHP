@@ -1,5 +1,84 @@
-# Docker base image tarball (2.3 GB, exceeds GitHub 100 MB limit)
-*.tar.gz
+# --- The published base image and any docker save/load tar ---
+# The base is ~2.4 GB and comes from the organizers; never commit it.
+uav-geoloc-base*.tar.gz
 *.tar
+*.tar.gz
+
+# --- The map: GeoTIFFs, released 24-48 h before the evaluation ---
+/map/
+/maps/
+*.tif
+*.tiff
+*.tfw
+*.ovr
+*.aux.xml
+
+# --- Datasets and scratch ---
+/data/
+/dataset/
+/sample/
+/outputs/
+/out/
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+!docs/**/*.png
+!docs/**/*.jpg
+
+# --- Preprocessing output: regenerate it, never commit it ---
+# (code/preprocess is a FILE, not matched by this directory pattern)
+/preprocess/
+
+# --- Compiled inference artefacts. An engine is tied to the GPU and the
+#     TensorRT version that built it, so it is never portable and never
+#     shipped: engines are built during the serve start-up, into /tmp.
+*.engine
+*.plan
+*.trt
+*.onnx
+
+# --- Weights ---
+/models/*
+!/models/.gitkeep
+!/models/README.md
+
+# --- Harness runs: keep only the small summaries, drop results.csv,
+#     timing.csv, runtime_profile.csv and serve.stderr.log ---
+/runs/**
+!/runs/**/
+!/runs/**/score.json
+!/runs/**/summary.json
+
+# scripts/dev_eval.py writes derived datasets under runs/. Their metadata.csv
+# carries lat_gtruth, which is organiser data and must never be committed
+# (guidelines, data handling). These rules come after the exceptions above so
+# that widening one cannot let the truth through by accident.
+/runs/**/metadata.csv
+/runs/**/offsets.csv
+
+# --- Python ---
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.venv-report/
+*.egg-info/
+
+# Claude Code session state (worktrees, caches): never part of a freeze.
+.claude/
+
+# --- Experimental map preprocessing (coarse-stage pyramids, ~2 GB).
+#     Output of code on feat/exp-samf-eloftr, not part of any submission. ---
+/preprocess_exp/
+
+# --- Experiment-branch weights (SAMF, ELoFTR, MINIMA, Restormer).
+#     Moved out of models/ so they are not frozen into the submission;
+#     feat/exp-samf-eloftr expects them back at models/ to run. ---
+/models_exp/
+
+
+# --- Presentation is not published to the repo ---
+/presentation/
