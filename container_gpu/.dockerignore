@@ -1,0 +1,8 @@
+code
+models
+scripts
+*.md
+*.tar
+*.tar.gz
+*.sha256
+.git

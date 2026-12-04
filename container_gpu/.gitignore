@@ -1,0 +1,9 @@
+# Copies made by scripts/sync_code.sh from ../container_jetson; never edit or commit them
+/code/
+/models/*
+!/models/.gitkeep
+!/models/README.md
+*.tar
+*.tar.gz
+__pycache__/
+*.pyc

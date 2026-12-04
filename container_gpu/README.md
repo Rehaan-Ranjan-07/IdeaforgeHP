@@ -1,0 +1,40 @@
+# container_gpu
+
+x86_64 GPU-server image (accuracy-only run) for the same pipeline as `../container_jetson`. Same models, weights,
+thresholds and decision logic; only platform-forced differences. **`code/` and `models/` here are copies** made by
+`scripts/sync_code.sh` from `../container_jetson` (never edit them; change the source in its own PR).
+
+## Status
+Built and tested on 4 Dec 2026 on an **NVIDIA GeForce RTX 5060** laptop GPU (Blackwell, compute capability 12.0, 8 GB),
+driver 595.99.02, Docker 29.9.2. Map: the two Pokhran dev tiles (2.3 GB). Dev set: Pokhran, 500 images.
+
+| | Result |
+|---|---|
+| Image `team5624-gpu:dev` | 30.0 GB (`docker image inspect`), FROM `uav-geoloc-base:x86-twin` |
+| `gpu_check.py --scan` | SCAN OK: all kernels run; 20 of 321 CUDA libraries checked for sm_120 code (cuFFT by a runtime test) |
+| Preprocessing run time | about **64 min** from scratch: high_alt 2.1 min, pyramid 2.0, SAMF tiles 19.6, Config A tiles 37.4, whitening 2.8 |
+| `pre/` size | **7.2 GB** (low_alt 6.47 GB, high_alt 0.7 GB) |
+| Serve | READY in 33.5 s; 2.1 s per image on average, 4.8 s max; 0 restarts or timeouts; memory peak 13.8 GB |
+| Pokhran dev score (500 m split) | 462/500 answered, 3833 points, accuracy **0.767** (95% CI 0.729-0.802), 46.0 / 60 |
+
+Preprocessing ran with `/data/models` read-only and `--network none`, as on the server. The time adds the steps of two
+runs (the first stopped at Config A, the second reused the pyramid and SAMF tiles).
+- `models/low_alt/` and `models/dem/` are not in `container_jetson/models/` yet; without them low-altitude frames answer `no_match`.
+
+## Platform differences
+| | Jetson | GPU server |
+|---|---|---|
+| Base image | `uav-geoloc-base:jp6-arm64` | `uav-geoloc-base:x86-twin` |
+| CUDA / cuDNN / TensorRT | 12.6 / 9.3 / 10.3 | 12.8 / 9.10 / 10.9 |
+| torch, torchvision | 2.8.0, 0.23.0 (Jetson cu126 wheels) | 2.8.0, 0.23.0 (cu128 wheels, include sm_120) |
+| Docker flag | `--runtime nvidia` | `--gpus all` |
+| numpy, OpenCV, `requirements.txt` | identical | identical (`sync_code.sh --check` enforces it) |
+
+## Build and test
+1. `sha256sum uav-geoloc-base_x86-twin.tar.gz` must equal `ae1ef67071577c21786e627adf10894327de66ffe6ca1f74ac6e04f32f92624d`;
+   `docker load -i uav-geoloc-base_x86-twin.tar.gz`; `python3 <kit>/tools/freeze.py --check-base uav-geoloc-base:x86-twin`.
+2. `scripts/sync_code.sh && scripts/sync_code.sh --check`
+3. `docker build -t team5624-gpu:dev .`
+4. `docker run --rm --gpus all --entrypoint python3 team5624-gpu:dev /opt/env/gpu_check.py`
+5. From the kit root:
+   `python3 harness/evaluate.py --image team5624-gpu:dev --code container_gpu/code --models container_gpu/models --preprocess pre/ --run-preprocess --map <map> --dataset <dev set>`
