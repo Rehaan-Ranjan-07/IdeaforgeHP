@@ -1,7 +1,4 @@
-"""The map reader uses only the full-resolution map: no pre-shrunk copies, the file's own overviews ignored.
-
-Ported to high_alt 7.0.0: imports only (ppt.maps.geo -> high_alt.map_prep.geo).
-"""
+"""The map reader uses only the full-resolution map: no pre-shrunk copies, file overviews ignored."""
 import numpy as np
 import pytest
 

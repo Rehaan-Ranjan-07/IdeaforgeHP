@@ -1,8 +1,4 @@
-"""Whole-picture search turn/scale tries (ppt/matching/dense.py): the coarse-to-fine walk finds the same best try as the full
-grid with fewer tries, and the default grid is unchanged.
-
-Ported to high_alt 7.0.0: imports only (ppt.matching.dense -> high_alt.runner.matching.dense, ppt.search.area -> high_alt.runner.area).
-"""
+"""Dense search: the coarse-to-fine walk finds the same best try as the full grid with fewer tries."""
 import numpy as np
 import pytest
 
@@ -58,7 +54,6 @@ def test_match_dense_c2f_same_answer_as_grid():
         match_dense(q, qmask, ref, rmask, uav, rots, scs, search="bogus")
 
 
-# ----------------------------------------------------------------------------- CFOG edge kernel (sobel3 default)
 @pytest.fixture
 def edge_reset():
     from high_alt.runner.matching import dense

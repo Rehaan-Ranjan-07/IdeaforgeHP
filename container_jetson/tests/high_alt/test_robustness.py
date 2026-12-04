@@ -1,7 +1,4 @@
-"""One bad frame must not stop a run; fewer than 5 valid tiles = no match; the tile-vote docs say 5/9.
-
-Ported to high_alt 7.0.0: imports (ppt.search.tiles -> high_alt.runner.tiles); run_frame.error_row -> runner.serve.localize_one's error path; the doc check reads the 7.0.0 files.
-"""
+"""One bad frame must not stop a run; fewer than 5 valid tiles = no match; the tile-vote docs say 5/9."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,8 +33,7 @@ def test_share_is_taken_over_the_valid_tiles(monkeypatch):
 
 
 def test_error_row_has_no_answer(tmp_path):
-    # v7 run_frame.error_row (a dict row) -> 7.0.0 runner.serve.localize_one, whose error path builds the same row
-    # internally and returns None (no_match) with the error logged: no answer, the error text kept, the run goes on
+    # the error path returns None (no_match) with the error logged, and the run goes on
     from high_alt.runner import serve
     logs = []
     state = dict(log=logs.append, cuda=False, pre=None, loc=None, n=0)
@@ -49,7 +45,6 @@ def test_error_row_has_no_answer(tmp_path):
 
 def test_docs_name_the_5_9_bar():
     root = Path(__file__).resolve().parents[2] / "code"
-    # v7 scripts/run_frame.py + run_pipeline.sh -> runner/serve.py (SETTINGS) and pipeline_high.py; ppt/search -> runner
     for rel in ("high_alt/runner/serve.py", "high_alt/runner/locate.py", "pipeline_high.py"):
         t = (root / rel).read_text()
         assert "4 of 9" not in t.replace("(>= 4 of 9", "").replace("v0-v5 used 4/9", "") or "5/9" in t, rel

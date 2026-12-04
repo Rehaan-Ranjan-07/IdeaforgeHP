@@ -1,7 +1,4 @@
-"""New pre-processing (ppt/preprocess, ppt/maps/dem_gate.py): step parsing, DEM 2 gate weights, Restormer + MaDCoW on a synthetic frame.
-
-Ported to high_alt 7.0.0: imports (ppt.preprocess -> high_alt.image_proc, ppt.maps.dem_gate -> high_alt.map_prep.dem_gate); Preprocessor gets weights_dir=<container_jetson>/models/high_alt/weights.
-"""
+"""Pre-processing: step parsing, DEM gate weights, Restormer + MaDCoW on a synthetic frame."""
 from pathlib import Path
 
 import numpy as np

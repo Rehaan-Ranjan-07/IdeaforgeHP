@@ -1,4 +1,3 @@
-"""Ported to high_alt 7.0.0: imports only (ppt.photo -> high_alt.image_proc.photo)."""
 import numpy as np
 import pytest
 

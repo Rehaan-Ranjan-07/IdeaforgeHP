@@ -1,11 +1,4 @@
-"""Synthetic test data: an aerial-looking ground texture and a renderer for UAV frames.
-
-Lets us test PPT end-to-end with exact ground truth and a camera like the problem
-statement's (320x256, 92 deg HFOV, hard-mounted, airframe tilt), before real data exists.
-
-
-Ported to high_alt 7.0.0: imports only (ppt.photo -> high_alt.image_proc.photo).
-"""
+"""Synthetic test data: an aerial-looking ground texture and a UAV frame renderer with exact ground truth."""
 from __future__ import annotations
 
 import cv2
@@ -16,16 +9,10 @@ from high_alt.image_proc.photo.rectify import Window
 
 
 def ps_camera_guess() -> Camera:
-    """Guess of the PS thermal camera until the real intrinsics arrive.
-
-    The PS says 320x256 and 92 deg HFOV, and its sigma example implies f ~ 200 px. An
-    equidistant fisheye (r = f * theta) with f = 200 gives exactly 92 deg across 320 px
-    (200 * 0.803 rad = 160.6 px), so we model it as cv2.fisheye with zero coefficients.
-    """
+    """Stand-in PS thermal camera: 320x256, 92 deg HFOV, equidistant fisheye (r = f * theta) with f = 200 px."""
     return Camera(320, 256, 200.0, 200.0, 159.5, 127.5, (0.0, 0.0, 0.0, 0.0), "fisheye")
 
 
-# ----------------------------------------------------------------------------- texture
 def make_texture(size: int = 6000, seed: int = 0) -> np.ndarray:
     """Procedural farmland/village texture, uint8 gray, size x size pixels."""
     rng = np.random.default_rng(seed)
@@ -110,9 +97,7 @@ class TextureMap:
 
 
 def thermal_like(img: np.ndarray, rng, flip_bias: float | None = None) -> np.ndarray:
-    """Turn a daytime grayscale map patch into a rough heat-camera look (uint8 in/out):
-    blurrier detail, bright<->dark swaps in random patches (e.g. water warm at night), and a random
-    tone curve. Camera-side effects (lens shading, noise) are added after rendering."""
+    """Rough heat-camera look of a daytime grey patch (uint8 in/out): blur, random bright/dark swaps, random tone curve."""
     f = img.astype(np.float32) / 255.0
     h, w = f.shape[:2]
     f = cv2.GaussianBlur(f, (0, 0), rng.uniform(0.8, 1.8))
@@ -173,11 +158,8 @@ def make_terrain(extent_m: float = 3000.0, relief_m: float = 60.0, gsd: float = 
 
 
 def cast_rays(d_ned: np.ndarray, cam_ne, cam_z: float, terrain: Terrain | None, iters: int = 20):
-    """Intersect NED rays from a camera at (cam_ne, height cam_z above datum) with the terrain.
-
-    Returns ground N, E and a hit mask. Fixed-point iteration on the ray parameter; fine for
-    gentle terrain (no occlusion handling).
-    """
+    """Intersect NED rays from (cam_ne, cam_z above datum) with the terrain; returns ground N, E and a hit mask.
+    Fixed-point iteration, fine for gentle terrain (no occlusion)."""
     down = d_ned[..., 2]
     hit = down > np.cos(np.radians(85)) * np.linalg.norm(d_ned, axis=-1)
     safe = np.where(hit, down, 1.0)

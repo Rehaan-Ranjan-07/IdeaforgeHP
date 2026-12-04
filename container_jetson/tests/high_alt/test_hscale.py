@@ -1,8 +1,6 @@
-"""ideaforge_sobel3_tile_hscale: same logic as tile_cache; every window = base x max(1, h / 1600 m)
-(base 60 m: precise check, refinement re-match + acceptance, height sweep, tile re-anchor; base 250 m: re-check, tile votes).
-Synthetic scene of test_cache_fallback (h = 300 m, no DEM).
-
-Ported to high_alt 7.0.0: imports only (ppt.search -> high_alt.runner, ppt.fast / ppt.scoring -> high_alt.common).
+"""Height-scaled windows: every window = base x max(1, h / 1600 m).
+Base 60 m: precise check, refinement, height sweep, tile re-anchor; base 250 m: re-check, tile votes.
+Uses the synthetic scene of test_cache_fallback (h = 300 m, no DEM).
 """
 import pytest
 

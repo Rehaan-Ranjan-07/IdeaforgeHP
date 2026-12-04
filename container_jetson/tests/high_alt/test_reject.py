@@ -1,7 +1,4 @@
-"""The refusal rule (ppt/search/reject.py) and its use in scripts/evaluate.py.
-
-Ported to high_alt 7.0.0: imports (ppt.search.reject -> high_alt.runner.reject); the scripts/evaluate.py test is skipped (not ported).
-"""
+"""The refusal rule."""
 import sys
 from pathlib import Path
 
@@ -64,7 +61,7 @@ def test_evaluate_youden_and_auc():
 
 
 def test_tile_rule_answers_from_5_of_9():
-    assert not reject.refuse(5 / 9, "tile")                    # exactly 5 of 9 agreeing: answer (code_v6 bar; v0-v5 4/9)
+    assert not reject.refuse(5 / 9, "tile")                    # exactly 5 of 9 agreeing: answer
     assert not reject.refuse(np.mean([True] * 5 + [False] * 4), "tile")
     assert reject.refuse(4 / 9, "tile") and reject.refuse(0.0, "tile")
     assert not reject.refuse(5 / 8, "tile")                    # fewer tiles matched: share counts

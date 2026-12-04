@@ -1,8 +1,7 @@
-"""tmpl_cache + cand_fallback (ideaforge_sobel3_tile_cache) on a synthetic GeoTIFF map, through Locator.locate:
-- the cache gives the same answer as the uncached code (same flags otherwise) and is actually hit;
-- the fallback runs ranks 2..4 when rank 1 is refused (forced here with a tile bar of 1.01) and logs every try.
+"""tmpl_cache + cand_fallback on a synthetic GeoTIFF map, through Locator.locate.
 
-Ported to high_alt 7.0.0: imports only (ppt.search -> high_alt.runner, ppt.fast -> high_alt.common.fast, ppt.photo -> high_alt.image_proc.photo).
+The cache must give the same answer as uncached and be hit; the fallback runs ranks 2..4 when rank 1
+is refused (forced with a tile bar of 1.01) and logs every try.
 """
 import json
 

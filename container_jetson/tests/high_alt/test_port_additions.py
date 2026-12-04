@@ -1,5 +1,4 @@
-"""New in the Jetson port (high_alt 7.0.0, 2026-12-04): altitude router, serve's metadata conversion, the OpenCV 5
-remap numerics on OpenCV 4.x (image_proc.cv_compat), and the preprocess manifest version check."""
+"""Altitude router, serve metadata conversion, OpenCV 5 remap numerics on OpenCV 4.x, preprocess manifest version check."""
 import json
 import math
 
@@ -7,7 +6,6 @@ import numpy as np
 import pytest
 
 
-# ----------------------------------------------------------------------------- altitude_router.route
 def test_route_thresholds_and_bad_alt_fallback():
     import altitude_router as ar
     assert ar.route({"alt": "300"}, split_m=300.0, fallback="high") == "high"          # at the split: high
@@ -19,7 +17,6 @@ def test_route_thresholds_and_bad_alt_fallback():
         assert ar.route(bad, split_m=300.0, fallback="low") == "low", bad
 
 
-# ----------------------------------------------------------------------------- runner.serve.meta_from_strings
 def test_meta_from_strings_numeric_columns_only():
     from high_alt.runner.serve import NUMERIC_COLUMNS, meta_from_strings
     row = {c: "1.5" for c in NUMERIC_COLUMNS}
@@ -28,13 +25,12 @@ def test_meta_from_strings_numeric_columns_only():
     assert m["filename"] == "0001.png" and isinstance(m["filename"], str)
     assert m["extra"] == "12"                                       # not a pipeline column: stays a string
     assert m["pitch"] == 352.0 and type(m["pitch"]) is float        # not wrapped to -8
-    assert m["cam_fx"] == 200.0 and type(m["cam_fx"]) is float      # v7 / pandas gave int; every reader float()s it
+    assert m["cam_fx"] == 200.0 and type(m["cam_fx"]) is float      # every reader float()s it
     assert math.isnan(m["alt_takeoff_pt_dem"])                      # pandas NA token
     assert all(type(m[c]) is float for c in NUMERIC_COLUMNS)
     assert m["lat_sc"] == 1.5
 
 
-# ----------------------------------------------------------------------------- image_proc.cv_compat.remap
 def test_cv_compat_remap_agrees_with_cv2_on_smooth_ramp():
     import cv2
     from high_alt.image_proc.cv_compat import remap
@@ -61,7 +57,6 @@ def test_cv_compat_remap_exact_subpixel():
     # (no such check for INTER_CUBIC: OpenCV's Keys kernel uses A = -0.75, which does not reproduce a linear ramp)
 
 
-# ----------------------------------------------------------------------------- map_prep.prepare.load_manifest
 def test_load_manifest_rejects_wrong_format_version(tmp_path):
     from high_alt import map_prep
     from high_alt.map_prep.prepare import load_manifest

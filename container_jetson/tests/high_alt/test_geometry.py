@@ -1,8 +1,4 @@
-"""Geometry tests: problem-statement mounting and attitude axes, camera model, the remap-based flattening (PPT),
-scoring.
-
-Ported to high_alt 7.0.0: imports only (ppt.photo -> high_alt.image_proc.photo, ppt.scoring -> high_alt.common.scoring).
-"""
+"""Mounting and attitude axes, camera model, remap-based rectification, scoring."""
 import time
 
 import cv2
@@ -26,7 +22,6 @@ def g(uv, R, cam=CAM, h=H):
     return pixel_to_ground(np.array([uv], float), cam, R, h)[0]
 
 
-# ------------------------------------------------------------------ mounting / attitude axes
 def test_1_ps_zero_attitude_axes():
     R = R_nc_from_ps(0, 0, 0)
     n, e = g((CX, CY + 50), R)          # image down = UAV front = North
@@ -50,7 +45,6 @@ def test_4_ps_yaw_90():
     assert e > 0 and abs(n) < 1e-9
 
 
-# ------------------------------------------------------------------ camera model
 @pytest.mark.parametrize("cam", [
     Camera(320, 256, 200, 200, 159.5, 127.5, (-0.25, 0.08, 0.001, -0.0005, -0.01), "pinhole"),
     Camera(320, 256, 200, 200, 159.5, 127.5, (0.0, 0.0, 0.0, 0.0), "fisheye"),
@@ -90,7 +84,6 @@ def test_boresight_small_rotation_about_optical_axis():
     assert abs(n) < 1e-9 and abs(e) < 1e-9  # pure image rotation keeps the centre in place
 
 
-# ------------------------------------------------------------------ rectification
 def test_rectify_recovers_ground_texture():
     """Render a tilted fisheye frame from a known map, rectify it, compare with the map."""
     tex = make_texture(1500, seed=4)
@@ -150,7 +143,6 @@ def test_rectify_speed_320x256():
     assert dt < 0.020, f"{dt * 1000:.1f} ms"
 
 
-# ------------------------------------------------------------------ scoring
 def test_ps_sigma_and_points():
     assert ps_sigma(1000, 200) == pytest.approx(17.0, abs=0.1)  # PS example: ~17 m at 1000 m
     s = ps_sigma(100, 200)
