@@ -1,19 +1,11 @@
 """High-altitude pipeline for altitude_router.py: thin adapter over high_alt.runner.serve.
 
-Version 7.0.0 (2026-12-04)  (= high_alt 7.0.0, code_v7_fast ported to the Jetson)
-Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10.12, torch 2.8.0 (Jetson build, CUDA 12.6), numpy 1.26.4,
-OpenCV 4.10.0.84, scipy 1.15.3, rasterio 1.4.4, pyproj 3.7.1 (pins: ../Dockerfile and ../requirements.txt). No pandas.
+The router calls load() once before READY, then localize_one(image_path, meta, state) per row, which returns
+(lat, lon, confidence) or None (no_match). Env GEOLOC_MAP_DIR / GEOLOC_PREPROCESS_DIR / GEOLOC_MODELS_DIR override
+/data/map, /data/preprocess, /data/models for local tests.
 
-The router imports this module from /data/code and calls
-    load() -> state                                     once, before READY
-    localize_one(image_path, meta, state)               per row: (lat, lon, confidence) or None (no_match)
-Folders, settings and the warm-up: see high_alt/runner/serve.py (env GEOLOC_MAP_DIR, GEOLOC_PREPROCESS_DIR,
-GEOLOC_MODELS_DIR override /data/map, /data/preprocess, /data/models for local tests).
-
-A start-up failure of this pipeline (no usable map, unreadable weights, ...) is logged with its traceback to stderr and
-turns this pipeline into no_match for every frame (state None) instead of ending the serve process before READY: a
-failed start-up would be retried by the harness and, after three, every image would count as no_match anyway, and the
-low-altitude pipeline keeps answering its frames.
+A start-up failure is logged to stderr and turns this pipeline into no_match for every frame (state None) rather than
+killing the serve process before READY; the low-altitude pipeline keeps answering its frames.
 """
 import sys
 import traceback

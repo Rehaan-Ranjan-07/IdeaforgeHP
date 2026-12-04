@@ -1,38 +1,16 @@
 #!/usr/bin/env python3
-"""Altitude router: sends each frame to the high-altitude or the low-altitude pipeline.
+"""Altitude router: sends each frame to the high- or low-altitude pipeline.
 
-Version 1.0.0 (2026-12-04)
-Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10 (image uav-geoloc-base:jp6-arm64).
-Dependencies: Python standard library only. No third-party packages, so nothing to pin in requirements.txt.
-Checked on Python 3.10.12 in uav-geoloc-base:jp6-arm64 (arm64, qemu) and uav-geoloc-base:x86-twin.
+Rule: alt >= ALT_SPLIT_M -> high, else low. `alt` is the metadata column "UAV altitude above the take-off point,
+meters" (interface/metadata.schema.json); a missing or non-numeric alt goes to FALLBACK.
 
-Rule: alt >= ALT_SPLIT_M  -> high pipeline,  alt < ALT_SPLIT_M -> low pipeline.
-`alt` is the metadata column "UAV altitude above the take-off point, meters"
-(interface/metadata.schema.json). A row whose alt is missing or not a number
-goes to FALLBACK (default "high").
+Env: GEOLOC_ALT_SPLIT_M (default 300.0, placeholder: tune on the dev set), GEOLOC_ALT_FALLBACK ("high" or "low").
 
-Settings (environment variables, so the threshold can be tuned without a code change):
-    GEOLOC_ALT_SPLIT_M     threshold in metres            (default 300.0, PLACEHOLDER: tune on the dev set)
-    GEOLOC_ALT_FALLBACK    "high" or "low" for a bad alt  (default "high")
+Each pipeline module (`pipeline_high`, `pipeline_low`) exposes load() -> state and
+localize_one(image_path, meta, state) -> (lat, lon, confidence) or None. A missing module becomes a no_match stub.
 
-Pipelines
----------
-Each pipeline is a module with the same two functions as code/run:
-    load() -> state
-    localize_one(image_path, meta, state) -> (lat, lon, confidence) or None
-The router imports `pipeline_high` and `pipeline_low` from this folder. A module
-that does not exist yet is a stub that answers None (no_match), so the high
-pipeline can be built and scored alone first.
-
-Use in code/run:
-    import altitude_router
-    def load():                                   return altitude_router.AltitudeRouter()
-    def localize_one(image_path, meta, router):   return router.localize_one(image_path, meta)
-
-Offline split of a dev set (to evaluate each pipeline on its own frames):
+Offline split of a dev set into <out_dir>/high/ and <out_dir>/low/ (metadata.csv + symlinked images/):
     python3 altitude_router.py <dataset_dir> <out_dir> [--split 300]
-writes <out_dir>/high/ and <out_dir>/low/, each with metadata.csv and images/
-(symlinks), in the dataset layout the harness expects.
 """
 import csv
 import importlib
@@ -65,7 +43,7 @@ def route(meta, split_m=ALT_SPLIT_M, fallback=FALLBACK):
 
 
 class _Stub:
-    """Stands in for a pipeline that is not written yet: always no_match."""
+    """Placeholder for a missing pipeline: always no_match."""
 
     def __init__(self, name):
         self.__name__ = name
@@ -81,14 +59,14 @@ def _import_pipeline(module_name):
     try:
         return importlib.import_module(module_name)
     except ModuleNotFoundError as e:
-        if e.name != module_name:  # the module exists but one of its imports is missing: a real error
+        if e.name != module_name:  # module exists but one of its imports is missing
             raise
         log(f"{module_name} not found, its frames answer no_match")
         return _Stub(module_name)
 
 
 class AltitudeRouter:
-    """Loads both pipelines once (before READY) and dispatches each frame by altitude."""
+    """Loads both pipelines once and dispatches each frame by altitude."""
 
     def __init__(self, high=None, low=None, split_m=ALT_SPLIT_M, fallback=FALLBACK):
         self.split_m = split_m
@@ -116,7 +94,7 @@ class AltitudeRouter:
 
 
 def split_dataset(dataset_dir, out_dir, split_m=ALT_SPLIT_M, fallback=FALLBACK):
-    """Write <out_dir>/{high,low}/metadata.csv and images/ symlinks. Returns the row count per side."""
+    """Write <out_dir>/{high,low}/metadata.csv and image symlinks; return the row count per side."""
     src_meta = os.path.join(dataset_dir, "metadata.csv")
     src_imgs = os.path.abspath(os.path.join(dataset_dir, "images"))
     with open(src_meta, newline="") as f:
