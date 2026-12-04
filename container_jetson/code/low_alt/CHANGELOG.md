@@ -3,6 +3,19 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 1.1.0 (2026-12-04): MaDCoW without torch, same answers
+
+`prep_v2` runs MaDCoW (`GEOLOC_PREP_MADCOW=1`, the serve default from `constants.json`) on the new non-vendored
+`low_alt/madcow_np.py` by default; `GEOLOC_PREP_MADCOW_IMPL=torch` selects the vendored `third_party/newprep/tirpp/madcow.py`
+(unchanged). New modules `madcow_np.py`, `lbfgs_np.py`, `torch_numerics.py` are copies of high_alt 7.1.0's
+`image_proc/tirpp/` files with only the imports changed (vendored `tirpp.geometry`, plain `cv2.remap` as the vendored
+madcow.py, relative imports); `tests/high_alt/test_madcow_np.py::test_low_alt_copies_in_sync` keeps them identical.
+
+Answers unchanged on the Jetson: on aarch64 the default numerics reproduce the Jetson torch wheel's float64 arithmetic,
+so the warp's mesh, map_x, map_y and mask are bit-identical to the vendored madcow.py (checked under qemu cortex-a78ae
+with the Dockerfile's wheel: `tests/jetson/madcow_bit_identical.py`; details in high_alt/CHANGELOG.md 7.1.0). The
+optional frame cache key (`GEOLOC_PREP_CACHE`) now includes the implementation, so old cache entries are recomputed.
+
 ## 1.0.0 (2026-12-04): p1_pipeline (aquibvishesh @ 4f7a57d) ported to the Jetson
 
 Source: IdeaforgeHP `p1_pipeline/` on branch `aquibvishesh` @ 4f7a57d ("unified, all altitudes"; here it answers the frames

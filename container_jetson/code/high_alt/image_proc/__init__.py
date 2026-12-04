@@ -11,10 +11,12 @@ Output: uint16 on the raw grid when `madcow` ran (0 = no data), float32 otherwis
 Weights dir: explicit arg, else $HIGH_ALT_WEIGHTS, else /data/models/high_alt/weights, else the repo copy (resolve_weights_dir).
 Every bilinear / bicubic cv2.remap here goes through cv_compat.remap (OpenCV 5 coordinate exactness on 4.10; 4.10's 1/32 px
 rounding left invert_map only ~25 % of the frame valid instead of ~98 %).
+MaDCoW: $HIGH_ALT_MADCOW (read when the Preprocessor is built): "numpy" (default) = tirpp/madcow_np.py, torch-free, same
+bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code).
 """
 from __future__ import annotations
 
-__version__ = "7.0.0"
+__version__ = "7.1.0"
 
 import os
 import sys
@@ -29,6 +31,8 @@ WEIGHTS_ENV = "HIGH_ALT_WEIGHTS"
 CONTAINER_WEIGHTS = Path("/data/models/high_alt/weights")
 REPO_WEIGHTS = HERE.parents[2] / "models" / "high_alt" / "weights"
 STEPS = ("restormer", "madcow", "demgate")
+MADCOW_ENV = "HIGH_ALT_MADCOW"
+MADCOW_IMPLS = ("numpy", "torch")
 DEFAULT_STEPS = "restormer,madcow,demgate"
 
 
@@ -41,6 +45,14 @@ def parse_steps(s: str):
     if bad:
         raise ValueError(f"unknown preprocessing step(s) {bad}; choose from {STEPS} or 'none'")
     return steps
+
+
+def madcow_impl() -> str:
+    """$HIGH_ALT_MADCOW: "numpy" (default, tirpp/madcow_np.py) or "torch" (tirpp/madcow.py). Raises on any other value."""
+    v = os.environ.get(MADCOW_ENV, "numpy").strip().lower()
+    if v not in MADCOW_IMPLS:
+        raise ValueError(f"{MADCOW_ENV}={v!r}: expected one of {MADCOW_IMPLS}")
+    return v
 
 
 def resolve_weights_dir(weights_dir=None) -> Path:
@@ -68,6 +80,7 @@ class Preprocessor:
         self.steps = tuple(steps)
         self.prep = None
         self.weights_dir = None
+        self.madcow_impl = madcow_impl() if "madcow" in self.steps else None
         if "restormer" in self.steps:
             from high_alt.image_proc.thermal_prep import ThermalPrep
             self.weights_dir = resolve_weights_dir(weights_dir)
@@ -81,7 +94,10 @@ class Preprocessor:
             return x
         from high_alt.image_proc.tirpp.enhance import adaptive_wallis, robust_normalize
         from high_alt.image_proc.tirpp.geometry import Camera
-        from high_alt.image_proc.tirpp.madcow import MaDCoWWarper
+        if self.madcow_impl == "torch":
+            from high_alt.image_proc.tirpp.madcow import MaDCoWWarper
+        else:
+            from high_alt.image_proc.tirpp.madcow_np import MaDCoWWarper
         from high_alt.image_proc.nadir_invert import invert_map
         from high_alt.image_proc.cv_compat import remap
         xn, _, _ = robust_normalize(np.asarray(x, np.float32), None, 0.1, 99.9)

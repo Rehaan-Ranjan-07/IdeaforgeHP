@@ -1,7 +1,7 @@
 """madcow_np (NumPy MaDCoW, no torch) against madcow.py (torch): FMA emulation, L-BFGS port, analytic gradients vs
 autograd, and the full warp on synthetic frames with straight roads and margin objects.
 
-Version 7.1.0-draft (2026-12-04), branch madcow_optimization. Needs torch (the reference); skipped without it.
+Version 7.1.0 (2026-12-04). Needs torch (the reference); skipped without it.
 """
 from fractions import Fraction
 
@@ -352,3 +352,27 @@ def test_exact_warp_bit_identical_to_torch(seed):
     got = mn.MaDCoWWarper(cam, mode="rect", numerics=_torch_numerics()).prepare(img)
     for k in ("_P", "map_x", "map_y", "mask"):
         assert np.array_equal(getattr(got, k), getattr(ref, k)), k
+
+
+# ---------------------------------------------------------------------------------------------- low_alt copies
+LOW_ALT_REWRITES = [
+    ("from high_alt.image_proc.cv_compat import remap\n",
+     "from cv2 import remap                                  # low_alt: OpenCV 4.10 remap, as the vendored tirpp/madcow.py\n"),
+    ("from high_alt.image_proc.tirpp.geometry import Camera, Undistorter\n",
+     "from tirpp.geometry import Camera, Undistorter         # vendored newprep/tirpp (on sys.path via prep_v2._tirpp)\n"),
+    ("from high_alt.image_proc.tirpp.lbfgs_np import ", "from .lbfgs_np import "),
+    ("from high_alt.image_proc.tirpp.torch_numerics import ", "from .torch_numerics import "),
+]
+
+
+@pytest.mark.parametrize("name", ["madcow_np.py", "lbfgs_np.py", "torch_numerics.py"])
+def test_low_alt_copies_in_sync(name):
+    """low_alt/<name> = header line + high_alt/image_proc/tirpp/<name> with LOW_ALT_REWRITES applied, nothing else."""
+    from pathlib import Path
+    code = Path(__file__).resolve().parents[2] / "code"
+    src = (code / "high_alt" / "image_proc" / "tirpp" / name).read_text()
+    for a, b in LOW_ALT_REWRITES:
+        src = src.replace(a, b)
+    low = (code / "low_alt" / name).read_text()
+    header, body = low.split("\n", 1)
+    assert header.startswith("# low_alt ") and body == src

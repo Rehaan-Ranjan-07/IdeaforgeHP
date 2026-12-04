@@ -5,7 +5,7 @@ qemu cortex-a78ae). Expected on the Jetson (torch 2.8.0 jetson-ai-lab cu126, mea
   cross fma(ai,bj,-ajbi) 1.000; cos/sin/sqrt == libm 1.0000; index backward == bincount True.
 Any other line means TorchNumerics' defaults must be updated for this build.
 
-Version 7.1.0-draft (2026-12-04), branch madcow_optimization."""
+Version 7.1.0 (2026-12-04)."""
 import math
 import sys
 

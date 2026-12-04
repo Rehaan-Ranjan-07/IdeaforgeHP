@@ -18,7 +18,7 @@ dot (aten/src/ATen/native/BlasKernel.cpp dot_impl -> ddot_): the BLAS torch link
 
 p.add_(d, alpha=t) (aten/src/ATen/native/ufunc/add.h): vec::fmadd(d, t, p) -> one rounding (fma below).
 
-Version 7.1.0-draft (2026-12-04), branch madcow_optimization. Target: Python 3.10, numpy 1.26.4.
+Version 7.1.0 (2026-12-04). Target: Python 3.10, numpy 1.26.4.
 """
 from __future__ import annotations
 

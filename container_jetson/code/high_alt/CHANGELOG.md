@@ -3,6 +3,23 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 7.1.0 (2026-12-04): MaDCoW without torch, same answers
+
+`image_proc.Preprocessor` runs MaDCoW on the new `image_proc/tirpp/madcow_np.py` by default (`$HIGH_ALT_MADCOW=numpy`;
+`torch` selects `tirpp/madcow.py`, the 7.0.0 code, which is unchanged). New modules: `tirpp/madcow_np.py` (warper),
+`tirpp/lbfgs_np.py` (torch.optim.LBFGS strong-Wolfe port), `tirpp/torch_numerics.py` (torch 2.8.0 CPU kernel replicas).
+
+Answers unchanged on the Jetson: with its default numerics on aarch64, madcow_np reproduces the Jetson torch wheel's float64
+arithmetic (cascade sums with 2 lanes, the BLAS ddot_/daxpy_ torch links, autograd formulas and accumulation order,
+CrossKernel's FMA contraction, torch's 0-d tensor semantics in L-BFGS), so mesh, map_x, map_y and mask are bit-identical
+to madcow.py. Checked: `tests/jetson/madcow_bit_identical.py` in the Jetson base image under qemu cortex-a78ae with the
+Dockerfile's torch wheel and system OpenBLAS (12/12 synthetic frames bit-identical); `tests/jetson/probe_torch_kernels.py`
+records the kernel behaviour the defaults assume. On x86 (development only) the default is NumPy's own rounding: the
+same algorithm within the torch warp's 1-ulp sensitivity, not bit-identical (`tests/high_alt/test_madcow_np.py`).
+
+Speed (single thread): x86 413 -> 186 ms per frame for the warp; Jetson under emulation 5.5-9.9 s -> 2.5-3.3 s. To be
+timed on the device.
+
 ## 7.0.0 (2026-12-04): code_v7_fast ported to the Jetson
 
 Source: `code_v7_fast` (Python 3.11, numpy 2.4.6, opencv-python 5.0.0.93, torch 2.14.1, scipy 1.17.1, pyproj 3.7.2,

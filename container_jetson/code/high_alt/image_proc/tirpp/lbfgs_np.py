@@ -11,7 +11,7 @@ on torch 2.8.0 CPU, vector body and scalar tail). With `exact_fma=True` the same
 reproduces that single rounding in NumPy; with False they use p + t * d (two roundings, last-bit difference on ~0.2 % of
 elements, ~10x cheaper).
 
-Version 7.1.0-draft (2026-12-04), branch madcow_optimization. Target: Python 3.10, numpy 1.26.4.
+Version 7.1.0 (2026-12-04). Target: Python 3.10, numpy 1.26.4.
 """
 from __future__ import annotations
 

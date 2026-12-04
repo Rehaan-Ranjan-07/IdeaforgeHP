@@ -24,7 +24,7 @@ Two numerics modes:
 - numerics=None (default off aarch64): NumPy's own rounding (pairwise sums, numpy dot): faster, and within the
   torch warp's own 1-ulp sensitivity (tests/high_alt/test_madcow_np.py), but not bit-identical.
 
-Version 7.1.0-draft (2026-12-04), branch madcow_optimization. Target: Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84.
+Version 7.1.0 (2026-12-04). Target: Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84.
 """
 from __future__ import annotations
 
@@ -156,9 +156,9 @@ class _GeomCache:
     _store: dict = {}
 
     @classmethod
-    def get(cls, cam: Camera, step_deg: float, margin_deg: float):
+    def get(cls, cam: Camera, step_deg: float, margin_deg: float, exact: bool):
         key = (cam.fx, cam.fy, cam.cx, cam.cy, cam.k1, cam.k2, cam.p1, cam.p2, cam.k3, cam.width, cam.height,
-               float(step_deg), float(margin_deg))
+               float(step_deg), float(margin_deg), bool(exact))       # exact / fast project vertices differently
         g = cls._store.get(key)
         if g is None:
             if len(cls._store) >= 8:                              # a few cameras at most; never grow without bound
@@ -209,7 +209,7 @@ class MaDCoWWarper:
         self.K, self.D = cam.K, cam.D
         self.f = 0.5 * (cam.fx + cam.fy)
         self.w, self.h = cam.width, cam.height
-        g = _GeomCache.get(cam, step_deg, margin_deg)
+        g = _GeomCache.get(cam, step_deg, margin_deg, self.nm is not None)
         # Everything below depends only on the camera; the cached geometry is reused, the rest is cheap.
         self.rect = g["rect"]
         self.sensor_dirs = g["sensor_dirs"]
@@ -254,7 +254,15 @@ class MaDCoWWarper:
         ok = z > 1e-6
         x = np.where(ok, d[:, 0] / np.where(ok, z, 1), 1e6); y = np.where(ok, d[:, 1] / np.where(ok, z, 1), 1e6)
         ok &= np.hypot(x, y) <= self.tan_max
-        px, py = self._project(np.where(ok, x, 0), np.where(ok, y, 0))
+        if self.nm is not None:
+            # exact mode: the very call madcow.py makes. The aarch64 OpenCV build contracts projectPoints' arithmetic
+            # into FMAs (measured under qemu cortex-a78ae: float64 equal on ~63 % of points), so _project is not
+            # bit-identical there
+            pts = np.stack([np.where(ok, x, 0), np.where(ok, y, 0), np.ones_like(x)], 1)
+            img, _ = cv2.projectPoints(pts, np.zeros(3), np.zeros(3), self.K, self.D)
+            px, py = img[:, 0, 0], img[:, 0, 1]
+        else:
+            px, py = self._project(np.where(ok, x, 0), np.where(ok, y, 0))
         sx = np.where(ok, px, -1e6).reshape(shp); sy = np.where(ok, py, -1e6).reshape(shp)
         return sx, sy
 
@@ -263,8 +271,8 @@ class MaDCoWWarper:
 
         Same formula and operation order as OpenCV 4.10 cvProjectPoints2Internal (calib3d/src/calibration.cpp) with
         R = I, t = 0, Z = 1, k4..k6 = s1..s4 = tau = 0, all of whose extra terms are exact no-ops (+0, *1).
-        On x86 OpenCV does not contract these into FMAs, so this is bit-identical there; on aarch64 the compiler
-        may, giving <= 1-ulp float64 differences that vanish when the map is stored as float32."""
+        On x86 OpenCV does not contract these into FMAs, so this is bit-identical there; on aarch64 it does (float64
+        differs on ~37 % of points, float32 maps were equal on 300k samples), so the exact mode calls cv2 instead."""
         k1, k2, p1, p2, k3 = self.D
         fx, fy, cx, cy = self.K[0, 0], self.K[1, 1], self.K[0, 2], self.K[1, 2]
         r2 = x * x + y * y
