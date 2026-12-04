@@ -1,33 +1,16 @@
 """Low-altitude pipeline for altitude_router.py: thin adapter over low_alt.locate.Localizer.
 
-Version 1.0.0 (2026-12-04)  (= low_alt 1.0.0, p1_pipeline aquibvishesh @ 4f7a57d ported to the Jetson)
-Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10.12, torch 2.8.0 (Jetson build, CUDA 12.6), numpy 1.26.4,
-OpenCV 4.10.0.84, rasterio 1.4.4 (pins: ../Dockerfile and ../requirements.txt). Standard library only at import time.
+The router calls load() once before READY, then localize_one(image_path, meta, state) per row, which returns
+(lat, lon, confidence) or None (no_match). Folders: low_alt/config.py (GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR,
+GEOLOC_PREPROCESS_DIR override the /data paths).
 
-The router imports this module from /data/code and calls
-    load() -> state                                     once, before READY
-    localize_one(image_path, meta, state)               per row: (lat, lon, confidence) or None (no_match)
-Folders: low_alt/config.py (GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR, GEOLOC_PREPROCESS_DIR override /data/map, /data/models,
-/data/preprocess for local tests; this pipeline reads <models>/low_alt/, <models>/dem/ and <preprocess>/low_alt/).
-
-What it feeds the Localizer is exactly what the source's code/run fed it: the row through io.parse_row's conversions
-(_parse_row below: every numeric column to float, a blank or unparseable one to None, a missing required column raises,
-which the serve loop answers as no_match) and the image path the router passes (= /data/dataset/images/<filename>).
-
-Same rules as the source's code/run, kept here because code/run is shared with high_alt:
-- nothing heavy is imported at module import (torch, cv2 and low_alt.locate are imported inside load()), so READY is
-  reached even when a dependency is missing;
-- a start-up failure (no map, no tile banks, missing weights or packages, ...) is logged with its traceback to stderr and
-  turns this pipeline into no_match for every frame (state None) instead of ending the serve process;
-- whatever the pipeline or a library prints to stdout goes to stderr (the source redirected stdout for the whole run;
-  here only while this pipeline runs, so the protocol channel only ever carries READY / RESULT lines).
-
-Shared process with high_alt: Localizer.load() sets os.environ keys that only low_alt reads (GEOLOC_PREP*, GEOLOC_CONFIGA_CKPT,
-SAMF_MATCHER_*, TORCH_HOME, HF_HUB_OFFLINE / TRANSFORMERS_OFFLINE as defaults) and puts the vendored folders on sys.path
-(top-level `model`, `src`, `tirpp`, `thermal_prep`, `dem_block`, `ppt`, `newprep_nadir`); high_alt imports only absolute
-`high_alt.*` names and none of those variables (checked: grep of os.environ / imports under high_alt/), so neither side
-changes the other. No global torch thread, cuDNN or grad setting is changed on this path (GEOLOC_TAD=off: load_tad's
-set_grad_enabled(False) is never reached).
+- Nothing heavy is imported at module import (torch, cv2, low_alt.locate load inside load()), so READY is reached even
+  if a dependency is missing.
+- A start-up failure is logged to stderr and turns this pipeline into no_match for every frame (state None).
+- Stdout prints from the pipeline or its libraries go to stderr while it runs, so stdout carries only READY / RESULT lines.
+- Shares a process with high_alt: Localizer.load() sets env keys only low_alt reads and puts vendored folders on
+  sys.path; high_alt imports only absolute `high_alt.*` names and reads none of those variables. No global torch
+  thread, cuDNN or grad setting is changed (GEOLOC_TAD=off).
 """
 import contextlib
 import sys
@@ -55,8 +38,7 @@ def load():
 
 
 def _parse_row(meta):
-    """low_alt.io.parse_row on the dict of strings the router passes (the router builds it from the line exactly as
-    parse_row does: dict(zip(header, csv row)))."""
+    """low_alt.io.parse_row conversions: numeric columns to float (blank/unparseable -> None); missing required raises."""
     from low_alt import io
     meta = dict(meta)
     for key in io.NUMERIC:

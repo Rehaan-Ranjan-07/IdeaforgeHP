@@ -1,25 +1,12 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/multicrop.py; changed: geoloc -> low_alt in comments only.
-"""Sub-squares of the north-up frame, and the vote that turns their hits
-into one guess for the frame centre.
+"""Sub-squares of the north-up frame, and the vote that turns their hits into one guess for the frame centre.
 
-Ported from new_pipeline (pipeline_a/exp_altsim.py: `cut` and `vote`).
+A wrong place rarely matches several sub-squares in the right relative positions; the right place
+collects a vote from each, even when the whole-frame search ranked it low.
 
-Why it helps: a wrong place rarely matches several sub-squares of the same
-frame in the right relative positions, while the right place collects a
-vote from each of them even when the whole-frame search ranked it low.
-
-The grid is the one thing that had to change. In new_pipeline the frame is
-the whole camera footprint, much wider than the tile side T, so crops of
-the next tile size down (T2 = T / sqrt(2)) sit on a fixed T2 / 2 grid.
-Here the frame *is* the centre square: nadir.py returns 320 x 320 covering
-the query's footprint, and the retrieval level's footprint T is within
-x1.19 of it (the ladder steps by sqrt(2)). A T2 crop then leaves only
-(footprint - T2) / 2 of play, and a fixed T2 / 2 step yields nothing but
-the centre crop. crop_grid() therefore spreads as many offsets as fit
-across the room there is, with a step of at most STEP_FRAC x T2, so the
-grid degrades to the single centre crop instead of breaking. Taking T2 two
-levels below the query's level (LEVEL_GAP = 2 in q04_vote_cfog.py) is what
-makes a real grid on this data.
+The frame is the centre square (320 x 320 covering the query footprint), within x1.19 of the
+retrieval level's footprint T (ladder step sqrt(2)), so a fixed T2 / 2 grid would yield only the
+centre crop. crop_grid() spreads as many offsets as fit, step at most STEP_FRAC x T2, and degrades
+to the single centre crop. T2 sits two levels below the query's level (LEVEL_GAP = 2 in q04_vote_cfog.py).
 
 cv2 is imported inside the functions (see low_alt/__init__.py).
 """
@@ -27,17 +14,15 @@ import math
 
 import numpy as np
 
-STEP_FRAC = 0.5          # crop step as a fraction of the crop side (new_pipeline's T2 / 2)
+STEP_FRAC = 0.5          # crop step as a fraction of the crop side
 MIN_VALID = 0.9          # a crop is used only if this much of it is surveyed ground
 VOTE_WEIGHT_C = 5.0      # a hit at rank r is worth 1 / (r + VOTE_WEIGHT_C)
 
 
 def cut(base, bg, oe, on, side_e, side_n, out_w, out_h, interp=None, clip=None):
-    """North-up crop of ground size side_e x side_n metres, centred (oe, on)
-    metres from `base`'s centre, resampled to out_w x out_h pixels.
+    """North-up crop of side_e x side_n metres centred (oe, on) m from `base`'s centre, resampled to out_w x out_h.
 
-    base: north-up image, bg metres per pixel. clip: (lo, hi) to clamp the
-    bicubic overshoot with, or None to leave the values alone.
+    base: north-up image at bg m/px. clip: (lo, hi) to clamp bicubic overshoot, or None.
     """
     import cv2
     interp = cv2.INTER_CUBIC if interp is None else interp
@@ -54,10 +39,9 @@ def cut(base, bg, oe, on, side_e, side_n, out_w, out_h, interp=None, clip=None):
 
 
 def crop_grid(frame_w_m, frame_h_m, side_m, step_frac=STEP_FRAC):
-    """Offsets (oe, on) in metres from the frame centre of every side_m
-    square that fits inside a frame_w_m x frame_h_m frame, nearest the
-    centre first. The step is at most step_frac x side_m; when the frame
-    has no room for two, the centre crop is returned on its own."""
+    """Offsets (oe, on) in metres from the frame centre of every side_m square that fits, nearest first.
+
+    Step is at most step_frac x side_m; with no room for two, only the centre crop."""
     def axis(span):
         room = span - side_m
         if room <= 1e-6:
@@ -71,13 +55,11 @@ def crop_grid(frame_w_m, frame_h_m, side_m, step_frac=STEP_FRAC):
 
 
 def vote(lists, offsets, T, T2, k_out=25, nms_frac=0.5):
-    """lists[c]: crop c's retrieval hits, each a dict with centre_e/centre_n
-    (a tile centre); offsets[c]: that crop's centre minus the frame centre,
-    in metres. Shifting a hit back by the offset turns it into a guess for
-    the frame centre; guesses within T2 / 2 of each other are the same
-    place. Each crop adds its best weight 1 / (rank + 5) to a guess, once.
+    """lists[c]: crop c's hits (dicts with centre_e/centre_n); offsets[c]: crop centre minus frame centre, metres.
 
-    Returns the guesses ranked by vote, thinned at nms_frac x T, best first.
+    A hit shifted back by its offset is a guess for the frame centre; guesses within T2 / 2 are the same
+    place. Each crop adds its best weight 1 / (rank + 5) to a guess, once.
+    Returns guesses ranked by vote, NMS-thinned at nms_frac x T.
     """
     pts, crop, wt = [], [], []
     for c, (hits, (oe, on)) in enumerate(zip(lists, offsets)):
@@ -101,5 +83,5 @@ def vote(lists, offsets, T, T2, k_out=25, nms_frac=0.5):
             if len(taken) == k_out:
                 break
     return [dict(centre_e=float(P[o, 0]), centre_n=float(P[o, 1]), score=float(votes[o]),
-                 n_crops=int(len(np.unique(crop[near[o]]))),       # how many crops back this guess
+                 n_crops=int(len(np.unique(crop[near[o]]))),       # crops backing this guess
                  tile_side=T) for o in taken]

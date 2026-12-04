@@ -1,4 +1,3 @@
-"""Ported to high_alt 7.0.0: imports only (ppt.search.locate -> high_alt.runner.locate)."""
 import numpy as np
 import pytest
 

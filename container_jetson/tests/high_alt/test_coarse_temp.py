@@ -1,7 +1,4 @@
-"""Opt-in barometric allowance of the coarse height bands (--coarse-temp-max / --coarse-centre-temp): off = unchanged.
-
-Ported to high_alt 7.0.0: imports only (ppt.search -> high_alt.runner).
-"""
+"""Opt-in barometric allowance of the coarse height bands; off = unchanged."""
 import numpy as np
 
 from high_alt.runner.area import band_fit, scale_bands

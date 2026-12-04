@@ -1,23 +1,12 @@
-"""Hashed map cache: pre-shrunk copies of a map, checked by SHA-256 before use (29 Nov 2026).
+"""Hashed map cache: pre-shrunk copies of a map, verified by SHA-256 before use.
 
-Version 7.0.0 (2026-12-04). Target: Python 3.10, numpy 1.26.4, rasterio 1.4.4. Ported from code_v7_fast/code/ppt/maps/
-cache.py; new here: set_cache_root() (the copies of a read-only map live in another folder, e.g. /data/preprocess).
-Copies are byte-identical to v7's.
-
-Cache folder: <map dir>/map_cache/ (v7, cache root None, the default) or the cache root set by set_cache_root(path)
-(the same file names, one flat folder for every map; two maps with the same stem are refused with a CacheError).
-build(), verify() and manifest() all use it; high_alt.map_prep.prepare sets it.
-
-Build once (high_alt.map_prep.prepare, code/preprocess; v7: scripts/build_map_cache.py; CPU only):
-    <cache folder>/<stem>.x2.tif, .x4.tif, .x8.tif        exact k x k area averages of the map (same dtype, rounded;
-                                                           nodata pixels left out of the mean, like GDAL "average")
-    <cache folder>/<stem>.cache.json                       SHA-256 + size + pixel size of the source map, the shrink
-                                                           settings, CACHE_VERSION and SHA-256 + size of every copy
-Use (high_alt.map_prep.geo.open_map(paths, cache=True); v7: scripts/run_frame.py --map-cache): verify() re-hashes the
-source map and every copy and raises CacheError on any mismatch (no silent fallback to the full map); each window is then
-read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (the same anti-alias rule as the
-full-resolution read, high_alt.map_prep.geo.OrthoRaster.sample_window). Results differ slightly from the full-resolution
-read (double averaging, rounding to the map dtype).
+Cache folder: <map dir>/map_cache/ (default) or the root set by set_cache_root() (one flat folder for all maps; two maps
+with the same stem raise CacheError). Built once on CPU by prepare.py:
+    <stem>.x2.tif, .x4.tif, .x8.tif   exact k x k area averages (same dtype, rounded; nodata left out of the mean, like GDAL "average")
+    <stem>.cache.json                 SHA-256 + size + pixel size of the source, shrink settings, CACHE_VERSION, SHA-256 + size of each copy
+Use (geo.open_map(paths, cache=True)): verify() re-hashes source and copies and raises CacheError on any mismatch (no silent
+fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (same anti-alias
+rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double averaging, dtype rounding).
 """
 from __future__ import annotations
 
@@ -46,27 +35,24 @@ def sha256(path, chunk=1 << 22) -> str:
     return h.hexdigest()
 
 
-_CACHE_ROOT = None      # None: <map dir>/map_cache/ (v7); else one folder for the copies of every map
-_ROOT_STEMS = {}        # stem -> map file, while a cache root is set (two maps with one stem would share files)
+_CACHE_ROOT = None      # None: <map dir>/map_cache/
+_ROOT_STEMS = {}        # stem -> map file while a root is set (same stem would share files)
 
 
 def set_cache_root(path_or_none):
-    """Put the cache of every map in the folder path_or_none (same file names as v7: <stem>.x2/.x4/.x8.tif,
-    <stem>.cache.json), e.g. under /data/preprocess when the map folder is read-only. None = v7: <map dir>/map_cache/.
-    Applies to build(), verify(), manifest() and paths_for() (so to geo.open_map(paths, cache=True)) in this process."""
+    """Keep every map's cache in one folder (for a read-only map dir); None = <map dir>/map_cache/. Process-wide."""
     global _CACHE_ROOT
     _CACHE_ROOT = None if path_or_none is None else Path(path_or_none)
     _ROOT_STEMS.clear()
 
 
 def get_cache_root():
-    """The folder set by set_cache_root() (a Path), or None (v7: <map dir>/map_cache/)."""
+    """The root set by set_cache_root(), or None."""
     return _CACHE_ROOT
 
 
 def paths_for(map_path):
-    """(cache folder, manifest json, {k: copy path}) of a map file. Raises CacheError when a cache root is set and
-    another map file with the same stem already uses it."""
+    """(cache folder, manifest json, {k: copy path}) of a map file; CacheError if another map with the same stem uses the root."""
     p = Path(map_path)
     if _CACHE_ROOT is None:
         d = p.parent / CACHE_DIR
@@ -81,7 +67,7 @@ def paths_for(map_path):
 
 
 def _block_mean(a, k, nodata):
-    """(bands, H, W) -> (bands, H//k, W//k) mean of each k x k cell; nodata pixels left out (all nodata -> nodata)."""
+    """(bands, H, W) -> (bands, H//k, W//k) mean of each k x k cell, nodata excluded (all nodata -> nodata)."""
     b, h, w = a.shape
     a = a[:, :h // k * k, :w // k * k].reshape(b, h // k, k, w // k, k)
     if nodata is None:
@@ -93,10 +79,10 @@ def _block_mean(a, k, nodata):
 
 
 def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
-    """Write the shrunk copies and the manifest of one map file (CPU, strip by strip). Returns the manifest dict."""
+    """Write the shrunk copies and manifest of one map file, strip by strip; returns the manifest."""
     import rasterio
     from rasterio.windows import Window as RWindow
-    from high_alt.map_prep.geo import pixel_size_m   # metres (v7: abs(transform.a), wrong for lat/lon maps)
+    from high_alt.map_prep.geo import pixel_size_m   # metres, correct for lat/lon maps
     src = Path(map_path)
     d, man_path, outs = paths_for(src)
     d.mkdir(parents=True, exist_ok=True)
@@ -141,8 +127,7 @@ def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
 
 
 def verify(map_path, log=print):
-    """Check the cache of one map file against its manifest (SHA-256 of the source map and of every copy).
-    Returns [(res, path), ...] coarse to fine. Raises CacheError on anything missing or different."""
+    """Check a map's cache against its manifest; returns [(res, path), ...] coarse to fine, CacheError on any mismatch."""
     src = Path(map_path)
     d, man_path, _ = paths_for(src)
     if not man_path.is_file():
@@ -166,6 +151,6 @@ def verify(map_path, log=print):
 
 
 def manifest(map_path):
-    """The manifest dict of a map's cache (for run logs), or None."""
+    """The map's cache manifest (for run logs), or None."""
     _, man_path, _ = paths_for(map_path)
     return json.loads(man_path.read_text()) if man_path.is_file() else None

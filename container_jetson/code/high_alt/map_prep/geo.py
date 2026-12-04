@@ -1,11 +1,8 @@
 """Geographic helpers: local North/East metres <-> lat/lon / map CRS, and map sampling.
 
-Version 7.0.0 (2026-12-04). Target: Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84, rasterio 1.4.4, pyproj 3.7.1.
-Ported from code_v7_fast/code/ppt/maps/geo.py; changed: pixel_size_m() (map pixel size in metres, also for lat/lon maps).
-
-LocalFrame is a tangent frame at a point: (N, E) metres along TRUE north/east. Projected map
-grids (e.g. UTM) are rotated from true north by the grid convergence (about 1.3 deg at the
-Zenodo site) and scaled slightly; LocalFrame handles both with a local linear map.
+LocalFrame is a tangent frame at a point: (N, E) metres along TRUE north/east. Projected map grids (e.g. UTM) are
+rotated from true north by the grid convergence (~1.3 deg at the Zenodo site) and slightly scaled; LocalFrame handles
+both with a local linear map.
 """
 from __future__ import annotations
 
@@ -30,14 +27,10 @@ def geodesic_m(lat1, lon1, lat2, lon2):
 
 
 def pixel_size_m(ds) -> float:
-    """Ground size of one raster pixel in metres (high_alt 7.0.0; v7 used abs(transform.a) everywhere).
+    """Ground size of one raster pixel in metres.
 
-    Projected CRS in metres (UTM, the tested maps): abs(transform.a), exactly as v7, so nothing changes for those maps.
-    Projected CRS in other linear units: abs(transform.a) x the unit's size in metres.
-    Geographic CRS (lat/lon degrees, e.g. EPSG:4326 as in the kit's sample map): v7 read the pixel size in degrees as
-    metres, which made the base copy 0 x 0 px and every cache-level choice wrong. Here: the geodesic length of one pixel
-    step along x and along y at the raster centre, and the LARGER of the two, so a window read through the
-    `res x 1.25 <= gsd` rule is never coarser than the window's pixel on either axis.
+    Projected CRS: abs(transform.a) times the unit's size in metres. Geographic CRS (degrees): the larger of the geodesic
+    pixel step along x and y at the raster centre, so the `res x 1.25 <= gsd` rule never reads coarser than the window's pixel.
     """
     a, e = abs(float(ds.transform.a)), abs(float(ds.transform.e))
     crs = ds.crs
@@ -91,8 +84,7 @@ class LocalFrame:
 
 
 class MosaicRaster:
-    """Several map files (same CRS) used as one seamless map, e.g. the two organiser Cartosat scenes.
-    Each window is sampled from every file that covers it; where they overlap, the first file wins."""
+    """Several same-CRS map files as one seamless map; where files overlap, the first wins."""
 
     def __init__(self, paths, bands=None, cache_levels=None):
         self.parts = [OrthoRaster(p, bands, (cache_levels or {}).get(str(p))) for p in paths]
@@ -106,7 +98,7 @@ class MosaicRaster:
         return "\n".join(p.describe() for p in self.parts)
 
     def level_usage(self, reset: bool = True) -> dict:
-        """Windows read per map level since the last reset ({"0.56": n, "4.48": m, ...}; observability)."""
+        """Windows read per map level since the last reset, e.g. {"0.56": n, "4.48": m}."""
         out = {}
         for p in self.parts:
             for k, v in p.level_usage(reset).items():
@@ -141,11 +133,9 @@ class MosaicRaster:
 
 
 def visible_bands(ds, verbose: bool = True) -> list[int]:
-    """Bands of an open rasterio dataset to turn into gray. 1-3 bands: all. 4+ bands (e.g. Airbus Pleiades Neo, 6
-    bands): red/green/blue by the file's own colour labels, else bands 1-3 (dev Airbus order: R, G, B, NIR, red edge,
-    deep blue). Gray from true colour matched the heat frames far better than near-infrared on the dev set (0.648 vs
-    0.449), so the choice is checked on a small central sample: a chosen band that correlates poorly with the other two
-    (typical of near-infrared / red edge) gives a loud warning."""
+    """Bands to turn into gray: all if 1-3, else R/G/B by colour labels, else bands 1-3 (dev Airbus order: R, G, B, NIR,
+    red edge, deep blue). True-colour gray matched heat frames far better than NIR on the dev set (0.648 vs 0.449), so a
+    central sample is checked and a band correlating < 0.8 with the others (NIR / red edge) warns loudly."""
     n = ds.count
     if n < 4:
         return list(range(1, n + 1))
@@ -172,21 +162,19 @@ def visible_bands(ds, verbose: bool = True) -> list[int]:
 
 
 class OrthoRaster:
-    """A georeferenced raster (orthomosaic, satellite tile, DEM) read with rasterio.
+    """A georeferenced raster read with rasterio, area-averaged on the fly to the window's pixel size.
 
-    Read at full resolution and shrunk on the fly (area average) to the window's pixel size; the file's own overviews are
-    switched off (OVERVIEW_LEVEL=NONE), so every map gives the same result whether or not it carries overviews.
-    cache_levels (29 Nov 2026, ppt.maps.cache, verified by SHA-256 in open_map): [(res, path), ...] pre-shrunk copies;
-    a window is then read from the coarsest copy with res x 1.25 <= the window's pixel (same rule as the decimation)."""
+    Overviews are switched off (OVERVIEW_LEVEL=NONE) so results do not depend on whether the file has them.
+    cache_levels: [(res, path), ...] verified pre-shrunk copies; a window reads from the coarsest with res x 1.25 <= its pixel."""
 
-    BIG_WINDOW_PX = 4_000_000   # windows bigger than this (whole-area search) use the clipped read + one affine warp
+    BIG_WINDOW_PX = 4_000_000   # larger windows (whole-area search) use the clipped read + one affine warp
 
     def __init__(self, path, bands=None, cache_levels=None):
-        import rasterio  # imported here so the core package doesn't need it
+        import rasterio  # lazy: core package does not need rasterio
         self.ds = rasterio.open(path, OVERVIEW_LEVEL="NONE")
         self.crs = self.ds.crs
         self.bands = bands or (visible_bands(self.ds) if self.ds.count >= 4 else list(range(1, self.ds.count + 1)))
-        self.res = pixel_size_m(self.ds)    # metres; v7: abs(transform.a), wrong for lat/lon maps
+        self.res = pixel_size_m(self.ds)
         self.nodata = self.ds.nodata
         # coarse to fine: [(res, dataset)]; the copies have the map's bands, CRS and (scaled) transform
         self.levels = [(float(r), rasterio.open(p, OVERVIEW_LEVEL="NONE")) for r, p in sorted(cache_levels or [], reverse=True)]
@@ -199,7 +187,7 @@ class OrthoRaster:
         return out
 
     def _pick(self, gsd: float):
-        """(dataset, res) to read a window of pixel size gsd from: the coarsest cached copy that keeps res x 1.25 <= gsd."""
+        """(dataset, res): the coarsest cached copy with res x 1.25 <= gsd."""
         for r, d in self.levels:
             if r * 1.25 <= gsd:
                 return d, r
@@ -211,7 +199,7 @@ class OrthoRaster:
                 f"res {d.res}, bounds {tuple(round(b, 2) for b in d.bounds)}, overviews {d.overviews(1)}")
 
     def read_overview(self, max_px: int = 3000):
-        """Whole raster downsampled so the long side is about max_px. Returns (img, affine)."""
+        """Whole raster downsampled to a long side of ~max_px; returns (img, affine)."""
         from rasterio.enums import Resampling
         s = max(self.ds.width, self.ds.height) / max_px
         w, h = int(self.ds.width / s), int(self.ds.height / s)
@@ -220,12 +208,10 @@ class OrthoRaster:
         return np.moveaxis(img, 0, -1).squeeze(), tr
 
     def sample_window(self, frame: LocalFrame, window: Window, gray: bool = True, block: int = 1024):
-        """Resample the raster onto a north-up local window (origin = frame origin).
+        """Resample onto a north-up local window (origin = frame origin); returns (img, valid).
 
-        Returns (img, valid). The read is decimated first (area averaging) to avoid aliasing.
-        Window pixel -> (N, E) -> map (x, y) -> raster (col, row) is affine end to end (LocalFrame is linearised,
-        the raster transform is affine), so the resampling maps are built from 3 points, one row block at a time
-        (no full-size coordinate grids: ~2.5x less memory for big windows; output unchanged up to rounding).
+        The read is area-decimated first to avoid aliasing. Window pixel -> (N, E) -> map -> raster (col, row) is affine
+        end to end, so maps are built from 3 points one row block at a time (no full-size coordinate grids).
         """
         import cv2
         from rasterio.enums import Resampling
@@ -297,10 +283,8 @@ class OrthoRaster:
 
 
 def open_map(paths, cache: bool = False):
-    """One or more georeferenced map files read as ONE seamless map. A single multi-band image (e.g.
-    Airbus Pleiades Neo, 6 bands) is turned into gray from its red/green/blue bands (visible_bands).
-    cache=False: full resolution, shrunk on the fly (OrthoRaster). cache=True: every map file must have a hashed
-    map cache (ppt.maps.cache); it is verified by SHA-256 here and raises CacheError on any mismatch."""
+    """Open one or more map files as one seamless map (multi-band images go to gray via visible_bands).
+    cache=True requires a hashed map cache per file, verified by SHA-256 (CacheError on mismatch)."""
     paths = [str(p) for p in ([paths] if isinstance(paths, (str, Path)) else paths)]
     levels = {}
     if cache:
@@ -308,4 +292,4 @@ def open_map(paths, cache: bool = False):
         levels = {p: verify(p) for p in paths}
     if len(paths) > 1:
         return MosaicRaster(paths, cache_levels=levels)
-    return OrthoRaster(paths[0], cache_levels=levels.get(paths[0]))   # bands: visible_bands (colour labels, checked)
+    return OrthoRaster(paths[0], cache_levels=levels.get(paths[0]))

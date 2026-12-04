@@ -1,29 +1,17 @@
-# requirements.txt 7.1.0 (2026-12-04): high_alt 7.0.0 pins unchanged + low_alt (port of p1_pipeline) pins added.
-# Extra dependencies, exact pins, aarch64 wheels only (the build must work offline-reproducibly).
-# torch, torchvision, numpy and opencv are installed by the Dockerfile; do not list them.
-# Target: Python 3.10, numpy 1.26.4 (fixed by the Dockerfile constraint). Resolved 2026-12-04 with
-#   uv pip compile --python-version 3.10 --python-platform aarch64-manylinux_2_35 --only-binary :all:
-#   (constraints: everything already in team5624-jetson:7.0.0, i.e. torch==2.8.0 torchvision==0.23.0 numpy==1.26.4
-#    opencv-contrib-python-headless==4.10.0.84 and the torch step's filelock/fsspec/typing-extensions/...)
-# Verified 2026-12-04: pip3 install --no-index of these wheels in team5624-jetson:7.0.0 (arm64), pip check clean,
-#   torch/numpy/cv2 unchanged, no second OpenCV; EfficientLoFTR + DINOv2/LoRA + SAMF built and run on CPU.
-#
-# Who needs what:
-#   high_alt 7.0.0 (port of code_v7_fast, which used scipy 1.17.1 / pyproj 3.7.2 / rasterio 1.4.4): scipy, rasterio, pyproj.
-#   low_alt (port of p1_pipeline, validated on lock-x86_64-union.txt, Python 3.11): rasterio (shared) + the low_alt block.
-#     Lock versions are kept except where the lock version has no Python 3.10 / aarch64 wheel (marked "lock X").
-# Not needed at run time: pandas (only CLI main()s in newprep/nadir.py and dem_block.py and v7's scripts/run_frame.py),
-#   faiss / googledrivedownloader (training only; samf_embed stubs them), h5py (EfficientLoFTR training data only),
-#   xformers (optional in DINOv2; must NOT be installed), matplotlib / albumentations (EfficientLoFTR training/plots).
+# Extra dependencies: exact pins, aarch64 wheels only. torch, torchvision, numpy and opencv come from the Dockerfile.
+# Resolved for Python 3.10 with: uv pip compile --python-version 3.10 --python-platform aarch64-manylinux_2_35 --only-binary :all:
+# Where the low_alt lock version has no Python 3.10 / aarch64 wheel, the nearest 3.10-compatible release is pinned.
+# Deliberately absent: pandas (CLI-only), faiss / googledrivedownloader / h5py / matplotlib / albumentations (training
+# only), xformers (must NOT be installed; optional in DINOv2).
 
-# high_alt: FFT search (scipy.fft), pose refinement (scipy.optimize.least_squares)
+# high_alt: FFT search, pose refinement
 scipy==1.15.3
-# high_alt + low_alt: map and DEM GeoTIFF reading (bundles GDAL in the wheel)
+# high_alt + low_alt: GeoTIFF map / DEM reading (wheel bundles GDAL)
 rasterio==1.4.4
-# high_alt: map CRS transforms and geodesic distances
+# high_alt: CRS transforms, geodesic distances
 pyproj==3.7.1
 
-# dependencies of the above, pinned so the build is reproducible
+# transitive pins
 affine==3.0.1
 attrs==26.1.0
 certifi==2026.11.20
@@ -33,31 +21,31 @@ cligj==0.7.2
 pyparsing==3.3.3
 
 # ---------------------------------------------------------------------------------------------------- low_alt
-# low_alt: SAMF retrieval net (third_party/samf: `import timm`, Swin-T via timm.create_model); serve + preprocess
+# low_alt: SAMF retrieval net (Swin-T)
 timm==1.0.11
-# low_alt: Config A, LoRA on DINOv2 ViT-B/14 (configa_dinov2_embed.py: get_peft_model); serve + preprocess
+# low_alt: Config A, LoRA on DINOv2 ViT-B/14
 peft==0.14.0
-# low_alt: imported by peft at import time (lock 5.24.1 needs Python >= 3.11; 5.20.2 is the last 3.10 release)
+# low_alt: peft dependency (lock 5.24.1 needs Python >= 3.11; 5.20.2 is the last 3.10 release)
 transformers==5.20.2
-# low_alt: imported by peft (lock 1.16.0 needs Python >= 3.11)
+# low_alt: peft dependency (lock 1.16.0 needs Python >= 3.11)
 accelerate==1.15.0
-# low_alt: EfficientLoFTR matcher (src/loftr: rearrange/repeat everywhere); serve
+# low_alt: EfficientLoFTR matcher
 einops==0.8.2
-# low_alt: EfficientLoFTR fine matching (kornia.geometry.subpix.dsnt, kornia.utils.grid.create_meshgrid); serve
+# low_alt: EfficientLoFTR fine matching
 kornia==0.6.11
-# low_alt: EfficientLoFTR logging (src/loftr/*, src/utils/misc.py); serve
+# low_alt: EfficientLoFTR logging
 loguru==0.8.0
-# low_alt: EfficientLoFTR config (full_default_cfg is a yacs CfgNode); serve
+# low_alt: EfficientLoFTR config (yacs CfgNode)
 yacs==0.1.8
-# low_alt: EfficientLoFTR src/utils/misc.py (imported by src/loftr/loftr.py for detect_NaN); serve
+# low_alt: EfficientLoFTR utils (detect_NaN)
 joblib==1.6.0
-# low_alt: EfficientLoFTR src/utils/misc.py does `from pytorch_lightning.utilities import rank_zero_only`; serve
+# low_alt: EfficientLoFTR utils (rank_zero_only)
 pytorch-lightning==2.6.6
-# low_alt: SAMF model/aggregation.py imports it at module level (not stubbed); serve + preprocess
+# low_alt: SAMF aggregation (module-level import)
 tqdm==4.67.1
 
-# dependencies of the low_alt block, pinned so the build is reproducible
-# (filelock, fsspec, typing-extensions: same versions the Dockerfile's torch step put in 7.0.0, so nothing is reinstalled)
+# transitive pins for low_alt
+# (filelock, fsspec, typing-extensions match the Dockerfile's torch step, so nothing is reinstalled)
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
 aiosignal==1.4.0

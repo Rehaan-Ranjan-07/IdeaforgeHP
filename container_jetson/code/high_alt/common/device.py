@@ -1,4 +1,4 @@
-"""Compute device for the torch parts of the pipeline (GPU features, FFT search, learned matchers)."""
+"""Compute device for the torch parts of the pipeline."""
 from __future__ import annotations
 
 _DEVICE = None

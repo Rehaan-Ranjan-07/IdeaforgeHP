@@ -1,4 +1,4 @@
-"""Restormer (Zamir et al., CVPR 2022; official architecture, MIT licence) - 1-channel thermal version."""
+"""Restormer (Zamir et al., CVPR 2022; official architecture, MIT licence), 1-channel thermal version."""
 import torch, torch.nn as nn, torch.nn.functional as F
 
 class LayerNorm2d(nn.Module):

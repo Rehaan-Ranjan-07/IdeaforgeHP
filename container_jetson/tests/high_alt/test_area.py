@@ -1,7 +1,4 @@
-"""Tests for the whole-area search: GPU scoring, map reading, pooled features, the coarse-rank winner, the re-check.
-
-Ported to high_alt 7.0.0: imports only (ppt.search -> high_alt.runner, ppt.maps -> high_alt.map_prep, ppt.photo -> high_alt.image_proc.photo).
-"""
+"""Whole-area search: GPU scoring, map reading, pooled features, coarse-rank winner, re-check."""
 import numpy as np
 import pytest
 
@@ -145,7 +142,7 @@ def test_recheck_decision_logic():
     assert recheck_decision(0.36, 0.43, 77.0, rc_crop_m=9.0, **kw) == ("kept", False)           # crop
     assert recheck_decision(0.36, 0.37, 77.0, rc_crop_m=2.0, **kw) == ("kept", False)           # margin
     assert recheck_decision(0.36, 0.43, 77.0, rc_crop_m=2.0, near_m=16.0, min_score=0.10, crop_lim_m=5.0) == ("moved", True)
-    # default margin is 0 (29 Nov 2026): any higher-scoring spot that passes the bar + crop test moves the answer
+    # default margin is 0: any higher-scoring spot that passes the bar + crop test moves the answer
     assert recheck_decision(0.36, 0.37, 77.0, rc_crop_m=2.0, near_m=16.0, min_score=0.10, crop_lim_m=5.0) == ("moved", True)
     assert recheck_decision(0.36, 0.36, 77.0, rc_crop_m=2.0, near_m=16.0, min_score=0.10, crop_lim_m=5.0) == ("confirmed", False)
 
@@ -212,7 +209,6 @@ def test_no_candidate_passing_still_answers(lookalike_scene):
     assert np.hypot(r["est_n"] - true_ne[0], r["est_e"] - true_ne[1]) < 3.0
 
 
-# ----------------------------------------------------------------- winner = coarse rank 1 (relgap pipeline, 29 Nov 2026)
 def test_rank1_checks_only_rank1(lookalike_scene):
     """winner="rank1": only coarse rank 1 gets the precise check, whatever topk is; decided_by "rank1"."""
     tm, F, true_ne, _ = lookalike_scene

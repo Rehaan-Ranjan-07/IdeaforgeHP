@@ -1,11 +1,5 @@
-"""Work out the camera's position and tilt from matched spots ("pose refinement").
-
-After matching, every matched spot gives a pair: a pixel in the original photo <-> a point on the
-map (N, E metres; ground height from flat ground or an elevation model). We find the camera
-position (N, E, height) and a small correction to the reported tilt that best explain where all
-the spots appear in the photo. The reported tilt is kept as a soft starting guess (a prior), so a
-weak set of matches cannot drag the answer somewhere silly.
-"""
+"""Pose refinement: camera position (N, E, height) and a small tilt correction that best explain matched
+photo pixel <-> map point pairs. The reported tilt is a soft prior so weak matches cannot drag the answer far."""
 from __future__ import annotations
 
 import numpy as np
@@ -18,7 +12,7 @@ from high_alt.image_proc.photo.geometry import boresight
 def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: float,
                 ground_z=None, prior_deg: float = 3.0, prior_h_frac: float = 0.15,
                 f_scale_px: float = 2.0, min_points: int = int(__import__("os").environ.get("PPT_REFINE_MIN_BLOCKS", "18"))):
-    """Returns dict(ne, h, d_angles_deg, rms_px, n, ok) or None if too few points.
+    """Returns dict(ne, h, d_angles_deg, rms_px, n, ok), or None if too few points.
 
     src_px     : (n, 2) pixels in the ORIGINAL (distorted) photo
     ground_ne  : (n, 2) matched map points, metres in the map's local frame
@@ -34,7 +28,7 @@ def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: 
     if n < min_points:
         return None
     gz = np.zeros(n) if ground_z is None else np.asarray(ground_z, float)
-    scale_px = np.sqrt(n)  # keep the prior comparable to the sum over all points
+    scale_px = np.sqrt(n)  # keeps the prior comparable to the sum over all points
 
     def residuals(x):
         R = R_nc0 @ boresight(*x[:3])
@@ -49,13 +43,13 @@ def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: 
         r = fun[: 2 * n].reshape(-1, 2)
         return float(np.sqrt(np.median((r ** 2).sum(1))))
 
-    # 1) tilt held at the readings: only position + height free
+    # 1) tilt fixed at the readings: position + height free
     def residuals_fixed(y):
         return residuals(np.r_[0.0, 0.0, 0.0, y])
 
     y0 = np.r_[pos0_ne[0], pos0_ne[1], h0]
     fix = least_squares(residuals_fixed, y0, loss="soft_l1", f_scale=f_scale_px, x_scale=np.r_[5.0, 5.0, 5.0])
-    # 2) tilt also free (readings as a soft guess)
+    # 2) tilt free, readings as soft prior
     x0 = np.r_[0.0, 0.0, 0.0, fix.x]
     sol = least_squares(residuals, x0, loss="soft_l1", f_scale=f_scale_px,
                         x_scale=np.r_[0.5, 0.5, 0.5, 5.0, 5.0, 5.0])

@@ -1,17 +1,12 @@
 """Warp a UAV frame into a north-up, metric, top-down "PPT image".
 
-The output grid is defined by a Window: ground sample distance (metres/pixel) and the pixel
-where the point directly below the UAV lands (N = E = 0). After the PPT image is matched to a
-map, the map location of that pixel is the UAV position.
+The output grid is a Window: ground sample distance (m/px) and the pixel where the point directly below the UAV lands
+(N = E = 0); after matching to a map, that pixel's map location is the UAV position. rectify() builds a per-pixel
+cv2.remap lookup (output pixel -> ground point -> camera ray -> distorted source pixel), so lens distortion takes one
+interpolation and rays behind the camera or too oblique are masked.
 
-rectify() builds the warp as a per-pixel lookup (cv2.remap): output pixel -> ground point ->
-camera ray -> distorted source pixel. That handles lens distortion (pinhole or fisheye) in one
-interpolation step and lets us mask rays that are behind the camera or too oblique.
-
-Version 7.0.0 (2026-12-04), ported from code_v7_fast ppt/photo/rectify.py. Target: Python 3.10, numpy 1.26.4,
-OpenCV 4.10.0.84. Only change: the bilinear remaps use image_proc.cv_compat.remap, i.e. OpenCV 5's exact-coordinate
-numerics on OpenCV 4.x (which rounds map coordinates to 1/32 px). Inputs it does not cover (colour, uint8, cubic
-on uint16) still go to cv2.remap. INTER_NEAREST is identical in both versions and stays on cv2.remap.
+Bilinear remaps use cv_compat.remap (OpenCV 5 exact-coordinate numerics on 4.x); inputs it does not cover (colour, uint8,
+cubic on uint16) and INTER_NEAREST stay on cv2.remap.
 """
 from __future__ import annotations
 
@@ -27,7 +22,7 @@ from high_alt.image_proc.photo.geometry import pixel_to_ground, ground_to_pixel
 
 @dataclass(frozen=True)
 class Window:
-    """North-up output grid. Pixel (col, row) centre <-> ground (N, E) relative to an origin."""
+    """North-up output grid: pixel (col, row) centre <-> ground (N, E) relative to an origin."""
     gsd: float
     width: int
     height: int
@@ -61,7 +56,7 @@ class Window:
     @staticmethod
     def from_bounds(gsd: float, n_min: float, n_max: float, e_min: float, e_max: float,
                     max_size: int = 8192) -> "Window":
-        """Window covering a ground box [N range] x [E range] (metres relative to the origin)."""
+        """Window covering a ground box [N range] x [E range] (m relative to the origin)."""
         w = int(np.ceil((e_max - e_min) / gsd)) + 1
         h = int(np.ceil((n_max - n_min) / gsd)) + 1
         if max(w, h) > max_size:
@@ -69,7 +64,7 @@ class Window:
         return Window(gsd, w, h, -e_min / gsd, n_max / gsd)
 
     def shifted(self, dn: float, de: float) -> "Window":
-        """Same grid, origin moved: ground point (dn, de) in old coords becomes (0, 0)."""
+        """Same grid, origin moved so old ground point (dn, de) becomes (0, 0)."""
         return Window(self.gsd, self.width, self.height, self.col0 + de / self.gsd, self.row0 - dn / self.gsd)
 
     def padded(self, margin_m: float) -> "Window":
@@ -77,17 +72,16 @@ class Window:
         return Window(self.gsd, self.width + 2 * m, self.height + 2 * m, self.col0 + m, self.row0 + m)
 
 
-# ----------------------------------------------------------------------------- footprint
 def footprint_ne(cam: Camera, R_nc: np.ndarray, h_agl: float, max_off_nadir_deg: float = 60.0,
                  n: int = 48) -> np.ndarray:
-    """Ground points (k, 2) [N, E] spanning the usable footprint (image area, clipped by off-nadir)."""
+    """Ground points (k, 2) [N, E] spanning the usable footprint (image area clipped by off-nadir)."""
     us, vs = np.linspace(0, cam.width - 1, n), np.linspace(0, cam.height - 1, n)
     uu, vv = np.meshgrid(us, vs)
     ne = pixel_to_ground(np.column_stack([uu.ravel(), vv.ravel()]), cam, R_nc, h_agl)
     rmax = h_agl * np.tan(np.radians(max_off_nadir_deg))
     ok = np.isfinite(ne).all(1) & (np.hypot(ne[:, 0], ne[:, 1]) <= rmax)
     pts = [ne[ok]]
-    # Points on the off-nadir circle that the camera actually sees
+    # off-nadir circle points the camera sees
     a = np.linspace(0, 2 * np.pi, 360, endpoint=False)
     circ = np.column_stack([rmax * np.cos(a), rmax * np.sin(a)])
     uv, valid = ground_to_pixel(circ, cam, R_nc, h_agl)
@@ -98,7 +92,7 @@ def footprint_ne(cam: Camera, R_nc: np.ndarray, h_agl: float, max_off_nadir_deg:
 def footprint_window(cam: Camera, R_nc: np.ndarray, h_agl: float, gsd: float,
                      max_off_nadir_deg: float = 60.0, margin_m: float = 0.0,
                      include_uav: bool = False, max_size: int = 8192) -> Window:
-    """Tight north-up window around the usable footprint. The UAV pixel may lie outside it."""
+    """Tight north-up window around the footprint; the UAV pixel may lie outside it."""
     pts = footprint_ne(cam, R_nc, h_agl, max_off_nadir_deg)
     if include_uav:
         pts = np.vstack([pts, [[0.0, 0.0]]])
@@ -109,16 +103,13 @@ def footprint_window(cam: Camera, R_nc: np.ndarray, h_agl: float, gsd: float,
     return Window.from_bounds(gsd, n_min, n_max, e_min, e_max, max_size)
 
 
-# ----------------------------------------------------------------------------- rectify
 def rectify_maps(cam: Camera, R_nc: np.ndarray, h_agl: float, window: Window,
                  max_off_nadir_deg: float = 60.0, grid_step: int = 8):
-    """Lookup maps for cv2.remap plus the validity mask.
+    """Lookup maps for cv2.remap plus a validity mask.
 
-    A pixel is valid if its ground point is (1) in front of the camera and inside the lens
-    model's range, (2) inside the source image, (3) within max_off_nadir_deg of straight down.
-
-    grid_step > 1: the (smooth) mapping is computed exactly every grid_step output pixels and
-    bilinearly interpolated in between (sub-0.1 px error, several times faster).
+    Valid: ground point in front of the camera and inside the lens range, inside the source image, within
+    max_off_nadir_deg of nadir. grid_step > 1 computes the smooth mapping every grid_step pixels and bilinearly
+    interpolates between (sub-0.1 px error, several times faster).
     """
     s = max(1, int(grid_step))
     gw = (window.width - 1 + s - 1) // s + 1
@@ -148,7 +139,7 @@ def rectify_maps(cam: Camera, R_nc: np.ndarray, h_agl: float, window: Window,
 
 def rectify(img: np.ndarray, cam: Camera, R_nc: np.ndarray, h_agl: float, window: Window,
             max_off_nadir_deg: float = 60.0, interp: int = cv2.INTER_LINEAR, grid_step: int = 8):
-    """Returns (ppt_img, valid_mask). Works for uint8 / uint16 / float32, gray or colour."""
+    """Returns (ppt_img, valid_mask); uint8 / uint16 / float32, gray or colour."""
     if img.shape[1] != cam.width or img.shape[0] != cam.height:
         raise ValueError(f"image {img.shape[1]}x{img.shape[0]} != camera {cam.width}x{cam.height}")
     map_x, map_y, valid = rectify_maps(cam, R_nc, h_agl, window, max_off_nadir_deg, grid_step)

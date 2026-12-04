@@ -1,17 +1,4 @@
-"""Whole-area search: find the drone when the start point can be kilometres off (start point up to 5 km away).
-
-Plan (all after PPT flattening, so direction and scale are known):
-  1. COARSE: shrink the flattened frame and a map window covering the whole search square to a coarse pixel size (so
-     the window fits in ~max_px pixels), slide the frame over it with the CFOG edge-direction score
-     (ppt/matching/dense.py) for 9 turns (and up to 4 photo scales that follow the DEM ground height), and keep the
-     best separated peaks, in coarse-score order. Their scores s1 >= s2 >= ... feed the refusal rule
-     (ppt/search/reject.py, applied by ppt/search/locate.py).
-  2. FINE: only the top-K peaks (K = topk, default 4) get the precise whole-picture search (localize_dense) in a small
-     window, re-flattened with the ground height at that candidate (DEM): exact position, fine score, crop test.
-  3. DECIDE (coarse rank): the candidate with the highest COARSE score among those with fine score >= min_score and
-     crop spread <= limit, else the highest coarse score among the matched ones; then a +-250 m re-check around it and
-     the tilt refinement of the winner.
-"""
+"""Whole-area search (start point up to ~5 km off): coarse CFOG correlation over the search square, precise check of the top-k peaks, re-check and tilt refinement of the winner."""
 from __future__ import annotations
 
 import time
@@ -26,7 +13,6 @@ from high_alt.common import fast as _fast
 from high_alt.image_proc.photo.rectify import footprint_window, rectify
 
 
-# ----------------------------------------------------------------------------- GPU edge-direction features
 def _gauss1d(sigma):
     r = max(1, int(round(4 * sigma)))           # OpenCV uses ~8 sigma + 1 taps for float images
     x = np.arange(-r, r + 1, dtype=np.float32)
@@ -130,7 +116,6 @@ def features(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_s
     return cfog(img, mask, n_orient, sigma_grad, sigma_space)
 
 
-# ----------------------------------------------------------------------------- helpers
 def flatten(frame: Frame, gsd: float, max_off_nadir_deg: float = 60.0):
     """PPT-flatten a frame at `gsd` m/px -> (img, mask, drone pixel)."""
     from high_alt.runner.pipeline import flat_frame
@@ -151,7 +136,6 @@ def shrink(q, qm, uav_px, factor):
     return qq.astype(np.float32), mm > 0.99, u
 
 
-# ----------------------------------------------------------------------------- pooled coarse features
 # "Pooled" fingerprint for the coarse search: edge directions computed at a K-times finer pixel size, then averaged
 # into the coarse cells (like HOG cells). Shrinking the picture first blurs away roads, roof edges and field borders
 # that are only a few metres wide; pooling keeps their directions. Coarse-rank test on the 36 low-altitude dev frames
@@ -384,7 +368,6 @@ def score_map_gpu(spec, templates, min_overlap=0.85, band_bits=None):
     return best, best_tag
 
 
-# ----------------------------------------------------------------------------- FAST: GPU-resident coarse templates
 _GK = {}
 
 
@@ -607,24 +590,17 @@ def height_grid(height_fn, win, step_px):
     return np.asarray(height_fn(ne), float).reshape(X.shape), xs, ys
 
 
-# ----------------------------------------------------------------------------- coarse search
-# Tested settings (Rajasthan 182, 25 Nov 2026): turn tries of the coarse pass -12..12 deg in 3 deg steps (9 FFT passes
-# per photo scale), of the precise checks -12..12 in 1.5 deg steps walked coarse-to-fine (17 tries).
+# Coarse turn tries: -12..12 deg in 3 deg steps (9 FFT passes per photo scale).
 AREA_COARSE_ROTATIONS = (-12.0, -9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0, 12.0)
-ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # -12, -10.5, ..., 12 (17 tries; no longer used by the pipeline, kept for old scripts)
-# Whole-area precise checks (29 Nov 2026): -10..10 deg in 2 deg steps (11 tries, walked coarse-to-fine) in a FIXED
-# +-60 m window. Every right answer of Rajasthan 182 / 108 used a turn between -6 and +4.5 deg (251 of 251); turns
-# beyond +-10 occurred only on wrong matches. 60 m = 2 sigma at the highest frames (sigma 30 m at 2000 m) and above the
-# coarse-peak-to-truth distance (p99 51 m, max 57 m on Rajasthan 182). See design_decisions/fine_stage_settings.md.
+ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # unused by the pipeline
+# Precise-check turns: -10..10 deg in 2 deg steps in a fixed +-60 m window (2 sigma at the highest frames, above the
+# coarse-peak-to-truth distance; right answers only used turns within -6..+4.5 deg). See design_decisions/fine_stage_settings.md.
 FINE_ROTATIONS = tuple(float(v) for v in range(-10, 11, 2))
 FINE_WINDOW_M = 60.0
-# ideaforge_sobel3_tile_hscale (1 Dec 2026): SAME LOGIC as tile_cache. The fixed windows were sized for the tested range
-# (Pokhran camera, fx 202.4 px, up to ~1600-2000 m). They now grow with the PHOTO PIXEL gsd = h / fx (metres per photo pixel,
-# h = height above ground of the place each check looks at) once it is coarser than at 1600 m on that camera:
-#   window = base x max(1, (h / fx) / GSD_REF),   GSD_REF = H_SCALE_FROM / FX_REF = 1600 / 202.4 = 7.905 m
-# i.e. 60 m family = max(60 m, 7.59 x h / fx), 250 m family = max(250 m, 31.6 x h / fx). Base 60 m: precise check,
-# refinement re-match + acceptance, height sweep, tile re-anchor; base 250 m: re-check, tile votes.
-# Pokhran camera: unchanged up to 1600 m, then x h / 1600. Long focal length (fx 500): unchanged up to ~3950 m.
+# The fixed windows were tuned for the Pokhran camera (fx 202.4 px, up to ~1600 m). They grow with the photo pixel
+# h / fx (h = height above ground at the checked place) once coarser than at 1600 m on that camera:
+#   window = base x max(1, (h / fx) / GSD_REF),   GSD_REF = H_SCALE_FROM / FX_REF = 7.905 m
+# Base 60 m: precise check, refinement, height sweep, tile re-anchor. Base 250 m: re-check, tile votes.
 H_SCALE_FROM = 1600.0     # height (m) at which the reference camera starts scaling
 FX_REF = 202.4            # reference focal length (px): the Pokhran camera the 60 / 250 m windows were tested on
 
@@ -817,10 +793,8 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     return cands, info
 
 
-# ----------------------------------------------------------------------------- precise checks + winner
-LEGACY_RECHECK_MARGIN = 0.03   # the old margin; no longer used by the pipeline (every rule uses RECHECK_MARGIN, 29 Nov 2026)
-RECHECK_MARGIN = 0.0      # 29 Nov 2026 (was 0.03): the re-check moves the answer to any clearly different spot that
-#                           scores higher than the winner and passes the score bar + crop test (no extra margin)
+LEGACY_RECHECK_MARGIN = 0.03   # unused by the pipeline
+RECHECK_MARGIN = 0.0      # re-check moves to any clearly different higher-scoring spot passing the score bar + crop test
 
 
 def recheck_decision(win_score, rc_score, dist_m, near_m, rc_crop_m, min_score, crop_lim_m, margin=RECHECK_MARGIN):
@@ -933,7 +907,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         raise ValueError(f"winner must be 'checked' or 'rank1', got {winner!r}")
     t0 = time.perf_counter()
     F0 = info.get("_F0") or frame_fn(None)
-    # window_formula=True (old pipeline): the old window max(60, 3 x coarse cell + 30) m instead of the fixed 60 m
+    # window_formula=True: window max(60, 3 x coarse cell + 30) m instead of the fixed 60 m
     fine_m = fine_search_m if fine_search_m else (max(60.0, 3 * info.get("coarse_gsd", 5.0) + 30.0) if window_formula
                                                    else FINE_WINDOW_M)
     # crop limit: crop_sigma x PS sigma, but at least crop_px photo pixels (the crop parts of a high-altitude photo

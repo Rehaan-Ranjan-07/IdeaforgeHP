@@ -1,12 +1,9 @@
-"""GPU check for the starter image (PyTorch). Run it on the device, never during a build.
+"""GPU check for the image. Run on the device, never during a build.
 
-    docker run --rm --runtime nvidia --entrypoint python3 <image> /opt/starter/gpu_check.py
+    docker run --rm --runtime nvidia --entrypoint python3 <image> /opt/env/gpu_check.py
 
-It makes sure that PyTorch sees the GPU, and that real cuDNN, cuBLAS and
-plain CUDA kernels run. On some images, `is_available()` alone passed, but
-the first convolution then failed with a cuDNN version mismatch. If a
-check fails, the exit code is not zero. The base image has its own check
-for CUDA, cuDNN, TensorRT and nvcc: /opt/base/first_boot_check.py.
+Runs real cuDNN, cuBLAS and plain CUDA kernels: is_available() alone can pass while the first convolution fails on a
+cuDNN version mismatch. Exit code is non-zero on failure.
 """
 import sys
 
@@ -23,10 +20,10 @@ def main():
     print("device:", torch.cuda.get_device_name(0))
     with torch.no_grad():
         x = torch.randn(1, 3, 64, 64, device="cuda")
-        y = torch.nn.Conv2d(3, 8, 3).cuda()(x)                 # cuDNN
+        y = torch.nn.Conv2d(3, 8, 3).cuda()(x)  # cuDNN
         a = torch.randn(256, 256, device="cuda")
-        (a @ a).sum().item()                                   # cuBLAS
-        torch.nn.functional.interpolate(x, scale_factor=0.5)   # plain CUDA kernel
+        (a @ a).sum().item()  # cuBLAS
+        torch.nn.functional.interpolate(x, scale_factor=0.5)  # plain CUDA kernel
     torch.cuda.synchronize()
     if not torch.isfinite(y).all():
         print("FAIL: convolution produced non-finite values")

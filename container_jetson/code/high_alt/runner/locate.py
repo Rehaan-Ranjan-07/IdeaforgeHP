@@ -5,21 +5,19 @@
     # out["status"]: "ok" (answered: lat, lon) | "refused" (refusal rule; lat/lon empty, the would-be answer is in
     #                lat_answer / lon_answer) | "no_match" (nothing could be matched)
 
-Every photo is corrected from ITS OWN metadata row only (+ the DEM) - no camera calibration, nothing learned from other
-photos, so a single frame can be processed on its own:
-  camera from the metadata as given (cam_fx/fy/cx/cy + cam_k1/k2/k3/p1/p2 undistort the photo) -> height above ground
-  (altitude + take-off ground height - DEM ground height; the raw altitude without a DEM) -> flatten to a north-up nadir
-  view (PPT: yaw/pitch/roll + mounting R_BC_PS, undistortion in the same warp) -> CFOG (Sobel 3x3) matching.
+Each photo is processed from its own metadata row (+ the DEM) only: camera from metadata (cam_* intrinsics and
+distortion) -> height above ground (altitude + take-off ground height - DEM ground height; raw altitude without a
+DEM) -> flatten to a north-up nadir view (PPT, mounting R_BC_PS) -> CFOG (Sobel 3x3) matching.
 
 Whole-area mode (area_radius_m > 0, the start point may be kilometres off; tested with 5000):
   1. coarse search over the square start +- R (ppt.search.area.area_coarse) -> peaks in coarse-score order
-  2. fine stage, the same for every refusal rule (29 Nov 2026; ppt.search.area.area_fine, evidence:
+  2. fine stage, the same for every refusal rule (ppt.search.area.area_fine, evidence:
      design_decisions/fine_stage_settings.md): NO re-ranking. winner = coarse rank 1 -> its precise check only (+-60 m
      window, 11 turns -10..10 deg in 2 deg steps; no score bar / crop test to accept it) -> +-250 m re-check,
      always (moves only to a higher-scoring spot that passes the score bar 0.10 + crop test, no margin) -> tilt +
      position refinement (DEM terrain). tile_hscale: every 60 m / 250 m window x max(1, (h / fx) / 7.9 m), i.e. it grows
      with the photo pixel h / fx beyond the Pokhran camera's at 1600 m (h = height above ground of the place checked).
-  2b. TILE rule only: height-scale sweep on the single (rank-1) winner (27 Nov 2026; tile-only since 29 Nov 2026): the
+  2b. TILE rule only: height-scale sweep on the single (rank-1) winner : the
      metadata altitude is scaled by f(T) = (T + 273.15) / (288.15 - 0.0065 z_takeoff) for each T in height_temps_c
      (default 10, 20, 30, 40, 50 C); for each the precise check + tilt refinement is repeated at the answer (+-60 m,
      11 turns, DEM ground height). The T with the highest precise score gives the answer and the height the tile
@@ -110,10 +108,8 @@ class Locator:
         self.fine_stage = fine_stage or "rank1"
         self.trace = bool(trace)
         self.coarse_only = bool(coarse_only)
-        # no_fine (28 Nov 2026): NO precise stage. Answer = the best COARSE peak (rank 1, the same winner the precise stage
-        # picked by coarse score, but at coarse-grid accuracy, no re-check / refinement / height sweep). Refusal as usual:
-        # relgap / absgap on the coarse scores, or tile consensus measured around the coarse peak (tiles.coarse_consensus).
-        # topk then only sets how many coarse peaks are logged in `cands` (the answer is rank 1 whatever topk is).
+        # no_fine: no precise stage; answer = coarse rank 1 at coarse-grid accuracy. Refusal uses coarse gaps or tile
+        # consensus around the coarse peak (tiles.coarse_consensus). topk only sets how many peaks are logged in `cands`.
         self.no_fine = bool(no_fine)
         self.height_temps = tuple(float(t) for t in (height_temps_c or ()))
         from high_alt.runner.matching import dense as _dense
@@ -124,11 +120,11 @@ class Locator:
         self.reject_rule, self.reject_thr = reject_rule, reject_thr
         self.skip_fine_if_refused = bool(skip_fine_if_refused)
         self.map_cache = bool(map_cache)
-        # FAST cand_fallback (ppt.fast, opt-in): tile bar a fallback candidate (coarse rank 2..topk) must pass (None = the
-        # same bar as rank 1) and the precise score it must reach (0.10 = the score bar the re-check already uses)
+        # cand_fallback (opt-in): tile bar for a fallback candidate (coarse rank 2..topk; None = same as rank 1) and the
+        # precise score it must reach (0.10 = the re-check score bar)
         self.fallback_thr = fallback_thr
         self.fallback_min_score = float(fallback_min_score)
-        # FAST fallback_quick_vote: tile consensus of the quick vote (no sweep) a fallback candidate needs to get the sweep
+        # fallback_quick_vote: tile consensus a fallback candidate needs in the no-sweep vote before it gets the sweep
         self.fallback_gate = float(fallback_gate)
         self.dem_gate = bool(dem_gate)   # DEM 2 height gate (ppt/maps/dem_gate.py); False = the original height rule
         self.map = open_map(map_paths, cache=self.map_cache)
@@ -142,34 +138,32 @@ class Locator:
         self.topk = int(topk)
         if self.topk < 1:
             raise ValueError("topk must be >= 1")
-        # whole-area settings as tested (Rajasthan 182, 25 Nov 2026); see ppt.search.area for what each one does
+        # whole-area settings; see ppt.search.area
         self.coarse_kw = dict(topk=self.topk, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS, max_off_nadir_deg=self.mo,
                               min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=int(area_pool),
                               pool_sigma=3.0)
-        # Fine stage, the same for every refusal rule (29 Nov 2026): winner = coarse rank 1 (no re-ranking), fixed +-60 m
-        # window, 11 turns -10..10 deg, +-250 m re-check always (guarded move, no margin), tilt + position refinement.
+        # Fine stage (all refusal rules): winner = coarse rank 1, fixed +-60 m window, 11 turns, always a +-250 m
+        # re-check (no margin), tilt + position refinement.
         self.fine_kw = dict(topk=self.topk, rotations=FINE_ROTATIONS, try_search="c2f", scales=(1.0,), min_score=0.10,
-                            # crop limit exactly 3 sigma (tile_hscale; was max(0.5 sigma, 4 photo px))
+                            # crop limit exactly 3 sigma
                             crop_sigma=3.0, crop_px=None, max_off_nadir_deg=self.mo, min_height_m=20.0, recheck_m=250.0,
                             refine=True, recheck_margin=RECHECK_MARGIN, winner=self.fine_stage,
-                            # ideaforge_sobel3_tile_hscale: windows x max(1, h / 1600) (same logic, same sizes below 1600 m)
+                            # windows x max(1, h / 1600)
                             h_scale_from=H_SCALE_FROM)
-        # height sweep on the single winner: tile rule only (29 Nov 2026)
+        # height sweep on the single winner: tile rule only
         self.sweep = bool(self.height_temps) and reject_rule == "tile"
         if self.height_temps and not self.sweep:
             print(f"NOTE: the height sweep is tile rule only; --height-temps ignored with reject rule '{reject_rule}'.",
                   flush=True)
-        # near-mode settings as tested (Rajasthan 500, start <= 50 m): 11 turn tries (-10..10 deg, 2 deg steps) coarse-to-fine; turn search at 1 m
-        # ground pixel when the photo's own is finer, then the winning turn at full resolution; tilt refinement only
-        # from 300 m up (below, a 0.5 deg tilt error is < 3 m)
+        # near mode: turn search at 1 m ground pixel when the photo's own is finer, then the winning turn at full
+        # resolution; tilt refinement only from 300 m up (below, a 0.5 deg tilt error is < 3 m)
         self.near_kw = dict(rotations=FINE_ROTATIONS, try_search="c2f", search_gsd=1.0, refine_min_h=300.0)
-        # code_v7_fast: coarse_temp_max = 25 C is the DEFAULT (None = off, the code_v6 behaviour): the coarse height bands allow for the
-        # barometric (temperature) height error, see
-        # ppt.search.area._coarse_search_bands. coarse_temp_max T: bands up to h x f(T) above; coarse_centre_temp T: bands centred on h x f(T).
+        # Coarse height bands allow for the barometric (temperature) height error (ppt.search.area._coarse_search_bands):
+        # coarse_temp_max T: bands up to h x f(T) above; coarse_centre_temp T: bands centred on h x f(T). None = off.
         self.coarse_temp_max, self.coarse_centre_temp = coarse_temp_max, coarse_centre_temp
-        # wall-clock cap per frame (the target device has a hard limit per frame): checked between the stages and passed to the precise
-        # check / sweep (no further turn tries, no tilt refinement once late). Past it the frame is "no_match" (cut before the fine stage)
-        # or "refused" (cut before the tile vote): never a unverified answer. None / 0 = off.
+        # Wall-clock cap per frame (hard device limit): checked between stages and in the precise check / sweep. Past it
+        # the frame is "no_match" (cut before the fine stage) or "refused" (cut before the tile vote), never unverified.
+        # None / 0 = off.
         self.frame_time_limit_s = float(frame_time_limit_s) if frame_time_limit_s else None
         self._deadline = None
         self._warned = set()
@@ -526,7 +520,7 @@ class Locator:
         if "recheck_action" in info_w:
             out.update(recheck_action=info_w["recheck_action"], recheck_score=info_w.get("recheck_score", np.nan),
                        recheck_dist_m=info_w.get("recheck_dist_m", np.nan))
-        # FAST columns: which coarse rank was answered (1 = as before), the fallback tries, the cache use
+        # coarse rank answered, fallback tries, cache use
         out.update(answer_rank=answer_rank, tile_cons_rank1=tile_cons_r1, fallback=json.dumps(_jsonable(fb_log)),
                    t_fallback=t_fb, n_fallback=len(fb_log))
         if _fast.ON.get("tmpl_cache"):
@@ -549,7 +543,7 @@ class Locator:
             out["status"] = "refused"
         if self.coarse_only:
             out["status"] = "coarse_only"
-        # observability columns (29 Nov 2026): winner, re-check, refinement and flying height in flat CSV columns
+        # observability columns: winner, re-check, refinement and flying height in flat CSV columns
         wp, wf, rf = info_w.get("winner_pre_recheck", {}), info_w.get("winner_final", {}), info_w.get("refine", {})
         h_ans = np.nan
         if res.get("success"):

@@ -1,25 +1,20 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/preprocess (the script, now a module that
-# code/preprocess calls after high_alt); changed: folders from low_alt.config (writes <preprocess>/low_alt/), mapprep/ inside
-# low_alt/, the log function and log file passed in by code/preprocess, the folder overrides passed to the children,
-# low_alt.versions() added to map_manifest.json. Steps, flags, child environment and order unchanged.
-"""Low-altitude map preprocessing. interface/SPEC.md section 4 / end-term FAQ 4.
+"""Low-altitude map preprocessing (interface/SPEC.md section 4).
 
-    run(log, log_path)        called by /data/code/preprocess (no arguments, no manual steps, no network)
+    run(log, log_path)        called by /data/code/preprocess
 
-Runs once per map on the organisers' GPU server (x86_64, NVIDIA). /data/map, /data/code, /data/models are read-only; /data/preprocess is
-writable; the log goes to /data/preprocess/preprocess.log. It uses ONLY the map and our frozen code/models (no test frame exists here).
+Runs once per map on the organisers' GPU server. /data/preprocess is the only writable folder; the log goes
+to /data/preprocess/preprocess.log. Uses only the map and frozen code/models.
 
-What it writes under <preprocess>/low_alt/ (the same steps and settings as the validated run, tiling the WHOLE map instead of only around
-the test frames):
+Writes under <preprocess>/low_alt/ (whole-map tiling):
 
     pyramid/*.tif          shrunk copies of the map (x2 ... x64)                       mapprep/q00_pyramid.py
     samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   mapprep/q02_tiles.py --whole-map
     cfga/tiles/L*.npz      the same tiles embedded with Config A                        mapprep/q02_tiles.py --whole-map
-    whiten/*.npz           PCA whitening learned from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
+    whiten/*.npz           PCA whitening from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
     map_manifest.json      what was built, sizes, seconds, versions
 
-Deterministic: fixed seeds, sorted scan order, no network. A re-run resumes: a finished pyramid copy or tile level is skipped.
-Every step needs CUDA (the tile steps run with --gpu-prep on and refuse to start without it).
+Deterministic (fixed seeds, sorted scan, no network). A re-run resumes: finished pyramid copies and tile
+levels are skipped. Every step needs CUDA (tile steps run with --gpu-prep on and refuse to start without it).
 """
 import json
 import os
@@ -45,8 +40,7 @@ def env_for(out_dir):
         "SAMF_EVAL_PYRAMID_DIR": os.path.join(PRE, "pyramid"), "SAMF_EVAL_OUT": out_dir,
         "GEOLOC_SAMF_BATCH": "64", "GEOLOC_CONFIGA_BATCH": "128", "GEOLOC_GPU_PREP_MAX_PX": "100000000",
         "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
-    # Port: the folder overrides survive the GEOLOC_* strip above, resolved, so low_alt.config in a child names the same folders as
-    # here (local tests write where they should). Every other GEOLOC_* experiment switch is still stripped, as in the source.
+    # Folder overrides survive the GEOLOC_* strip (resolved) so children's low_alt.config names the same folders; other GEOLOC_* switches stay stripped.
     e.update({"GEOLOC_MAP_DIR": config.MAP, "GEOLOC_MODELS_DIR": config.MODELS_ROOT, "GEOLOC_PREPROCESS_DIR": config.PREPROCESS_ROOT})
     return e
 
@@ -69,7 +63,7 @@ def folder_bytes(d):
 
 
 def run(log, log_path):
-    """All low_alt steps in order; the first failing step raises (later steps need its output). Returns the manifest dict."""
+    """Run all steps in order (a failure raises, later steps need its output); returns the manifest dict."""
     os.makedirs(PRE, exist_ok=True)
     py = sys.executable
     maps = S.map_files(config.MAP)

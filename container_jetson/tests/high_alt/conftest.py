@@ -1,8 +1,4 @@
-"""Test set-up for the high_alt pipeline tests (ported from code_v7_fast/code/tests/conftest.py).
-
-Version 7.0.0 (2026-12-04). Puts <container_jetson>/code on sys.path (so `import high_alt` works) and this folder
-(for _synth, the synthetic test frames). No bytecode is written, so a test run never writes into code/.
-"""
+"""Puts <container_jetson>/code and this folder (for _synth) on sys.path; writes no bytecode into code/."""
 import sys
 from pathlib import Path
 

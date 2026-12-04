@@ -1,7 +1,7 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/serve_support.py; unchanged apart from this line.
-"""Helpers the per-frame Localizer shares with the batch scripts. Every function here is a VERBATIM copy of the validated batch code
-(source named in each docstring), only with its paths passed in instead of read from environment variables, so that serving one frame
-cannot drift from the numbers we validated.
+"""Helpers shared by the per-frame Localizer and the batch scripts.
+
+Verbatim copies of the validated batch code (source named per docstring) with paths passed in
+instead of read from the environment, so serving cannot drift from the validated numbers.
 """
 import math
 import os
@@ -10,11 +10,10 @@ import re
 import cv2
 import numpy as np
 
-PYRAMID_FACTORS = (2, 4, 8, 16, 32, 64)        # GEOLOC_PYR_X2=1 was set in every validated run: the x2 (0.56 m) copy is included
+PYRAMID_FACTORS = (2, 4, 8, 16, 32, 64)        # includes the x2 (0.56 m) copy, as in every validated run (GEOLOC_PYR_X2=1)
 MAP_EXT = (".tif", ".tiff")
 
 
-# ------------------------------------------------------------------------------------------- map (eval/common.py)
 def _date_of_pass(tif):
     meta = os.path.join(os.path.dirname(tif), "BAND_META.txt")
     try:
@@ -29,7 +28,7 @@ def _date_of_pass(tif):
 
 
 def map_files(map_dir):
-    """Every GeoTIFF under map_dir (folders named 'pyramid' skipped), newest DateOfPass first, then by path (common.map_files)."""
+    """GeoTIFFs under map_dir (skipping 'pyramid' folders), newest DateOfPass first, then by path (common.map_files)."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -43,7 +42,7 @@ def map_files(map_dir):
 
 
 def pyramid_path(scene_path, factor, map_dir, pyramid_dir):
-    """Where q00_pyramid.py writes a scene's x`factor` shrunk copy (common.pyramid_path)."""
+    """Path of a scene's x`factor` shrunk copy (common.pyramid_path)."""
     rel = os.path.relpath(scene_path, map_dir or os.path.dirname(scene_path))
     stem = re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(rel)[0]).strip("_")
     return os.path.join(pyramid_dir, f"{stem}_x{factor}.tif")
@@ -65,7 +64,7 @@ class PyramidSource:
 
 
 def open_maps(maps, map_dir, pyramid_dir, pyramid=True):
-    """The map scenes in priority order as rasterio datasets, wrapped with their pyramid when one exists (common.open_maps)."""
+    """Scenes in priority order as rasterio datasets, wrapped with their pyramid if present (common.open_maps)."""
     import rasterio
     out = []
     for p in maps:
@@ -81,7 +80,7 @@ def open_maps(maps, map_dir, pyramid_dir, pyramid=True):
 
 
 def map_crs(maps):
-    """The working projection: the first scene's own CRS; mixed projections are refused (common.utm)."""
+    """CRS shared by all scenes; mixed projections raise (common.utm)."""
     import rasterio
     crs = []
     for p in maps:
@@ -93,7 +92,7 @@ def map_crs(maps):
 
 
 def to_wgs84(e, n, crs):
-    """Map metres -> (lat, lon) in WGS84 decimal degrees."""
+    """Map metres -> WGS84 (lat, lon) degrees."""
     from rasterio.warp import transform
     xs, ys = transform(crs, "EPSG:4326", [float(e)], [float(n)])
     return float(ys[0]), float(xs[0])
@@ -105,9 +104,8 @@ def to_utm(lat, lon, crs):
     return float(xs[0]), float(ys[0])
 
 
-# ------------------------------------------------------------------------------------------- search helpers (eval/q03_eval.py)
 def unit(x, chunk=1024):
-    """L2-normalise rows into a new float32 array, in row chunks (q03_eval.unit)."""
+    """L2-normalise rows into a new float32 array, chunked (q03_eval.unit)."""
     x = np.asarray(x)
     if x.ndim < 2:
         x = np.asarray(x, np.float32)
@@ -121,7 +119,7 @@ def unit(x, chunk=1024):
 
 
 def nms(xy, radius, k=None):
-    """Greedy duplicate removal (q03_eval.nms): xy sorted best first; keep a tile only if it is more than `radius` from every kept one."""
+    """Greedy NMS (q03_eval.nms): xy sorted best first; keep a tile only if more than `radius` from every kept one."""
     alive = np.ones(len(xy), bool)
     keep = []
     for i in range(len(xy)):
@@ -134,9 +132,8 @@ def nms(xy, radius, k=None):
     return np.array(keep, int)
 
 
-# ------------------------------------------------------------------------------------------- frame helpers
 def north_up(img, mask, bearing):
-    """Rotate so image-up points north (eval/q01_queries.north_up). With the new preprocessing the bearing is 0."""
+    """Rotate so image-up points north (eval/q01_queries.north_up)."""
     h, w = img.shape
     c = ((w - 1) / 2, (h - 1) / 2)
     M = cv2.getRotationMatrix2D(c, -bearing, 1.0)
@@ -150,12 +147,12 @@ def north_up(img, mask, bearing):
 
 
 def quantize8(x):
-    """common.save_frame then common.load_frame: the frame goes through uint8 ((clip*255 + .5) truncated) and back to float32 / 255."""
+    """Round-trip through uint8 ((clip*255 + .5) truncated) and back to float32 / 255, as common.save_frame/load_frame."""
     return ((np.clip(x, 0, 1) * 255 + 0.5).astype("uint8")).astype(np.float32) / 255.0
 
 
 def flatfield(grey, mask, frac):
-    """E3: the frame with its slow brightness shading removed (eval/q04_vote_cfog.flatfield)."""
+    """Remove slow brightness shading (eval/q04_vote_cfog.flatfield)."""
     m = mask.astype(np.float32)
     sigma = frac * grey.shape[1]
     num = cv2.GaussianBlur(grey.astype(np.float32) * m, (0, 0), sigma)

@@ -1,13 +1,8 @@
-"""Camera model: maps 3D directions in the camera frame to pixels and back.
+"""Camera model: camera-frame directions <-> pixels (OpenCV frame: x right, y down, z out of the lens).
 
-Camera frame (OpenCV): x = image right, y = image down, z = out of the lens.
-Two lens models, both with OpenCV's coefficient conventions:
-  * "pinhole": radial-tangential, dist = (k1, k2, p1, p2[, k3[, k4, k5, k6]])
-  * "fisheye": equidistant + polynomial, dist = (k1, k2, k3, k4)  (cv2.fisheye)
-
-Projection and un-projection are written in numpy so that rays behind the camera
-and rays outside the lens model's valid range are flagged instead of silently
-producing ghost pixels. Only numpy is needed here.
+Models, with OpenCV coefficient conventions: "pinhole" (radial-tangential, dist = k1, k2, p1, p2[, k3[, k4, k5, k6]]) and
+"fisheye" (equidistant + polynomial, dist = k1..k4). Numpy only; rays behind the camera or outside the lens model's
+valid range are flagged instead of producing ghost pixels.
 """
 from __future__ import annotations
 
@@ -28,7 +23,6 @@ class Camera:
     dist: tuple = ()
     model: str = "pinhole"
 
-    # ------------------------------------------------------------------ basics
     @property
     def K(self) -> np.ndarray:
         return np.array([[self.fx, 0, self.cx], [0, self.fy, self.cy], [0, 0, 1]], float)
@@ -45,7 +39,7 @@ class Camera:
 
     @property
     def is_ideal(self) -> bool:
-        """True for a distortion-free pinhole (projection is a plain matrix multiply)."""
+        """Distortion-free pinhole."""
         return self.model == "pinhole" and not self.has_distortion
 
     @property
@@ -53,14 +47,13 @@ class Camera:
         return (self.width, self.height)
 
     def hfov_deg(self) -> float:
-        """Horizontal field of view across the image centre row."""
+        """Horizontal FOV across the centre row."""
         rays = self.unproject(np.array([[-0.5, self.cy], [self.width - 0.5, self.cy]]))
         a = np.degrees(np.arctan2(rays[:, 0], rays[:, 2]))
         return float(a[1] - a[0])
 
-    # ------------------------------------------------------- resize / crop
     def scaled(self, sx: float, sy: float | None = None) -> "Camera":
-        """Camera after cv2.resize by factors (sx, sy). Pixel centres: u' = (u + 0.5) s - 0.5."""
+        """Camera after cv2.resize by (sx, sy); pixel centres: u' = (u + 0.5) s - 0.5."""
         sy = sx if sy is None else sy
         return replace(
             self,
@@ -75,9 +68,8 @@ class Camera:
     def cropped(self, x0: int, y0: int, w: int, h: int) -> "Camera":
         return replace(self, width=w, height=h, cx=self.cx - x0, cy=self.cy - y0)
 
-    # ------------------------------------------------- distortion functions
     def _distort_normalized(self, x, y):
-        """Undistorted normalized coords (x = X/Z, y = Y/Z) -> distorted normalized coords."""
+        """Normalized (X/Z, Y/Z) -> distorted normalized coords."""
         if self.is_ideal:
             return x, y
         if self.model == "fisheye":
@@ -97,10 +89,9 @@ class Camera:
 
     @cached_property
     def max_valid_radius(self) -> float:
-        """Largest undistorted radius r = tan(angle off-axis) where the lens model is monotonic.
+        """Largest undistorted radius r = tan(off-axis angle) where the lens model is monotonic.
 
-        Beyond it a strongly negative k1 makes the model fold back, so rays far outside the
-        field of view would land inside the image. We treat those rays as invalid.
+        Beyond it a strongly negative k1 folds the model back and far-off rays would land inside the image; they are invalid.
         """
         if self.model == "fisheye":
             r = np.tan(np.radians(np.linspace(0, 89.9, 4000)))
@@ -112,12 +103,10 @@ class Camera:
         bad = np.nonzero(np.diff(xd) <= 0)[0]
         return float(r[bad[0]]) if len(bad) else float(r[-1])
 
-    # ----------------------------------------------------- project / unproject
     def project(self, X: np.ndarray):
-        """Camera-frame points/directions (..., 3) -> pixels (..., 2), valid (...,) bool.
+        """Camera-frame points (..., 3) -> pixels (..., 2), valid (...,).
 
-        valid is False for rays behind the camera or outside the lens model's valid range.
-        It does NOT check whether the pixel falls inside the image (see in_image()).
+        valid is False behind the camera or beyond the lens model's range; it does not check the image bounds (in_image()).
         """
         X = np.asarray(X, float)
         z = X[..., 2]
@@ -134,7 +123,7 @@ class Camera:
         return (u >= border) & (u <= self.width - 1 - border) & (v >= border) & (v <= self.height - 1 - border)
 
     def unproject(self, uv: np.ndarray, iters: int = 30) -> np.ndarray:
-        """Pixels (..., 2) -> undistorted rays (..., 3) with z = 1 (i.e. [x, y, 1])."""
+        """Pixels (..., 2) -> undistorted rays [x, y, 1]."""
         uv = np.asarray(uv, float)
         xd = (uv[..., 0] - self.cx) / self.fx
         yd = (uv[..., 1] - self.cy) / self.fy
@@ -171,9 +160,7 @@ class Camera:
 
 
 def camera_from_meta(m, width: int, height: int) -> Camera:
-    """The camera of ONE photo, from that photo's own metadata row only (dict / pandas row / namedtuple):
-    intrinsics cam_fx/fy/cx/cy and lens distortion cam_k1/k2/k3/p1/p2, taken exactly as given (no correction learned
-    from other photos). width/height: the photo's own pixel size. Missing / NaN distortion terms count as 0."""
+    """Camera from one photo's own metadata row (dict / pandas row / namedtuple), taken as given; missing / NaN distortion terms are 0."""
     get = m.get if hasattr(m, "get") else (lambda k, d=None: getattr(m, k, d))
 
     def g(k, d=0.0):

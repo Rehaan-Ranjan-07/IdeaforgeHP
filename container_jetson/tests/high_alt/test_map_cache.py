@@ -1,8 +1,4 @@
-"""Hashed map cache (ppt.maps.cache): exact k x k means, SHA-256 checks that refuse a wrong cache, and windows read from
-the coarsest suitable copy match the full-resolution read. CPU only.
-
-Ported to high_alt 7.0.0: imports only (ppt.maps -> high_alt.map_prep, ppt.photo -> high_alt.image_proc.photo); the cache root stays the v7 default (<map dir>/map_cache/).
-"""
+"""Hashed map cache: exact k x k means, SHA-256 checks refuse a wrong cache, windows from the coarsest copy match full-res."""
 import json
 
 import numpy as np

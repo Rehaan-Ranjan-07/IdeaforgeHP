@@ -1,11 +1,8 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/matchers/minima_eloftr.py; unchanged apart from this line.
-"""MINIMA ELoFTR, detector-free (weights minima_eloftr.ckpt from github.com/LSXI7/MINIMA; Apache-2.0).
+"""MINIMA ELoFTR matcher (weights from LSXI7/MINIMA, Apache-2.0).
 
-MINIMA ships no ELoFTR inference code, so the model is the upstream EfficientLoFTR (github.com/zju3dv/EfficientLoFTR,
-pinned at ffd4a46, the last Apache-2.0 commit) with its README's 'full' config, reparameterised, fp32, coarse thr 0.2.
-Both images go in grey at the bench's working size, each rounded down to a multiple of 32; points are scaled back to
-the original q / s pixels.
-Needs its own environment (see matchers/README.md: minima_eloftr).
+MINIMA ships no inference code, so this runs upstream EfficientLoFTR (zju3dv, pinned at ffd4a46, the last
+Apache-2.0 commit) with the 'full' config, reparameterised, fp32, coarse thr 0.2. Images are grey, resized
+down to a multiple of 32; points are scaled back to the original pixels.
 """
 import sys
 from copy import deepcopy

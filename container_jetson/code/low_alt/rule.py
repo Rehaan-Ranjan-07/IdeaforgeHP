@@ -1,6 +1,6 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/rule.py; unchanged apart from this line.
-"""The frozen R2na_x3 answer rule for ONE frame: 14 signals -> logistic probability -> answer if P >= cut.
-Same signal definitions as eval/e1_confidence.load (rows) and eval/score_frozen.py; nothing is fitted here and no ground truth exists.
+"""Frozen R2na_x3 answer rule: 14 signals -> logistic probability -> answer if P >= cut.
+
+Signal definitions follow eval/e1_confidence.load and eval/score_frozen.py; nothing is fitted here.
 """
 import json
 import math

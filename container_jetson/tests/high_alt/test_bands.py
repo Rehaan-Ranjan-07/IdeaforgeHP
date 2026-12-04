@@ -1,4 +1,3 @@
-"""Ported to high_alt 7.0.0: imports only (ppt.maps.geo -> high_alt.map_prep.geo)."""
 import numpy as np
 
 

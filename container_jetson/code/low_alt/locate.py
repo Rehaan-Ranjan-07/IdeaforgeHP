@@ -1,16 +1,14 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/locate.py; changed: CODE_DIR = low_alt/ (constants.json and rule/ moved in);
-# the DEM folder is config.DEM (<models>/dem, shared with high_alt; models now means <models>/low_alt).
-"""The Localizer: ONE frame in, one answer out, all in memory (nothing is written outside /tmp, nothing is carried from one frame to the next).
+"""The Localizer: one frame in, one answer out, all in memory (nothing written outside /tmp, nothing carried between frames).
 
-It reproduces, step by step, what the validated batch pipeline did for each frame:
+Reproduces the validated batch pipeline per frame:
 
     eval/q01b_queries_direct.py   new preprocessing -> north-up tile -> 256 px query (+ inverted) -> frame kept as 8-bit
     eval/q04_vote_cfog.py         square search (SAMF + Config A, whitened), multi-crop vote, CFOG rerank, refine
     eval/x3_rerank.py             MINIMA-ELoFTR on CFOG's top 10, similarity fit
     eval/score_frozen.py          frozen R2na_x3 answer rule
 
-Every constant comes from code/constants.json. What is loaded once at start-up (models, map pyramid, tile banks, whitening, matcher) is
-immutable; a frame can neither change it nor learn from it, as the end-term rules require (answer each image on its own).
+Constants come from constants.json. Everything loaded at start-up (models, map pyramid, tile banks, whitening,
+matcher) is immutable, so a frame cannot change it or learn from it (each image is answered on its own).
 """
 import json
 import math
@@ -26,7 +24,7 @@ from . import serve_support as S
 from .rule import Rule
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CODE_DIR = HERE                         # constants.json and rule/ live inside low_alt/ (the source kept them one level up, in code/)
+CODE_DIR = HERE                         # constants.json and rule/ live in this folder
 SRC_ORDER = ("sq", "vote", "sq2", "vote2")
 
 
@@ -36,7 +34,7 @@ class Fix:
 
 
 def warn_stub_once():
-    """Kept for code/run: this Localizer is the real method, never a stub."""
+    """No-op kept for code/run."""
 
 
 def _log(msg):
@@ -44,7 +42,7 @@ def _log(msg):
 
 
 def _meta_row(meta):
-    """The metadata dictionary the pipeline uses (eval/common.rows): a missing number becomes 0.0, a missing take-off height NaN."""
+    """Pipeline metadata dict (eval/common.rows): missing numbers become 0.0, missing take-off height NaN."""
     d = dict(filename=meta["filename"])
     for k in ("alt", "yaw", "pitch", "roll", "cam_fx", "cam_fy", "cam_cx", "cam_cy", "cam_k1", "cam_k2", "cam_k3", "cam_p1", "cam_p2"):
         v = meta.get(k)
@@ -55,21 +53,22 @@ def _meta_row(meta):
 
 
 def _project(q, mu, W):
-    """One raw query vector through one level's (mu, W), L2-normalised (q04_vote_cfog._project_query)."""
+    """Project one raw query vector through a level's (mu, W), L2-normalised (q04_vote_cfog._project_query)."""
     y = (np.asarray(q, np.float32) - mu) @ W
     return (y / max(float(np.linalg.norm(y)), 1e-12)).astype(np.float32)
 
 
 def _opt(part=""):
-    """Latency changes that must not change an answer (batching, overlapped map reads, bigger matmul chunks, smooth FFT sizes).
-    GEOLOC_OPT=0 gives the earlier code path exactly (for A/B checks); GEOLOC_OPT_<PART>=0/1 (SEARCH, EMB, X3, FFT) overrides one part."""
+    """Latency options (batching, overlapped map reads, bigger matmul chunks, smooth FFT sizes).
+
+    GEOLOC_OPT=0 restores the unoptimised path for A/B checks; GEOLOC_OPT_<PART>=0/1 (SEARCH, EMB, X3, FFT) overrides one part."""
     v = os.environ.get("GEOLOC_OPT_" + part) if part else None
     if v is not None:
         return v != "0"
     if os.environ.get("GEOLOC_OPT", "1") == "0":
         return False
-    # EMB (batched embeddings) is NOT answer-exact: batch size changes fp16 kernels and moved two answers by 0.5 m and 1.1 m (isolated 1 Dec 2026);
-    # FFT (smooth sizes) gave no measurable gain. Both are off unless asked for with GEOLOC_OPT_EMB=1 / GEOLOC_OPT_FFT=1.
+    # EMB is NOT answer-exact: batch size changes fp16 kernels and moved two answers by 0.5 m and 1.1 m.
+    # FFT gave no measurable gain. Both are off unless GEOLOC_OPT_EMB=1 / GEOLOC_OPT_FFT=1.
     return part not in ("EMB", "FFT")
 
 
@@ -79,7 +78,7 @@ def _load_levels(d):
     return [lv[j] for j in np.argsort([float(L["footprint_m"]) for L in lv])]
 
 
-# ------------------------------------------------------------------------------------------ X3 (eval/x3_rerank.py)
+# X3 (eval/x3_rerank.py)
 def _to_world(px, py, ce, cn, g, w, h):
     return ce + (px - (w - 1) / 2) * g, cn + ((h - 1) / 2 - py) * g
 
@@ -111,13 +110,12 @@ def _fit_similarity(pq, ps, q_mask, q_shape, s_shape, x3):
 
 class Localizer:
     def __init__(self):
-        self.last = {}                      # the last frame's intermediate values, for tests only (never read by the method)
+        self.last = {}                      # last frame's intermediates, for tests only
 
-    # -------------------------------------------------------------------------------------- start-up (before READY)
     def load(self):
         c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
         models, pre = config.MODELS, config.PREPROCESS
-        # environment that the preprocessing / embedder modules read when they are imported
+        # read by the preprocessing / embedder modules at import
         os.environ.update(c["prep"])
         os.environ["GEOLOC_PREP_THERMAL_CKPT"] = os.path.join(models, "thermal", "restormer_thermal_merged.pth")
         os.environ["TORCH_HOME"] = os.path.join(models, "torch")
@@ -127,7 +125,7 @@ class Localizer:
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
         os.environ.pop("GEOLOC_PREP_CACHE", None)            # serve is read-only: no frame cache
-        dem = config.DEM                                     # <models>/dem, shared with high_alt (the source: <models>/dem too, models = /data/models)
+        dem = config.DEM                                     # <models>/dem, shared with high_alt
         if os.path.isdir(dem) and any(f.lower().endswith((".tif", ".tiff")) for f in os.listdir(dem)):
             os.environ["GEOLOC_PREP_DEM"] = dem
         else:
@@ -142,7 +140,7 @@ class Localizer:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.tad = U.load_tad(os.path.join(models, "samf"))
 
-        # map: scenes, their shrunk copies from preprocessing, the working projection
+        # map scenes, their pyramid copies, working projection
         self.maps = S.map_files(config.MAP)
         if not self.maps:
             raise FileNotFoundError(f"no GeoTIFF under {config.MAP}")
@@ -151,7 +149,7 @@ class Localizer:
         self.rr = C.Reranker(self.srcs, margin=c["cfog_margin"], scale=c["cfog_scale"], device=self.device,
                              read_workers=c["read_workers"], oversample=c["oversample"])
 
-        # tile banks (one per retrieval model, same ladder), whitened once here with the transforms learned from the map in preprocessing
+        # tile banks (one per retrieval model, same ladder), whitened once with the transforms learned in preprocessing
         main = _load_levels(os.path.join(pre, "samf", "tiles"))
         second = _load_levels(os.path.join(pre, "cfga", "tiles"))
         self.lv_foot = np.array([float(L["footprint_m"]) for L in main])
@@ -169,7 +167,7 @@ class Localizer:
                     mu, W = load_whiten(p)
                     B["whiten"][k] = (mu, W)
                     src, out = B["emb"][k], np.empty((len(B["emb"][k]), W.shape[1]), np.float32)
-                    for i in range(0, len(src), 4096):                # row-wise, so chunking changes nothing
+                    for i in range(0, len(src), 4096):                # row-wise: chunking changes nothing
                         y = (np.asarray(src[i:i + 4096], np.float32) - mu[None, :]) @ W
                         y /= np.maximum(np.linalg.norm(y, axis=-1, keepdims=True), 1e-12)
                         out[i:i + 4096] = y
@@ -186,8 +184,7 @@ class Localizer:
         return self
 
     def _warmup(self):
-        """Run every network once on dummy data of the production shapes, before READY (start-up is not timed), so the first real frame
-        does not pay for CUDA/cuDNN/cuFFT initialisation and memory-pool growth. Touches no answer state."""
+        """Run every network once on dummy data of production shapes so the first frame skips CUDA/cuDNN/cuFFT init and pool growth."""
         import torch
         t0 = time.perf_counter()
         try:
@@ -206,15 +203,14 @@ class Localizer:
                 self.C.ncc_t(Fq, Fw, None)
             if dev == "cuda":
                 torch.cuda.synchronize()
-        except Exception as e:                                              # noqa: BLE001  (a failed warm-up must never stop start-up)
+        except Exception as e:                                              # noqa: BLE001  (a failed warm-up must not stop start-up)
             _log(f"warm-up skipped: {e!r}")
         _log(f"warm-up {time.perf_counter() - t0:.1f} s")
 
-    # -------------------------------------------------------------------------------------- stage 1 helpers (eval/q04_vote_cfog.py)
     @staticmethod
     def _scored(emb_level, cand, q, qi, chunk=256):
         s = np.empty(len(cand), np.float32)
-        if _opt("SEARCH"):                           # latency: bigger chunks, both polarities in one matrix product (rows are independent)
+        if _opt("SEARCH"):                           # bigger chunks, both polarities in one matmul (rows independent)
             chunk = 2048
             Q = (q[:, None] if qi is None else np.stack([q, qi], 1)).astype(np.float32)
         for i in range(0, len(cand), chunk):
@@ -230,7 +226,7 @@ class Localizer:
         return s
 
     def _search(self, B, k, q, qi, ce, cn, k_out):
-        """Top k_out spatially distinct tiles of level k whose centre lies within the search circle around (ce, cn); both polarities."""
+        """Top k_out NMS-distinct tiles of level k with centre in the search circle around (ce, cn); both polarities."""
         xy = B["xy"][k]
         cand = np.where(np.hypot(xy[:, 0] - ce, xy[:, 1] - cn) <= self.c["radius_m"] + self.lv_foot[k] / 2)[0]
         if not len(cand):
@@ -246,17 +242,16 @@ class Localizer:
         return [dict(centre_e=float(xy[cand[j], 0]), centre_n=float(xy[cand[j], 1]), score=float(s[j]),
                      tile_side=float(self.lv_foot[k]), level=k) for j in keep], len(cand)
 
-    # -------------------------------------------------------------------------------------- one frame
     def localize_one(self, image_path, meta, max_seconds=None):
-        """Returns a Fix, or None for no_match. `meta` is io.parse_row's dictionary. Never reads any ground truth."""
+        """Fix, or None for no_match. `meta` is io.parse_row's dict; never reads ground truth."""
         c, U, multicrop, C = self.c, self.U, self.multicrop, self.C
         t_start = time.perf_counter()
         limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS * 0.85)
         trace = self.last = dict(seconds={})
         m = _meta_row(meta)
-        centre = (float(meta["lat_sc"]), float(meta["lon_sc"]))              # the search centre: the only position known before matching
+        centre = (float(meta["lat_sc"]), float(meta["lon_sc"]))              # only position known before matching
 
-        # ---- 1. preprocessing (q01b_queries_direct.main)
+        # preprocessing (q01b_queries_direct.main)
         ts = time.perf_counter()
         gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
         tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
@@ -265,7 +260,7 @@ class Localizer:
         assert info["tad_down"] == 0 and info["tad_up"] == 0 and info["pre_pool_px"] == 320, info
         qi = U.inverted(q, qm)
         rot_m, _ = S.north_up(tile_m.astype(np.float32), valid, geo["bearing"])
-        grey = S.quantize8(U.stretch(rot, rm))                              # the frame as the batch stored it (8-bit)
+        grey = S.quantize8(U.stretch(rot, rm))                              # frame as the batch stored it (8-bit)
         grey_m = S.quantize8(U.stretch(rot_m, rm))
         mask, bg = rm, geo["footprint_m"] / rot.shape[0]
         foot = float(geo["footprint_m"])
@@ -273,10 +268,10 @@ class Localizer:
         trace["seconds"]["prep"] = time.perf_counter() - ts
         trace.update(grey=grey, grey_m=grey_m, mask=mask, bg=bg, q=q, qi=qi, geo=geo, dem=dem)
 
-        # ---- 2. embeddings of the query, both polarities, both models
+        # query embeddings, both polarities, both models
         ts = time.perf_counter()
         for B in self.banks:
-            if _opt("EMB"):                                                 # latency: one batch for both polarities
+            if _opt("EMB"):                                                 # one batch for both polarities
                 e2 = S.unit(B["model"].queries([q, qi]))
                 B["qemb"], B["qinv"] = e2[0], e2[1]
             else:
@@ -284,11 +279,11 @@ class Localizer:
                 B["qinv"] = S.unit(B["model"].queries([qi]))[0]
         trace["seconds"]["embed"] = time.perf_counter() - ts
 
-        # ---- 3. stage 1 (q04_vote_cfog loop body)
+        # stage 1 (q04_vote_cfog loop body)
         k = int(np.argmin(np.abs(np.log(self.lv_foot / foot))))
         T = float(self.lv_foot[k])
         pe, pn = S.to_utm(centre[0], centre[1], self.crs)
-        Pe, Pn = pe + off_e, pn + off_n                                     # the search circle's centre on the tile grid
+        Pe, Pn = pe + off_e, pn + off_n                                     # search circle centre on the tile grid
         grey_cfog = S.flatfield(grey_m, mask, c["flatfield"]) if c["flatfield"] > 0 else grey_m
         Hm, Wm = grey.shape[0] * bg, grey.shape[1] * bg
         K_SQ, K_VOTE = c["k_sq"], c["k_vote"]
@@ -321,7 +316,7 @@ class Localizer:
             if crops:
                 crops_inv = [U.inverted(cr, cmk) for cr, cmk in zip(crops, cmasks)]
                 for b, B in enumerate(self.banks):
-                    if _opt("EMB"):                                         # latency: all crops, both polarities, one batch
+                    if _opt("EMB"):                                         # all crops, both polarities, one batch
                         both = S.unit(B["model"].queries(crops + crops_inv))
                         e, ei = both[:len(crops)], both[len(crops):]
                     else:
@@ -380,7 +375,7 @@ class Localizer:
             trace["reason"] = "time budget before X3"
             return None
 
-        # ---- 4. X3 (x3_rerank loop body), on the frame CFOG saw, as 8-bit
+        # X3 (x3_rerank loop body) on the frame CFOG saw, as 8-bit
         ts = time.perf_counter()
         x3c = c["x3"]
         q8 = (np.clip(grey_m, 0, 1) * 255 + 0.5).astype("uint8")
@@ -398,7 +393,7 @@ class Localizer:
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
         futs = None
-        if pool is not None:                                                # latency: the map windows are read by the pool while the GPU matches
+        if pool is not None:                                                # pool reads map windows while the GPU matches
             futs = [pool.submit(lambda b=box(cd): C.read_box(C._thread_srcs(self.srcs), *b, sw, sh)) for cd in x3_list]
         for kk, cd in enumerate(x3_list):
             if time.perf_counter() - t_start > limit:
@@ -437,7 +432,7 @@ class Localizer:
         trace["seconds"]["x3"] = time.perf_counter() - ts
         trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons)
 
-        # ---- 5. answer rule (frozen), then WGS84
+        # frozen answer rule, then WGS84
         sig = Rule.signals(x1, x3, S.texture(image_path))
         ok, p = self.rule.answer(sig)
         trace.update(signals=sig, prob=p, answered=bool(ok))

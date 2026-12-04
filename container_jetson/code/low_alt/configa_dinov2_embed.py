@@ -1,20 +1,9 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/configa_dinov2_embed.py; changed: geoloc -> low_alt in comments only.
-"""DINOv2 (ViT-B/14) + LoRA (rank 16, last 4 blocks, attn.qkv/attn.proj) + SALADHeadV2, trained in
-retrieval_finetune/train_config_ab.py ("Config A"), as a drop-in replacement for
-low_alt.samf_embed.SamfEmbedder / low_alt.dinov2_vlad_embed.Dinov2VladEmbedder -- same
-dim/.queries()/.tiles01()/.tiles() interface as netvlad_dinov2_embed.py, which this file mirrors
-structurally.
+"""DINOv2 (ViT-B/14) + LoRA (rank 16, last 4 blocks, attn.qkv/attn.proj) + SALADHeadV2 ("Config A",
+retrieval_finetune/train_config_ab.py), a drop-in for samf_embed.SamfEmbedder with the same
+dim/.queries()/.tiles01()/.tiles() interface.
 
-Preprocessing: queries() receives already-stretched (uav_query.py's stretch(), 1st-99th
-percentile) grey images from the real pipeline -- NOT re-stretched here, since Config A's
-training already matched that same preprocessing (retrieval_finetune/train_config_ab.py's
-percentile_stretch_thermal, added specifically to mirror uav_query.py's real behavior). Tiles
-(satellite side) are grayscaled/resized/normalised only, same convention as every other embedder
-in this project -- satellite images were never percentile-stretched in training either.
-
-Does not modify retrieval_model.py or any existing driver script -- swapped in via
-eval/run_with_configA.py's monkeypatch of get_embedder_cls(), same mechanism already used for
-netvlad_dinov2_embed.py.
+queries() takes images already percentile-stretched by uav_query.py's stretch(); Config A was trained on
+that preprocessing, so they are not re-stretched. Satellite tiles are only grayscaled/resized/normalised.
 """
 import os
 
@@ -43,9 +32,8 @@ def _build_lora_dinov2(device):
     import torch
     from peft import LoraConfig, get_peft_model
 
-    # ":main" names the branch. Without it torch.hub asks github.com which branch is the default on EVERY load, and an
-    # HTTP error from that request (a 504 crashed an X1 run) is not handled even though the repo is cached in TORCH_HOME.
-    # With the ref the cached facebookresearch_dinov2_main folder is used directly: no network, same code, same weights.
+    # ":main" pins the branch: without it torch.hub queries github.com for the default branch on every load,
+    # and an HTTP error there (a 504 crashed a run) is unhandled even with the repo cached in TORCH_HOME.
     base = torch.hub.load("facebookresearch/dinov2:main", MODEL_NAME)
     cfg = LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=LORA_DROPOUT,
                       target_modules=LORA_TARGETS, bias="none")
@@ -98,7 +86,7 @@ def _build_head_module():
 
 
 class ConfigADinov2Embedder:
-    """Drop-in replacement for SamfEmbedder/Dinov2VladEmbedder. dim=2304 (64*32 + 256)."""
+    """Config A embedder; dim = 64*32 + 256 = 2304."""
 
     dim = NUM_CLUSTERS * CLUSTER_PROJ_DIM + CLS_PROJ_DIM  # 2304
 
@@ -148,15 +136,14 @@ class ConfigADinov2Embedder:
         return np.concatenate(out, axis=0)
 
     def queries(self, greys):
-        """float32 [0, 1] UAV images, ALREADY percentile-stretched by the real pipeline
-        (uav_query.py's stretch()) -- matches what Config A was trained on, not re-stretched here."""
+        """float32 [0, 1] UAV images, already stretched by uav_query.stretch()."""
         return self._run(greys)
 
     def tiles01(self, greys):
-        """float32 [0, 1] grey satellite tiles -> (n, dim)."""
+        """float32 [0, 1] grey tiles -> (n, dim)."""
         return self._run(greys)
 
     def tiles(self, rgbs):
-        """uint8 or grey satellite tiles -> (n, dim). Accepts SAMF's uint8 convention too."""
+        """uint8 (SAMF convention) or grey tiles -> (n, dim)."""
         greys = [r if r.ndim == 2 else r.mean(-1) for r in rgbs]
         return self._run([g.astype(np.float32) / 255.0 for g in greys])
