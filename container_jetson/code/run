@@ -4,7 +4,8 @@
     /data/code/run serve
 
 1. Load everything (models, /data/preprocess indexes, map tiles), then print READY. Start-up is untimed (limit 10 min),
-   so build TensorRT engines here, under /tmp.
+   so build any TensorRT engines here, under /tmp
+   (never ship them in preprocess/; Jetson-only prebuilt engines in models/ are allowed with a build fallback).
 2. Read the metadata header line from stdin, then one row per image; the image is /data/dataset/images/<filename>.
 3. For each row print exactly one line within 30 s, flushed:
        RESULT,<filename>,match,<lat>,<lon>,<confidence>

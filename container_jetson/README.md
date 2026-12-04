@@ -1,7 +1,13 @@
 # container_jetson
 
-Jetson Orin NX 16 GB (15 W) submission, following the team kit (`interface/SPEC.md`) as confirmed by ideaForge
-(Discord, 30 Nov): `run serve` protocol, `code/preprocess`, 10 min start-up, same setup on the GPU server.
+Jetson Orin NX 16 GB (15 W) submission, following the end-term team kit (`interface/SPEC.md` v3, published 4 Dec):
+`run serve` protocol, `code/preprocess`, 10 min start-up, two images (this one and `../container_gpu`) with the same setup.
+
+**This folder is the single source of the pipeline.** `code/` and `models/` here run unchanged on the GPU server;
+`../container_gpu/scripts/sync_code.sh` copies them there. The code has no Jetson-only paths (it uses `cuda` when
+available), so there is no `x86/` package and no `PLATFORM_DIFFERENCES.md`. Do not add a platform-specific change that
+improves accuracy on only one platform: ideaForge compares the two runs and penalises it. The platform differences
+(base image, CUDA, torch wheel, `--runtime nvidia` vs `--gpus all`) are tabled in `../container_gpu/README.md`.
 
 Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9.3, TensorRT 10.3 (JetPack 6.0 and 7 not compatible).
 
@@ -25,7 +31,9 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   - `preprocess` (7.1.0): no arguments; reads `/data/map`, writes `/data/preprocess/high_alt/` (map base copies, hashed map
     cache, `manifest.json` with format and component versions), then `/data/preprocess/low_alt/` (pyramid, SAMF and Config A
     tile banks, whitening, `map_manifest.json`; needs CUDA) and `preprocess.log`. One failing pipeline does not stop the
-    other; exit 1 if either failed. ideaForge runs it on the GPU server.
+    other; exit 1 if either failed. ideaForge runs it once on the GPU server (x86_64, Blackwell, offline, with the
+    `container_gpu` image); both images load its output, so it must write platform-independent formats and no TensorRT
+    engines. Everything it reads (weights, DEM) must be in `models/`.
   - `altitude_router.py`, `pipeline_high.py` (adapter -> `high_alt/runner/serve.py`), `pipeline_low.py` (adapter ->
     `low_alt/locate.py`).
   - `high_alt/`: `common/` (device, scoring, speed flags), `map_prep/` (map preprocessing + map/DEM readers),
@@ -40,7 +48,6 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   - `dem/` (shared by both pipelines): Copernicus GLO-30 tiles cropped to the region (**still to add**; without them the pipeline runs without the
     DEM gate and logs a warning). Declare in the report.
 - `tests/high_alt/`: v7's tests ported to the new layout, plus tests for the port (not frozen). See its README.
-- `scripts/sync_shared.sh`: copies `../shared/` into `code/`. Not used: the Jetson code lives here in `code/`.
 
 `code/` and `models/` are mounted at run time, not baked into the image; `tools/freeze.py` packs them with the image into `frozen/`.
 
@@ -71,13 +78,29 @@ Check first: per-frame time against the 30 s limit (stderr logs the time breakdo
 warm-up, and the answers against `code_v7_fast` on the dev set. The open risks are listed at the end of
 `code/high_alt/CHANGELOG.md`. Unit tests in the image: `tests/high_alt/README.md`.
 
-## Freeze and submit (updated `tools/freeze.py`)
-    python3 tools/freeze.py <this folder> --image team5624-jetson:7.0.0 --team 5624 ...
-Hand over `frozen/` (plus the GPU-server image from `../container_gpu`). We do not hand over `preprocess/`; ideaForge runs `code/preprocess`.
+## TensorRT
+None is used now. If it is added: build the engines in the `serve` start-up under `/tmp` (an engine only loads on the GPU and
+TensorRT version that built it; start-up limit 10 min on both platforms). For the Jetson only, prebuilt engines may be
+shipped in `models/` (built on an Orin NX, L4T R36.4, TensorRT 10.3), at own risk: keep the build-at-start-up fallback.
+Never put engines in `preprocess/`.
+
+## Freeze and submit (`tools/freeze.py` from the end-term kit)
+Before: `../container_gpu/scripts/sync_code.sh --check`; delete every `__pycache__/` under `code/` and `tests/`; no test
+outputs in `code/` or `models/`. Then from the kit root, with a team folder holding `code/` and `models/`:
+
+    python3 tools/freeze.py <team folder> --image team5624-jetson:<tag> --image-x86 team5624-gpu:<tag> --team 5624 \
+        --public-datasets "Copernicus DEM GLO-30; ..."
+
+`frozen/` = `solution.tar` (code + models), `image.tar` (this image, without the base layers), `image_x86.tar`,
+`freeze.json`. We do not hand over `preprocess/`. First submission 6 Dec (not scored: `frozen/` + `report/`), final
+12 Dec 18:00 (`frozen/`, `README.md`, `report/`, `presentation/`); make a new freeze for each (move the old `frozen/`
+aside first). Test the frozen files: on x86 + GPU `evaluate.py --submission <team folder> --run-preprocess --preprocess pre/
+--map <map> --dataset <dev set>`, then on the Jetson with the same `pre/` and without `--run-preprocess`.
+After 6 Dec keep the overall approach; list every later change in the report.
 
 ## To do
-- Measure on the Jetson (above); set the real altitude split.
-- DEM tiles into `models/dem/`.
-- Low-altitude pipeline: weights into `models/low_alt/`, packages into the image, then the same Jetson checks (time per
-  frame, GPU memory with both pipelines loaded, start-up time) and its answers vs p1_pipeline on the dev set.
-- Never use other test images or ordering (SPEC section 6).
+- Measure on the Jetson (above); set the real altitude split (placeholder 300 m).
+- Add `models/low_alt/` weights and `models/dem/` tiles (the preprocessing runs offline on the GPU server, so the DEM
+  must be in `models/` before the freeze).
+- Build and test `../container_gpu` on an x86 + GPU machine (Blackwell if available); run
+  `preprocess` there and serve on both platforms with the same output.
