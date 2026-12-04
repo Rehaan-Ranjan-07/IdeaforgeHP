@@ -1,38 +1,27 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/cfog.py; changed: geoloc -> low_alt in comments only.
-"""CFOG rerank: check a retrieved tile's layout, not just its content, and
-refine where the frame actually sits.
+"""CFOG rerank: check a retrieved tile's layout, not just its content, and refine where the frame sits.
 
-Ported from new_pipeline (pipeline_a/rerank.py and cfog_gpu.py), with the
-map reader replaced: this evaluation's map is two Cartosat scenes, so a
-window is composed from whichever scene has data (read_box below).
+CFOG = channel features of oriented gradients: N_ORI orientation channels taken modulo 180 degrees, so
+dark-on-bright and bright-on-dark edges share a channel. That makes it usable across thermal and
+panchromatic, where SAMF's content similarity is weak.
 
-CFOG = channel features of oriented gradients: N_ORI gradient-orientation
-channels, taken modulo 180 degrees, so a dark-on-bright edge and a
-bright-on-dark edge land in the same channel. That is what makes it usable
-across thermal and panchromatic, where SAMF's content similarity is weak.
+For each candidate a map window of (1 + 2 x margin) x tile side is read at the query's working resolution
+(read_box composes it from whichever scene has data), the query's CFOG map is slid over the window's, and
+the masked NCC gives
 
-For each candidate a map window of (1 + 2 x margin) x tile side is read at
-the query's working resolution, the query's CFOG map is slid over the
-window's, and the masked normalised correlation gives
+    peak   best match score
+    psr    peak-to-sidelobe ratio (uniqueness of the peak)
+    shift  peak location, which moves the candidate onto the true position with sub-tile precision
 
-    peak   best match score (the layout has to agree, not just the content)
-    psr    peak-to-sidelobe ratio: how unique that peak is
-    shift  where the peak is, which moves the candidate onto the true
-           position with sub-tile precision
+Candidates are re-sorted by a mix of descriptor score and peak. `margin` bounds the refinement: a candidate
+more than margin x tile side from the truth cannot be rescued.
 
-Candidates are then re-sorted by a mix of the descriptor score and the
-peak. `margin` is what bounds the refinement: a candidate more than
-margin x tile side from the truth cannot be rescued.
-
-cv2, torch and rasterio are imported inside the functions (see
-low_alt/__init__.py).
+cv2, torch and rasterio are imported inside functions (see low_alt/__init__.py).
 """
 import numpy as np
 
 N_ORI = 9
 
 
-# ------------------------------------------------------------------ features and correlation (CPU, OpenCV)
 def cfog(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
     """Channel features of oriented gradients: (N_ORI, H, W) float32.
 
@@ -55,10 +44,10 @@ def cfog(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
     F = np.zeros((N_ORI,) + g.shape, np.float32)
     if chan == "soft":
         mag = np.sqrt(gx * gx + gy * gy)
-        ang = np.mod(np.arctan2(gy, gx), np.pi) / np.pi * N_ORI        # orientation mod 180 deg -> polarity-safe
+        ang = np.mod(np.arctan2(gy, gx), np.pi) / np.pi * N_ORI        # mod 180 deg: polarity-safe
         lo = np.floor(ang).astype(int) % N_ORI
         w = ang - np.floor(ang)
-        for b in range(N_ORI):                                         # soft-assign magnitude to two bins
+        for b in range(N_ORI):                                         # soft-assign to two bins
             F[b] = mag * ((lo == b) * (1 - w) + (((lo + 1) % N_ORI) == b) * w)
     else:
         for b in range(N_ORI):
@@ -74,13 +63,11 @@ def cfog(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
 
 
 def correlate(Fq, Fw, mask=None, score="ncc"):
-    """Normalised cross-correlation of the query features over every valid
-    offset in the window.
+    """Cross-correlation of query features over every valid offset in the window.
 
-    mask (hq, wq): query pixels to use (masked NCC: means and energies over
-    the mask only); None = all. score "ncc" (default) or "corr", the
-    paper's plain correlation sum(Fq * Fw) divided by the pixel count.
-    Returns the score surface (Hw - Hq + 1, Ww - Wq + 1); NCC is in [-1, 1].
+    mask (hq, wq): query pixels to use (means/energies over the mask only); None = all.
+    score: "ncc" or "corr" (the paper's sum(Fq * Fw) / pixel count).
+    Returns the (Hw - Hq + 1, Ww - Wq + 1) surface; NCC is in [-1, 1].
     """
     import cv2
     C, hq, wq = Fq.shape
@@ -100,13 +87,12 @@ def correlate(Fq, Fw, mask=None, score="ncc"):
         num += cv2.matchTemplate(Fw[c], q[c], cv2.TM_CCORR)            # q is zero-mean on the mask
         s1 = cv2.matchTemplate(Fw[c], M, cv2.TM_CCORR)
         s2 = cv2.matchTemplate(Fw[c] * Fw[c], M, cv2.TM_CCORR)
-        var += s2 - s1 * s1 / npx                                      # window energy around its own mean
+        var += s2 - s1 * s1 / npx                                      # window energy about its own mean
     return num / (qn * np.sqrt(np.maximum(var, 1e-6)) + 1e-6)
 
 
 def psr(surf, excl=5):
-    """Peak-to-sidelobe ratio: (peak - mean of the rest) / std of the rest,
-    with a box around the peak left out. Returns (psr, (row, col))."""
+    """Peak-to-sidelobe ratio (peak - mean of rest) / std of rest, excluding a box around the peak. Returns (psr, (row, col))."""
     r, c = np.unravel_index(np.argmax(surf), surf.shape)
     m = np.ones_like(surf, bool)
     m[max(0, r - excl):r + excl + 1, max(0, c - excl):c + excl + 1] = False
@@ -114,11 +100,8 @@ def psr(surf, excl=5):
     return float((surf[r, c] - side.mean()) / (side.std() + 1e-6)), (int(r), int(c))
 
 
-# -------------------------------------------------------------------------------- features and NCC on the GPU
 def cfog_t(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
-    """grey (B, H, W) float32 tensor -> (B, N_ORI, H, W). Same maths as
-    cfog(): reflect-101 padding and OpenCV's Gaussian kernel size, so the
-    two paths agree up to float rounding."""
+    """GPU cfog(): (B, H, W) -> (B, N_ORI, H, W). Reflect-101 padding and OpenCV's Gaussian kernel size match the CPU path to float rounding."""
     import math
 
     import cv2
@@ -149,7 +132,7 @@ def cfog_t(grey, sigma=1.5, chan="soft", grad="sobel", norm=True, osmooth=True):
         t = torch.arange(N_ORI, device=dev, dtype=torch.float32) * math.pi / N_ORI
         Fo = torch.abs(torch.cos(t)[None, :, None, None] * gx[:, None]
                        + torch.sin(t)[None, :, None, None] * gy[:, None])
-    k = int(round(sigma * 4 * 2 + 1)) | 1                              # OpenCV's size rule for float images
+    k = int(round(sigma * 4 * 2 + 1)) | 1                              # OpenCV's kernel size rule for float images
     g = torch.as_tensor(cv2.getGaussianKernel(k, sigma).ravel(), dtype=torch.float32, device=dev)
     p = k // 2
     y = Fo.reshape(B * N_ORI, 1, H, W)
@@ -177,8 +160,7 @@ def _smooth(n):
 
 
 def ncc_t(Fq, Fw, mask=None):
-    """Masked NCC of one query (C, hq, wq) over a batch of windows
-    (B, C, hw, ww) -> (B, hw - hq + 1, ww - wq + 1), by FFT."""
+    """FFT masked NCC of one query (C, hq, wq) over windows (B, C, hw, ww) -> (B, hw - hq + 1, ww - wq + 1)."""
     import torch
     import torch.nn.functional as Fn
     C, hq, wq = Fq.shape
@@ -188,16 +170,14 @@ def ncc_t(Fq, Fw, mask=None):
     qn = torch.sqrt((q * q).sum())
     hw, ww = Fw.shape[2:]
     oh, ow = hw - hq + 1, ww - wq + 1
-    # cross-correlation by FFT at the window size: the valid part (oh x ow) has no wrap-around
     import os
-    if os.environ.get("GEOLOC_OPT_FFT", "0") != "0":                   # off by default: no measurable gain on the dev laptop (isolated 1 Dec 2026)
-        # latency: transform at the next size made of the factors 2, 3, 5, 7 (cuFFT's fast sizes). Zero padding beyond the window leaves the
-        # valid part (oh x ow) unchanged: no wrap-around there at either size.
+    if os.environ.get("GEOLOC_OPT_FFT", "0") != "0":                   # off by default: no measurable gain
+        # Next 2/3/5/7-smooth size (cuFFT fast sizes); zero padding leaves the valid part (oh x ow) unwrapped.
         H2, W2 = _smooth(hw), _smooth(ww)
     else:
         H2, W2 = hw, ww
     pad = lambda t: Fn.pad(t, (0, W2 - wq, 0, H2 - hq))
-    FW = torch.fft.rfft2(Fw, s=(H2, W2))                               # (B, C, H2, W2/2+1); s= zero-pads at the end
+    FW = torch.fft.rfft2(Fw, s=(H2, W2))                               # s= zero-pads at the end
     FQ = torch.fft.rfft2(pad(q))
     FM = torch.fft.rfft2(pad(M))
     num = torch.fft.irfft2((FW * FQ.conj()).sum(1), s=(H2, W2))[:, :oh, :ow]
@@ -207,16 +187,12 @@ def ncc_t(Fq, Fw, mask=None):
     return num / (qn * torch.sqrt(torch.clamp(var, min=1e-6)) + 1e-6)
 
 
-# ------------------------------------------------------------------------------------------- the map window
 def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
-    """North-up map box [e0, e1] x [n0, n1] (UTM metres) as w x h grey
-    pixels in [0, 1], stretched over the 1st-99th percentile of the pixels
-    that exist; everything outside the map, or no-data, stays 0 so it adds
-    no gradients. Returns (grey, covered mask) or (None, None) when less
-    than min_cov of the box has data.
+    """North-up map box [e0, e1] x [n0, n1] (UTM m) as w x h grey in [0, 1].
 
-    The scenes are tried in order and the first one with data at a pixel
-    wins, so the seam is covered the same way q02_tiles.py covers it.
+    Stretched over the 1st-99th percentile of existing pixels; outside the map or no-data stays 0 (no gradients).
+    Returns (grey, covered mask), or (None, None) when under min_cov of the box has data.
+    Scenes are tried in order and the first with data at a pixel wins, matching q02_tiles.py.
     """
     import cv2
     from rasterio.windows import Window, from_bounds
@@ -231,22 +207,16 @@ def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
         r0, r1 = max(0, int(np.ceil((n1 - cn1) / gy))), min(h, int(np.floor((n1 - cn0) / gy)))
         if c1 - c0 < 1 or r1 - r0 < 1:
             continue
-        # a scene may carry shrunk copies (eval/common.PyramidSource, finest first): read the
-        # coarsest one whose pixels are still at most half the output pixel, so a wide window
-        # costs about as much as a narrow one. At least 2 x 2 copy pixels per output pixel keeps
-        # the result close to the exact area mean; with ~1 (a copy only just finer than the
-        # output) the correlation with the exact mean fell to ~0.96 on newMap's desert texture.
-        # `oversample` (default 2) = how many copy pixels per output pixel, at least; E2b fix 2 runs
-        # 1.75 so the 0.56 m copy can serve 1 m windows.
+        # Scenes may carry shrunk copies (PyramidSource, finest first): read the coarsest one whose pixels are
+        # at most 1/oversample of the output pixel. Fewer than ~2 copy pixels per output pixel drifts from the
+        # exact area mean (correlation fell to ~0.96 on newMap's desert texture).
         ds = src
         for lv in getattr(src, "levels", None) or [src]:
             if lv.res[0] <= min(gx, gy) / oversample * 1.0001:
                 ds = lv
         win = from_bounds(e0 + c0 * gx, n1 - r1 * gy, e0 + c1 * gx, n1 - r0 * gy, transform=ds.transform)
-        # A boundless read goes through a VRT, which (measured on newMap, 21 Nov 2026) does not
-        # area-average a pyramid copy: correlation with the exact mean fell to 0.96. The box is
-        # already clipped to the scene, so a pyramid copy is read plainly, clipped to its extent;
-        # the scene itself keeps the original boundless read.
+        # A boundless read goes through a VRT, which does not area-average a pyramid copy (correlation fell
+        # to 0.96). The box is already clipped to the scene, so pyramid copies are read plainly.
         boundless = ds is src or not hasattr(src, "levels")
         if not boundless:
             win = win.intersection(Window(0, 0, ds.width, ds.height))
@@ -270,10 +240,8 @@ def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
     return g, cov
 
 
-# ------------------------------------------------------------------------------- parallel map reads (E2b fix 1)
 class _Src:
-    """A scene (and its shrunk copies) reopened for one reader thread: rasterio dataset handles
-    must not be shared between threads (rasterio 'Concurrent processing' docs)."""
+    """A scene and its shrunk copies reopened per reader thread; rasterio handles are not thread-safe."""
 
     def __init__(self, src):
         import rasterio
@@ -289,7 +257,7 @@ _tls = None
 
 
 def _thread_srcs(srcs):
-    """This thread's own handles for `srcs` (opened once per thread, then reused)."""
+    """This thread's cached handles for `srcs`."""
     global _tls
     import threading
     if _tls is None:
@@ -303,20 +271,15 @@ def _thread_srcs(srcs):
     return cache[key]
 
 
-# ------------------------------------------------------------------------------------------------ the rerank
 class Reranker:
     def __init__(self, srcs, margin=0.25, scale=0.5, cfog_kw=None, score="ncc", subpix=False, device="cpu",
                  read_workers=1, oversample=2.0):
         """srcs: open rasterio datasets, tried in order.
-        margin: extra window on each side as a fraction of the tile side; it
-        covers the tile stride, and bounds how far a candidate can be moved.
-        scale: correlation resolution relative to the query image
-        (0.5 = half as many pixels, four times faster).
-        cfog_kw: settings passed to cfog(); score: "ncc" | "corr";
-        subpix: parabola fit of the peak; device: "cpu" or "cuda" (all the
-        candidates of one query in one batch; NCC only).
-        read_workers: threads reading the map windows (E2b fix 1; 1 = the original serial reads).
-        oversample: passed to read_box (E2b fix 2).
+        margin: extra window per side as a fraction of the tile side; bounds how far a candidate can move.
+        scale: correlation resolution relative to the query image (0.5 = a quarter of the pixels).
+        cfog_kw: passed to cfog(); score: "ncc" | "corr"; subpix: parabola fit of the peak.
+        device: "cpu" or "cuda" (one batch per query; NCC only).
+        read_workers: map-read threads (1 = serial). oversample: passed to read_box.
         """
         self.srcs = list(srcs)
         self.margin = margin
@@ -335,13 +298,11 @@ class Reranker:
         self.reset_stats()
 
     def reset_stats(self):
-        """Per-frame counters (seconds reading the map, seconds of CFOG + NCC, windows read, windows
-        skipped by the time guard)."""
+        """Reset per-frame counters: map-read s, CFOG + NCC s, windows read, windows skipped by the deadline."""
         self.stats.update(t_read=0.0, t_gpu=0.0, n_win=0, n_skipped=0)
 
     def _read_all(self, cands, he, hn, ww, hw, deadline):
-        """Map windows for `cands`, in the given order; with a deadline (E2b fix 5) no new window is
-        started after it. Returns [(cand, window)] for the windows with data."""
+        """[(cand, window)] for candidates with map data, in order; no new window starts after `deadline`."""
         import time
         box = lambda c: (c["centre_e"] - he, c["centre_n"] - hn, c["centre_e"] + he, c["centre_n"] + hn)  # noqa: E731
         out, skipped = [], 0
@@ -359,7 +320,7 @@ class Reranker:
                     return c, None, True
                 win, _ = read_box(_thread_srcs(self.srcs), *box(c), ww, hw, oversample=self.oversample)
                 return c, win, False
-            for c, win, late in self._pool.map(job, cands):            # map keeps the input order
+            for c, win, late in self._pool.map(job, cands):            # map keeps input order
                 skipped += late
                 if win is not None:
                     out.append((c, win))
@@ -367,15 +328,12 @@ class Reranker:
         return out
 
     def __call__(self, cands, q_grey, w_desc=0.5, q_mask=None, q_gsd=None, deadline=None):
-        """cands: dicts with centre_e/centre_n (where the query's centre
-        would sit), tile_side and score. q_grey: the north-up query centred
-        on that point, in [0, 1]. q_gsd: its metres per pixel (the default
-        assumes the query is the tile square itself). q_mask: True where the
-        query is real ground, so the frame's edge adds no gradients.
+        """cands: dicts with centre_e/centre_n (where the query centre would sit), tile_side, score.
+        q_grey: north-up query in [0, 1] centred there. q_gsd: its m/px (default: the query is the tile square).
+        q_mask: True on real ground, so the frame edge adds no gradients.
 
-        Returns the candidates with peak, psr, shift_m, a refined
-        centre_e/centre_n and a `rerank` score, best first. The input
-        centre is kept as centre0_e/centre0_n.
+        Returns candidates with peak, psr, shift_m, refined centre_e/centre_n (input kept as
+        centre0_e/centre0_n) and `rerank`, best first.
         """
         import cv2
         if not cands:
@@ -429,7 +387,7 @@ class Reranker:
                 if 0 < r < surf.shape[0] - 1:
                     a, b_, d_ = surf[r - 1, cc], surf[r, cc], surf[r + 1, cc]
                     dr = float(np.clip(0.5 * (a - d_) / (a - 2 * b_ + d_ - 1e-9), -0.5, 0.5))
-            # the best placement's centre, as an offset from the window centre (north up: row down = south)
+            # placement centre as an offset from the window centre (north up: row down = south)
             off_c = (cc + dc + (wq - 1) / 2) - (ww - 1) / 2
             off_r = (r + dr + (hq - 1) / 2) - (hw - 1) / 2
             de, dn = off_c * gsd, -off_r * gsd

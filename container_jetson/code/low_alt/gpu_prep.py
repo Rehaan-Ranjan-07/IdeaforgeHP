@@ -1,31 +1,21 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/gpu_prep.py; changed: geoloc -> low_alt in comments only.
-"""GPU version of sat_tiles.tile_to_samf_px, for building the satellite tile banks from scratch.
+"""GPU version of sat_tiles.tile_to_samf_px for building satellite tile banks.
 
-Why: in q02_tiles.py every tile used to go through one CPU thread (read, np.percentile over millions of pixels, cv2
-resize) while the GPU waited for the embedder's next batch. Here the per-tile pixel work (valid mask, 1st-99th
-percentile, stretch, no-data fill, area pooling to 256) runs on the GPU, so the CPU side is only map reading
-(which q02_tiles.py spreads over reader threads).
+The per-tile pixel work (valid mask, 1st-99th percentile, stretch, no-data fill, area pooling to 256)
+runs on the GPU; the CPU only reads the map. It computes the same numbers as the CPU path:
 
-It computes the SAME numbers as the CPU path, not an approximation:
+  percentile   sort the valid values and interpolate linearly between order statistics (np.percentile default).
+  resize       cv2.INTER_AREA is an area-weighted average: for a downscale by s = n_in / n_out each output pixel i
+               averages source interval [i s, (i + 1) s), weighted by overlap. That is separable, so
+               out = Wy @ img @ Wx^T. torch's "area" mode (adaptive_avg_pool2d) differs for non-integer
+               ratios and is NOT used.
+  matmuls      full fp32 (TF32 off); accumulation order differs from cv2, expect ~1e-6 differences.
 
-  percentile   sort the valid values and interpolate linearly between the two order statistics, which is
-               np.percentile's default method.
-  resize       cv2.INTER_AREA is an area-weighted average. For a downscale by s = n_in / n_out each output pixel i
-               averages the source interval [i s, (i + 1) s) with every source pixel weighted by its overlap
-               with it. That is a separable linear map, so out = Wy @ img @ Wx^T with exact overlap weights.
-               (torch's own "area" mode is adaptive_avg_pool2d, whose windows differ for non-integer ratios,
-               so it is NOT used.)
-  matmuls      full fp32 (TF32 is left off), accumulation order differs from cv2: expect ~1e-6 differences.
+Scope (anything else falls back to the CPU function):
+  - TAD off only (GEOLOC_TAD=off, as every scored run).
+  - tiles at least SAMF_PX on both sides (downscale only), at most MAX_PIXELS in total.
+  - GEOLOC_THERMAL_CLAHE off (refused so a future change cannot silently diverge).
 
-Scope (anything else falls back to the CPU function, loudly decided by the caller):
-  - TAD off only (GEOLOC_TAD=off, how every real run was scored): no TAD pass is applied here.
-  - tiles at least SAMF_PX on both sides (a downscale only), and at most MAX_PIXELS in total.
-  - GEOLOC_THERMAL_CLAHE must be off (it never applies to satellite tiles in the current code, but is refused
-    here so a future change cannot silently diverge).
-
-eval/q02_gpu_parity.py measures GPU against CPU on real tiles; run it before trusting a bank built with this.
-
-torch is imported inside the functions (see low_alt/__init__.py).
+Check with eval/q02_gpu_parity.py before trusting a bank built with this. torch is imported inside functions.
 """
 import os
 
@@ -34,9 +24,8 @@ import numpy as np
 from . import sat_tiles, uav_query
 
 SAMF_PX = uav_query.SAMF_PX
-# A window above this many pixels stays on the CPU path. Peak GPU memory is about 13 bytes per pixel (float32
-# window, no-data mask, the valid values and their sorted copy); newD1's largest level (3620 m at 0.28 m/px) is
-# ~167 M px, i.e. ~2.2 GB. GEOLOC_GPU_PREP_MAX_PX overrides it for smaller or bigger cards.
+# Larger windows stay on the CPU. Peak GPU memory is ~13 bytes/px (float32 window, mask, valid values + sorted copy);
+# newD1's largest level (3620 m at 0.28 m/px) is ~167 M px, ~2.2 GB.
 MAX_PIXELS = int(os.environ.get("GEOLOC_GPU_PREP_MAX_PX", 250_000_000))
 
 _W = {}                            # (device, n_in) -> overlap-weight matrix (SAMF_PX x n_in), float32
@@ -55,8 +44,7 @@ def supported(tad, device):
 
 
 def area_weights(n_in, device, n_out=SAMF_PX):
-    """(n_out, n_in) matrix W with W[i, j] = overlap of source pixel j with [i s, (i + 1) s), divided by s,
-    s = n_in / n_out. Rows sum to 1: cv2.resize(..., INTER_AREA) as a matrix."""
+    """cv2.INTER_AREA as an (n_out, n_in) matrix: W[i, j] = overlap of source pixel j with [i s, (i + 1) s) / s, s = n_in / n_out."""
     import torch
     key = (str(device), n_in, n_out)
     if key not in _W:
@@ -66,13 +54,13 @@ def area_weights(n_in, device, n_out=SAMF_PX):
         hi = lo + s
         ov = (torch.minimum(j + 1.0, hi) - torch.maximum(j, lo)).clamp_min(0.0)
         _W[key] = (ov / s).to(torch.float32)
-        if len(_W) > 64:                                     # a handful of distinct tile sizes per run
+        if len(_W) > 64:                                     # few distinct tile sizes per run
             _W.pop(next(iter(_W)))
     return _W[key]
 
 
 def _percentiles(sorted_vals, qs):
-    """np.percentile(..., method='linear') on an ascending 1-D tensor; qs in [0, 100]. float64 index maths."""
+    """np.percentile(method='linear') on an ascending 1-D tensor; qs in [0, 100]; float64 index maths."""
     import torch
     n = sorted_vals.numel()
     out = []
@@ -87,9 +75,7 @@ def _percentiles(sorted_vals, qs):
 
 
 def _to_gpu_float(win, device):
-    """The window as a float32 CUDA tensor. uint16 goes over the bus as-is (half the bytes of float32) and is
-    widened on the GPU: reinterpreted as int16, widened to int32, masked with 0xFFFF, which restores every
-    uint16 value exactly (no torch uint16 arithmetic needed)."""
+    """Window as a float32 CUDA tensor. uint16 is sent as-is and widened on the GPU (int16 view -> int32 -> & 0xFFFF), exact without torch uint16 arithmetic."""
     import torch
     win = np.ascontiguousarray(win)
     if win.dtype == np.uint16:
@@ -101,14 +87,13 @@ def _to_gpu_float(win, device):
 
 
 def tile_to_samf_px_gpu(win, nodata, device="cuda"):
-    """One map window -> (256 x 256 float32 numpy in [0, 1], valid_frac), or (None, valid_frac) when more than half
-    is no-data. `win` is the window as read from the map (uint16, or any numeric dtype).
+    """Map window -> (256 x 256 float32 in [0, 1], valid_frac), or (None, valid_frac) when mostly no-data.
 
     Mirrors sat_tiles.tile_to_samf_px -> uav_query.to_samf_px with tad=None:
         valid = win != nodata  (or win > 0 without a nodata value)
-        y = clip((x - p1) / max(p99 - p1, 1e-6), 0, 1) over the valid pixels; no-data := mean(y[valid])
+        y = clip((x - p1) / max(p99 - p1, 1e-6), 0, 1) over valid pixels; no-data := mean(y[valid])
         out = INTER_AREA(y, 256 x 256);  m = INTER_AREA(valid, 256 x 256) >= 0.5;  out[~m] = 0
-    Works in place on the big tensor to keep the peak near 13 bytes per pixel.
+    Works in place on the big tensor to stay near 13 bytes/px.
     """
     import torch
     h, w = win.shape
@@ -133,6 +118,6 @@ def tile_to_samf_px_gpu(win, nodata, device="cuda"):
 
 
 def usable(win_shape):
-    """True when GPU prep applies to a window of this shape (a pure downscale, within the size cap)."""
+    """True for a pure downscale within the size cap."""
     h, w = win_shape
     return h >= SAMF_PX and w >= SAMF_PX and h * w <= MAX_PIXELS

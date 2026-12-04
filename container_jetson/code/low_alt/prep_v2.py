@@ -1,45 +1,34 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/prep_v2.py; changed: geoloc -> low_alt in comments only.
-"""PREP v2: the "new advanced preprocessing" as a drop-in for the UAV-frame step of q01b_queries_direct.py.
+"""PREP v2: drop-in replacement for the UAV-frame step (`nadir_crop`) of q01b_queries_direct.py.
 
-Off by default. With GEOLOC_PREP unset (or "v1") nothing here runs and the pipeline is byte-identical to the
-frozen +0.570 one. See docs/PREP_V2.md for the design and the experiment ladder.
-
-What it replaces: q01b's `nadir_crop` (M1 lens fit -> M2 tilt -> M3 nadir.py -> M4 offset). Everything after it
-(north_up, to_samf_px, SAMF / Config A embedding, frames_direct, q04, X3) is unchanged and sees the same contract:
+Off by default: with GEOLOC_PREP unset (or "v1") nothing here runs. Replaces q01b's M1 lens fit -> M2 tilt ->
+M3 nadir.py -> M4 offset; everything after it sees the same contract:
 
     tile    320 x 320 float, north-up ground at `footprint_m / 320` m/px, 0 where there is no ground
     valid   320 x 320 bool
     geo     offset_n_m / offset_e_m (tile centre minus drone, metres), bearing, tilt, footprint_m, crop_px
 
-The chain (each switch is independent, all env vars):
+Independent switches (env vars):
 
-    GEOLOC_PREP=v2                 turn this module on
-    GEOLOC_PREP_THERMAL=1          ThermalPrep on the raw frame first (devignette + destripe + Restormer).
-                                   This is the family the +0.570 README rejected as TP1: an ablation, not a default.
-    GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (maps kept in memory) before the ortho. Off: the raw frame is
-                                   orthorectified directly with the full calibrated lens model (K, k1 k2 k3 p1 p2,
-                                   fx != fy), which is the cheap geometry-only step.
+    GEOLOC_PREP=v2                 enable this module; alone it gives the geometry-only full-calibration ortho
+                                   (K, k1 k2 k3 p1 p2, fx != fy)
+    GEOLOC_PREP_THERMAL=1          ThermalPrep on the raw frame first (devignette + destripe + Restormer); an
+                                   ablation, not a default (rejected as TP1)
+    GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
     GEOLOC_PREP_WALLIS=off|match|both
-                                   adaptive Wallis contrast. "match": only the frame CFOG / X3 see (the retrieval
-                                   and vote frame keeps the stretch look SAMF and Config A were trained on).
-                                   "both": the retrieval frame as well. Default off.
+                                   adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
+                                   vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
     GEOLOC_PREP_THERMAL_DIR / GEOLOC_PREP_THERMAL_CKPT
-                                   where ThermalPrep's files live (default: the vendored thermal/ folder; the
-                                   100 MB restormer_thermal_merged.pth is NOT vendored and must be supplied).
-
+                                   ThermalPrep files (default: vendored thermal/; restormer_thermal_merged.pth
+                                   is NOT vendored)
     GEOLOC_PREP_DEM=<tif or folder>
-                                   DEM height gate (DEM 2's `DemBlock.heights`, height only, single pass): the
-                                   height above ground used for the geometry becomes h = alt - w * dz, with
-                                   dz = DEM(search centre) - take-off height and w the block's fixed gate
-                                   (0 below 400 m, ramp to 1 at 800 m, plus a terrain override at |dz| >= 12 m).
+                                   DEM height gate (DemBlock.heights, single pass): geometry height becomes
+                                   h = alt - w * dz, dz = DEM(search centre) - take-off height, w the fixed gate
+                                   (0 below 400 m, ramp to 1 at 800 m, terrain override at |dz| >= 12 m).
                                    Scoring keeps the original alt. Needs `alt_takeoff_pt_dem` in the metadata.
-    GEOLOC_PREP_DEM_TYPE=dsm|dtm   the DEM's error budget class (default dsm = Copernicus GLO-30)
+    GEOLOC_PREP_DEM_TYPE=dsm|dtm   DEM error-budget class (default dsm = Copernicus GLO-30)
 
-Geometry only, no pixel-value change, is the default of v2: `GEOLOC_PREP=v2` alone = full-calibration ortho.
-
-Not wired (deliberately, see PREP_V2.md): DEM's per-cell terrain ortho, a two-pass anchor. The DEM is read at the
-SEARCH CENTRE (lat_sc / lon_sc via common.priors(), up to 5 km from the drone), never at the truth.
-Nothing here reads lat_gtruth / lon_gtruth.
+The DEM is read at the SEARCH CENTRE (lat_sc / lon_sc, up to 5 km from the drone), never at the truth;
+nothing here reads lat_gtruth / lon_gtruth. DEM per-cell terrain ortho and a two-pass anchor are not wired.
 
 cv2, torch, rasterio are imported inside functions (see low_alt/__init__.py).
 """
@@ -53,13 +42,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 NEWPREP = os.path.join(HERE, "third_party", "newprep")
 
-CROP_PX = 320            # the old frame: nadir.py's tile was always 320 x 320
-MIN_VALID = 0.05         # as uav_query.make_query: a tile that is mostly no-data is an error
-# nad.invert_map accepts a sensor pixel only if the map's round trip lands within this many pixels. Its default, 0.01,
-# is below what cv2.remap's fixed-point interpolation reaches in this environment (OpenCV 4.10): measured round-trip
-# residual median 0.015 px, p99 0.03 px, on the REFERENCE package's own saved maps as well as on ours, so only 25 % of
-# the sensor passed and the ortho came out 1 % valid. 0.05 px accepts 98 %; it is about 2.5 cm of ground at the lowest
-# altitude here (0.5 m per pixel at 100 m), far below the scoring tolerance.
+CROP_PX = 320            # nadir.py's tile was always 320 x 320
+MIN_VALID = 0.05         # as uav_query.make_query: a mostly no-data tile is an error
+# nad.invert_map round-trip tolerance. Its default 0.01 px is below what cv2.remap's fixed-point interpolation
+# reaches (OpenCV 4.10: median residual 0.015 px, p99 0.03 px), so only 25 % of the sensor passed and the ortho was
+# 1 % valid. 0.05 px accepts 98 %, ~2.5 cm of ground at 100 m altitude, far below the scoring tolerance.
 INVERT_TOL_PX = 0.05
 
 
@@ -78,10 +65,10 @@ WALLIS = _env("GEOLOC_PREP_WALLIS", "off", ("off", "match", "both"))
 DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or folder of them; "" = off
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
 DEM_ON = bool(DEM)
-CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk cache of the preprocessed frames (see nadir_crop_v2)
-H_FLOOR_M = 10.0         # the repo's G2 safety floor: a gated height is never below this
+CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk frame cache (see nadir_crop_v2)
+H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
 
-# Misconfiguration must fail loudly, never silently run the old pipeline or double-apply a step.
+# Misconfiguration fails loudly rather than silently running the old pipeline or double-applying a step.
 if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON):
     raise ValueError("GEOLOC_PREP_THERMAL / _MADCOW / _WALLIS / _DEM are set but GEOLOC_PREP is not 'v2': "
                      "they would be silently ignored")
@@ -97,10 +84,8 @@ STATS = dict(frames=0, madcow_fallback=0, seconds=0.0, dem_frames=0, dem_active=
 _cache = {}
 
 
-# ----------------------------------------------------------------------------------------------- lazy loads
 def _nadir():
-    """The vendored nadir.py (unmodified), loaded under its own module name: the old pipeline's M3 is also a
-    file called nadir.py."""
+    """Vendored nadir.py under its own module name (the old pipeline's M3 is also called nadir.py)."""
     if "nadir" not in _cache:
         path = os.path.join(NEWPREP, "nadir.py")
         spec = importlib.util.spec_from_file_location("newprep_nadir", path)
@@ -115,7 +100,7 @@ def _tirpp():
     """tirpp.enhance always; tirpp.madcow (imports torch) only when MaDCoW is on."""
     if "tirpp" not in _cache:
         if NEWPREP not in sys.path:
-            sys.path.append(NEWPREP)          # append: never shadow anything that is already importable
+            sys.path.append(NEWPREP)          # append: never shadow existing imports
         from tirpp import enhance, geometry
         madcow = None
         if MADCOW:
@@ -139,8 +124,7 @@ def _thermal():
 
 
 def _demblock():
-    """DEM 2's DemBlock with its own defaults (altitude ramp 400 -> 800 m, terrain override 2e -> 4e). The tile
-    is read once into memory."""
+    """DemBlock with its default gate (ramp 400 -> 800 m, terrain override 2e -> 4e); tile read once into memory."""
     if "dem" not in _cache:
         d = os.path.join(NEWPREP, "dem")
         if d not in sys.path:
@@ -151,12 +135,11 @@ def _demblock():
 
 
 def dem_meta(meta, centre):
-    """(meta with `alt` replaced by the gated height, info) for one frame; the frame's geometry then uses it.
+    """(meta with `alt` replaced by the gated height, info) for one frame.
 
-    centre: (lat, lon) of the SEARCH CENTRE (common.priors()), the only position known before the match.
-    Only the geometry changes: q01b writes the original `alt` to queries_direct.npz, which is what scoring uses.
-    Falls back to alt itself (w = 0) when the take-off height is missing or the centre is outside the DEM
-    (the block prints a one-time warning).
+    centre: (lat, lon) of the search centre (common.priors()), the only position known before matching.
+    Only geometry uses the gated height; scoring keeps the original `alt`. Falls back to alt (w = 0)
+    when the take-off height is missing or the centre is outside the DEM.
     """
     hd = _demblock().heights(dict(meta), anchor=(float(centre[0]), float(centre[1])))
     h = max(float(hd["h"]), H_FLOOR_M)
@@ -169,19 +152,17 @@ def dem_meta(meta, centre):
     return dict(meta, alt=h), dict(dem_w=float(hd["w"]), dem_dz=dz, dem_h=h, dem_z_ground=zg)
 
 
-# ----------------------------------------------------------------------------------------------- geometry
 def _window(res, R, h, size=CROP_PX):
-    """The size x size window of the ortho that reproduces the old frame's geometry.
+    """The size x size ortho window matching the old frame's geometry.
 
-    nadir.py (old M3) centred its tile on the ground the frame's optical axis saw. Here that point is the
-    ground hit of the principal ray: camera-frame (0, 0, 1) is the same ray after undistortion, so its NED
-    direction is R[:, 2], and it reaches the ground at t = h / R[2, 2].
+    nadir.py centred its tile on the ground hit of the principal ray: camera (0, 0, 1) is the same ray after
+    undistortion, NED direction R[:, 2], reaching the ground at t = h / R[2, 2].
 
-    The window origin is rounded to whole pixels (no resampling), and the offset reported is that of the
-    window's ACTUAL centre, so the offset stays exact to the pixel instead of off by up to half a pixel.
+    The origin is rounded to whole pixels (no resampling) and the reported offset is that of the window's
+    actual centre, so it is exact rather than off by up to half a pixel.
 
-    Ortho pixel (row, col) has its centre at N = n0 - row * gsd, E = e0 + col * gsd metres from the point
-    straight below the drone (nadir.build_maps).  Returns (r0, c0, offset_n_m, offset_e_m).
+    Ortho pixel (row, col) is centred at N = n0 - row * gsd, E = e0 + col * gsd metres from the point below
+    the drone (nadir.build_maps). Returns (r0, c0, offset_n_m, offset_e_m).
     """
     d = R[:, 2]
     if d[2] <= 1e-6:
@@ -196,7 +177,7 @@ def _window(res, R, h, size=CROP_PX):
 
 
 def _cut(a, r0, c0, size, fill=0):
-    """a[r0:r0+size, c0:c0+size], padded with `fill` where the window leaves the canvas."""
+    """a[r0:r0+size, c0:c0+size], padded with `fill` outside the canvas."""
     out = np.full((size, size), fill, a.dtype)
     H, W = a.shape[:2]
     r1, c1 = max(r0, 0), max(c0, 0)
@@ -206,12 +187,10 @@ def _cut(a, r0, c0, size, fill=0):
     return out
 
 
-# ----------------------------------------------------------------------------------------------- main entry
 def _compute(path, meta):
-    """The preprocessing itself (see nadir_crop_v2, which adds the optional disk cache around it).
+    """Preprocess one frame (nadir_crop_v2 adds the cache).
 
-    tile_match is None unless GEOLOC_PREP_WALLIS=match; then it is the same ground, same grid, with the
-    enhanced pixel values (for CFOG / X3 only).
+    tile_match is None unless GEOLOC_PREP_WALLIS=match; then it is the same grid with enhanced pixel values (CFOG / X3 only).
     """
     import cv2
     t_start = time.perf_counter()
@@ -226,19 +205,19 @@ def _compute(path, meta):
     Hs, Ws = raw.shape[:2]
     cam = nad.Camera.from_row(meta, Ws, Hs)
     yaw, pitch, roll, alt = (float(meta[k]) for k in ("yaw", "pitch", "roll", "alt"))
-    h = max(alt, 1.0)                                              # what nadir.to_nadir uses as height
+    h = max(alt, 1.0)                                              # height as nadir.to_nadir uses it
     R = nad.cam_to_ned(yaw, pitch, roll)
 
-    # 1. sensor cleanup on the raw sensor grid (before any resampling)
+    # sensor cleanup on the raw grid, before any resampling
     x = raw.astype(np.float32)
     if THERMAL:
         x, _ = _thermal()(raw)
 
-    # 2. intensity normalisation: only when a later step needs [0, 1] data
+    # normalise only when a later step needs [0, 1] data
     if MADCOW or WALLIS != "off":
         x, _, _ = enhance.robust_normalize(x, None, 0.1, 99.9)
 
-    # 3. geometry helpers: MaDCoW warp (kept in memory, no PNG round trip) or the raw sensor grid
+    # MaDCoW warp (in memory) or the raw sensor grid
     src_map, wmask, madcow_ok = None, None, False
     if MADCOW:
         try:
@@ -259,14 +238,14 @@ def _compute(path, meta):
             wmask = None
     t_warp = time.perf_counter()
 
-    # 4. enhancement (pixel-local, so it can go before the ortho in either geometry)
+    # pixel-local, so it can precede the ortho in either geometry
     wal = None
     if WALLIS != "off":
         wal, _ = enhance.adaptive_wallis(x, wmask)
     track_ret = wal if WALLIS == "both" else x
     track_match = wal if WALLIS == "match" else None
 
-    # 5. orthorectify every track on the same grid
+    # orthorectify every track on the same grid
     def ortho(img, gsd=None):
         r = nad.to_nadir(img, cam, yaw, pitch, roll, alt, gsd=gsd, src_map=src_map)
         if r is None:
@@ -278,7 +257,7 @@ def _compute(path, meta):
     if res_m is not None and (res_m["shape"] != res["shape"] or res_m["n0"] != res["n0"] or res_m["e0"] != res["e0"]):
         raise RuntimeError("prep_v2: the retrieval and match orthos are not on the same grid")
 
-    # 6. the old frame's window
+    # the old frame's window
     r0, c0, off_n, off_e = _window(res, R, h)
     tile = _cut(res["ortho"].astype(np.float32), r0, c0, CROP_PX)
     valid = _cut(res["mask"], r0, c0, CROP_PX, False)
@@ -294,7 +273,7 @@ def _compute(path, meta):
     STATS["frames"] += 1
     STATS["seconds"] += now - t_start
     geo = dict(offset_n_m=float(off_n), offset_e_m=float(off_e),
-               bearing=0.0,                                   # the ortho is north-up already: no rotation
+               bearing=0.0,                                   # ortho is already north-up
                tilt=float(res["tilt_deg"]), footprint_m=float(CROP_PX * res["gsd"]), crop_px=CROP_PX,
                prep_madcow_ok=int(madcow_ok), prep_warp_s=float(t_warp - t_start), prep_s=float(now - t_start))
     return tile, valid, geo, tile_m
@@ -303,9 +282,8 @@ def _compute(path, meta):
 def nadir_crop_v2(path, meta):
     """Drop-in for q01b.nadir_crop: (tile, valid, geo, tile_match).
 
-    With GEOLOC_PREP_CACHE=<dir> the result is stored on disk and reused: q01b runs once per embedder (SAMF, then
-    Config A) on the same frames, and MaDCoW costs ~2.5 s per frame, so the second run would repeat identical work.
-    A cache entry is keyed by the frame, the switches and the height used, so a changed setting never hits a stale entry.
+    GEOLOC_PREP_CACHE=<dir> caches results (q01b runs once per embedder on the same frames and MaDCoW costs ~2.5 s/frame).
+    Entries are keyed by frame, switches and height, so a changed setting never hits a stale entry.
     """
     if not CACHE:
         return _compute(path, meta)
@@ -317,7 +295,7 @@ def nadir_crop_v2(path, meta):
         try:
             z = np.load(f, allow_pickle=False)
             return (z["tile"], z["valid"], json.loads(str(z["geo"])), z["tile_m"] if "tile_m" in z.files else None)
-        except Exception:                                           # noqa: BLE001  (a half-written entry is just recomputed)
+        except Exception:                                           # noqa: BLE001  (a half-written entry is recomputed)
             pass
     tile, valid, geo, tile_m = _compute(path, meta)
     os.makedirs(CACHE, exist_ok=True)
@@ -329,7 +307,7 @@ def nadir_crop_v2(path, meta):
 
 
 def summary():
-    """One line for the end of a run: how many frames, and how many MaDCoW fell back on."""
+    """End-of-run line: frames processed and MaDCoW fallbacks."""
     n = max(STATS["frames"], 1)
     s = (f"prep_v2: {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame, "
          f"thermal={int(THERMAL)} madcow={int(MADCOW)} (fallbacks {STATS['madcow_fallback']}) wallis={WALLIS}")

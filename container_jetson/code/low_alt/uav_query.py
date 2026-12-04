@@ -1,24 +1,18 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/uav_query.py; changed: geoloc -> low_alt; main()'s --models default -> models/low_alt (debug CLI only).
 """One UAV image -> the 256 x 256 query SAMF embeds.
 
-The steps, all but the last two from the team's preprocessing repo
-(third_party/uav_pipeline, branch pre-processing-UAV-image-pipeline):
+Steps (all but the last two from third_party/uav_pipeline, branch pre-processing-UAV-image-pipeline):
 
   M1  lens model for nadir.py, fitted from this row's cam_* columns
   M2  yaw/pitch/roll -> tilt and tilt direction
-  M3  nadir.py: undistort, rotate to look straight down, 320 x 320 crop
-      centred on what the frame's centre saw (black where the camera saw
-      nothing, kept)
+  M3  nadir.py: undistort, rotate to look straight down, 320 x 320 crop centred on what the frame's
+      centre saw (black where the camera saw nothing, kept)
   M4  offset from that centre back to the drone, in metres
-  M5  rescale.py: to the map's 0.28 m/px with TAD x2 decoder passes, then
-      INTER_AREA to the exact size
-  --  TAD x2 encoder passes while the result stays >= 256 px (the power-of-2
-      size closest to 256 from above), then area-average pooling to 256
+  M5  rescale.py: to the map's 0.28 m/px with TAD x2 decoder passes, then INTER_AREA to the exact size
+  --  TAD x2 encoder passes while the result stays >= 256 px, then area pooling to 256
   --  SAMF embedding (samf_embed.py)
 
-Everything here depends only on this image, its row, and our own folders
-(SPEC section 6). Scratch files go under config.SCRATCH (/tmp), the only
-writable path during serve (SPEC section 2).
+Depends only on this image, its row and our own folders (SPEC section 6). Scratch files go under
+config.SCRATCH (/tmp), the only writable path during serve.
 
 cv2 and torch are imported inside functions (see low_alt/__init__.py).
 """
@@ -44,13 +38,13 @@ SAMF_PX = 256
 TAD_TILE = 512           # input pixels per TAD tile; bounds memory at any image size
 TAD_MARGIN = 32          # overlap per side, > the network's receptive radius
 
-THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # TP1 (P1_ACCURACY_EXPERIMENTS.md); off = today
+THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # TP1; off by default
 
 _mods = {}
 
 
 def pipeline():
-    """The vendored M1-M5 modules, imported on first use."""
+    """Vendored M1-M5 modules, imported on first use."""
     if not _mods:
         p = os.path.join(PIPE, "pipeline")
         if p not in sys.path:
@@ -66,11 +60,7 @@ def pipeline():
 
 
 def load_tad(models_dir=None, device=None):
-    """The TAD x2 model from the preprocessing repo, with its checkpoint.
-
-    Loaded under its own module name: SAMF's package is also called
-    `model`, so rescale.load_tad's `from model import TAD` would collide.
-    """
+    """TAD x2 model with its checkpoint, loaded under its own module name (SAMF's package is also `model`)."""
     if os.environ.get("GEOLOC_TAD") == "off":
         print("NOTE: GEOLOC_TAD=off -- no TAD model; images are area-average pooled straight to "
               f"{SAMF_PX} px instead of TAD x2 encoder passes.", file=sys.stderr, flush=True)
@@ -101,8 +91,7 @@ def load_tad(models_dir=None, device=None):
 def _tad_tiled(tad, y, up):
     """One TAD x2 pass, decoder (up) or encoder (down), in overlapping tiles.
 
-    y: float32 [0, 1], 2-D. Down needs even sides, so an odd last row or
-    column is dropped (half a source pixel at the edge).
+    y: float32 [0, 1], 2-D. Down needs even sides, so an odd last row/column is dropped.
     """
     import torch
     dev = next(tad.parameters()).device
@@ -126,8 +115,7 @@ def _tad_tiled(tad, y, up):
 
 
 def stretch(img, valid):
-    """16-bit values -> [0, 1] over the 1st-99th percentile of the valid
-    pixels, no-data filled with the mean (as rescale.py does before TAD)."""
+    """16-bit values -> [0, 1] over the 1st-99th percentile of valid pixels; no-data filled with the mean (as rescale.py before TAD)."""
     x = img.astype(np.float32)
     lo, hi = np.percentile(x[valid], (1, 99))
     y = np.clip((x - lo) / max(hi - lo, 1e-6), 0, 1)
@@ -136,9 +124,7 @@ def stretch(img, valid):
 
 
 def clahe01(y, clip=2.0, tiles=8):
-    """TP1: local contrast enhancement on a float32 [0, 1] image, at 16-bit precision (matching the
-    teammate's own clahe16 helper), returned as float32 [0, 1] -- the embedder's own input only, never
-    the frame CFOG or the vote crops see."""
+    """TP1 CLAHE on a float32 [0, 1] image at 16-bit precision; embedder input only, never CFOG or vote crops."""
     import cv2
     u16 = np.clip(np.round(y * 65535), 0, 65535).astype(np.uint16)
     out = cv2.createCLAHE(clipLimit=clip, tileGridSize=(tiles, tiles)).apply(u16)
@@ -146,15 +132,11 @@ def clahe01(y, clip=2.0, tiles=8):
 
 
 def to_samf_px(img, mask, tad):
-    """The 0.28 m/px image -> SAMF_PX x SAMF_PX, float32 [0, 1], no-data = 0.
+    """0.28 m/px image -> SAMF_PX x SAMF_PX float32 [0, 1], no-data = 0.
 
-    TAD only works in exact x2 steps, so: encoder passes while the next
-    one would stay >= SAMF_PX (1608 -> 804 -> 402), decoder passes if the
-    image is smaller than SAMF_PX, then area-average pooling (INTER_AREA)
-    to exactly SAMF_PX. Pooling only ever shrinks here.
-
-    tad=None (GEOLOC_TAD=off, see load_tad): no TAD pass at all; the image
-    is area-average pooled straight to SAMF_PX.
+    TAD works only in exact x2 steps: encoder passes while the next stays >= SAMF_PX (1608 -> 804 -> 402),
+    decoder passes if smaller than SAMF_PX, then INTER_AREA to exactly SAMF_PX (only ever shrinks).
+    tad=None (GEOLOC_TAD=off): INTER_AREA straight to SAMF_PX.
     """
     import cv2
     y = stretch(img, mask)
@@ -175,30 +157,25 @@ def to_samf_px(img, mask, tad):
 
 
 def inverted(q, mask):
-    """The 256 px query with bright and dark swapped (1 - q) on valid
-    pixels; no-data stays 0. Thermal brightness is temperature, the map's is
-    reflectance, so a surface can be bright in one and dark in the other:
-    retrieval scores a tile with both and keeps the better one."""
+    """1 - q on valid pixels, no-data stays 0. Thermal brightness is temperature and the map's is reflectance,
+    so retrieval scores a tile with both polarities and keeps the better."""
     return np.where(mask, 1.0 - q, 0.0).astype(np.float32)
 
 
 def make_query(image_path, meta, tad, scratch=None, keep=None):
     """Run M1-M5 and the 256 px step on one image.
 
-    meta: the parsed row (low_alt.io.parse_row). Only the columns the
-    evaluation sends are read; never *_gtruth.
-    keep: optional dict; filled with the intermediate images for debugging.
+    meta: parsed row (io.parse_row); never reads *_gtruth. keep: optional dict filled with intermediates.
 
-    Returns a dict: `query` (256 x 256 float32 [0, 1]), `valid`, and the
-    geometry needed later: `offset_n_m`/`offset_e_m` = image centre minus
-    drone, in metres (subtract it from a matched centre to get the UAV),
-    `img_up_bearing_deg`, `footprint_m`, plus sizes and timings.
+    Returns `query` (256 x 256 float32 [0, 1]), `valid`, `offset_n_m`/`offset_e_m` (image centre minus
+    drone, metres; subtract from a matched centre to get the UAV), `img_up_bearing_deg`, `footprint_m`,
+    plus sizes and timings.
     """
     P = pipeline()
     t0 = time.perf_counter()
     tmp = tempfile.mkdtemp(prefix="uavq_", dir=scratch or config.SCRATCH)
     try:
-        # M1: nadir.py's lens model, from this row's intrinsics
+        # M1: lens model from this row's intrinsics
         calib, _ = P.calib.calib_from_row(meta)
         calib_path = os.path.join(tmp, "calib.json")
         with open(calib_path, "w") as fh:

@@ -1,15 +1,10 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/samf_embed.py; changed: geoloc -> low_alt in comments only.
-"""SAMF global descriptor: Swin-T + DSEM + MARM + NetVLAD, 8192-d, L2-normalised.
+"""SAMF global descriptor: Swin-T + DSEM + MARM + NetVLAD, 8192-d, L2-normalised (third_party/samf).
 
-The network code is the team's `samf` branch, vendored in third_party/samf.
-Input preprocessing matches its training code (datasets_ws.py):
-
-- thermal query: grey copied to 3 channels, PIL contrast x3 (G_contrast),
-  ImageNet normalisation, 256 x 256, modality 1 ("ir")
+Preprocessing matches datasets_ws.py:
+- thermal query: grey to 3 channels, PIL contrast x3, ImageNet normalisation, 256 x 256, modality 1 ("ir")
 - satellite tile: 3 channels, ImageNet normalisation, 256 x 256, modality 0
 
-torch is imported inside the functions, never at module import (see
-low_alt/__init__.py).
+torch is imported inside functions (see low_alt/__init__.py).
 """
 import argparse
 import os
@@ -29,8 +24,7 @@ IR, RGB = 1, 0
 
 
 def _stub_training_imports():
-    """network.py imports packages that only training uses. Stub the ones
-    that are not installed, so the image does not need them."""
+    """Stub training-only packages imported by network.py that are not installed."""
     import importlib.util
     stubs = {
         "transformers": {"AutoModel": object, "ViTModel": object},
@@ -50,14 +44,13 @@ def _stub_training_imports():
 
 
 def _fixed_args():
-    """The paper's fixed architecture options, read from the vendored
-    parser.py so they cannot drift from the code that trained the weights."""
+    """Fixed architecture options read from the vendored parser.py so they match the training code."""
     with open(os.path.join(SAMF_DIR, "parser.py"), encoding="utf-8") as fh:
         src = fh.read()
     block = src.split("# Fixed SAMF architecture options.")[1].split("return args")[0]
     a = argparse.Namespace(resize=[SIZE, SIZE])
     exec(block.replace("\n    ", "\n").replace("args.", "a."), {"a": a})
-    a.pretrain = "none"          # weights come from the checkpoint; no download
+    a.pretrain = "none"          # weights come from the checkpoint
     return a
 
 
@@ -66,28 +59,25 @@ def _load_net(ckpt, device):
     _stub_training_imports()
     if SAMF_DIR not in sys.path:
         sys.path.insert(0, SAMF_DIR)
-    from model import network    # vendored SAMF package, imported as `model`
+    from model import network    # vendored SAMF package
     net = network.GeoLocalizationNet(_fixed_args())
     if dummy_weights():
         print(f"WARNING: GEOLOC_DUMMY_WEIGHTS=1 -- SAMF has RANDOM weights, {ckpt} not read. "
               "Pipeline smoke test only; every result is meaningless.", file=sys.stderr, flush=True)
         return net.eval().to(device)
     numpy_core_alias()
-    ck = torch.load(ckpt, map_location="cpu", weights_only=False)   # our own checkpoint
+    ck = torch.load(ckpt, map_location="cpu", weights_only=False)   # own checkpoint
     net.load_state_dict(ck["model_state_dict"], strict=True)
     return net.eval().to(device)
 
 
 def dummy_weights():
-    """True only for the pipeline smoke test (GEOLOC_DUMMY_WEIGHTS=1): the
-    networks are built with random weights and no checkpoint is read."""
+    """True for the smoke test (GEOLOC_DUMMY_WEIGHTS=1): random weights, no checkpoint read."""
     return os.environ.get("GEOLOC_DUMMY_WEIGHTS") == "1"
 
 
 def numpy_core_alias():
-    """A checkpoint pickled under numpy 2 refers to `numpy._core.*`; numpy
-    1.26 (the competition pin) calls it `numpy.core`. Alias the names so
-    torch.load can unpickle it. A no-op on numpy 2."""
+    """Alias numpy._core.* to numpy.core so a checkpoint pickled under numpy 2 loads on numpy 1.26. No-op on numpy 2."""
     if hasattr(np, "_core") or "numpy._core" in sys.modules:
         return
     import numpy.core as core
@@ -107,8 +97,7 @@ def pil_contrast(rgb_u8, factor):
 
 
 class SamfEmbedder:
-    """Loaded once, before READY. Holds only the network: no state from
-    any test image (SPEC section 6)."""
+    """Loaded once before READY; holds only the network, no per-image state (SPEC section 6)."""
 
     dim = 8192
 
@@ -119,8 +108,7 @@ class SamfEmbedder:
         self.contrast = contrast
 
     def _run(self, rgbs, modality, batch=int(os.environ.get("GEOLOC_SAMF_BATCH", 32))):
-        # GEOLOC_SAMF_BATCH: images per forward pass (default 32, as before). Raise it when building tile banks on
-        # a big GPU; it changes speed only (fp16 autocast, no batch-dependent layers in inference).
+        # GEOLOC_SAMF_BATCH: images per forward pass; speed only (fp16 autocast, no batch-dependent layers).
         import cv2
         import torch
         out = []
@@ -148,6 +136,5 @@ class SamfEmbedder:
         return self._run([r if r.ndim == 3 else np.repeat(r[..., None], 3, -1) for r in rgbs], RGB)
 
     def tiles01(self, greys):
-        """float32 [0, 1] grey satellite tiles, 256 x 256 (sat_tiles) -> (n, 8192).
-        No contrast boost: SAMF's training applies it to the thermal side only."""
+        """float32 [0, 1] grey tiles, 256 x 256 -> (n, 8192). No contrast boost: training applies it to thermal only."""
         return self.tiles([(np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8) for g in greys])

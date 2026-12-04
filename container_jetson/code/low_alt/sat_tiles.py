@@ -1,33 +1,26 @@
-# low_alt 1.0.0 (2026-12-04). Ported from p1_pipeline (aquibvishesh @ 4f7a57d) code/geoloc/sat_tiles.py; changed: geoloc -> low_alt in comments only.
 """Satellite map -> north-up tiles at several ground footprints -> 256 px -> SAMF.
 
-A UAV query covers 320 x (tile m/px) metres of ground: about 160 m at
-100 m altitude, about 4.8 km at 3000 m. SAMF compares 256 px images, so a
-satellite tile must cover the same ground as the query to look like it.
-We cut the map at a ladder of footprints and, at serve time, compare the
-query with the level whose footprint is closest to its own.
+A UAV query covers 320 x (tile m/px) metres: ~160 m at 100 m altitude, ~4.8 km at 3000 m. A satellite
+tile must cover the same ground to look like the query, so the map is cut at a ladder of footprints and
+the query is compared with the level whose footprint is closest.
 
-Each tile goes to 256 px through uav_query.to_samf_px, the same function
-the query uses: TAD x2 encoder passes while the result stays >= 256 px,
-then area-average pooling to exactly 256. The map is already ~0.28 m/px,
-the query's M5 scale, so a tile is as many pixels as the query was after
-M5 (1016 m -> ~3630 px) and takes the same passes. The TAD decoder is
-never needed here: even the smallest footprint is ~570 px.
+Each tile goes to 256 px through uav_query.to_samf_px, the same function as the query: TAD x2 encoder
+passes while the result stays >= 256 px, then area pooling to exactly 256. The map is ~0.28 m/px (the
+query's M5 scale), so tiles take the same passes. The TAD decoder is never needed: the smallest
+footprint is ~570 px.
 
-Output in <preprocess>/samf_tiles/, one set of arrays per level k:
+Output in <preprocess>/samf_tiles/, per level k:
   L<k>_emb.npy     float16 (N, 8192)  SAMF embedding, zeros where invalid
   L<k>_latlon.npy  float64 (N, 2)     WGS84 lat, lon of the tile centre
   L<k>_valid.npy   bool    (N,)       False: mostly no-data, not embedded
-  L<k>_file.npy    int16   (N,)       which map file (index.json "files")
+  L<k>_file.npy    int16   (N,)       map file index (index.json "files")
   index.json                          levels, sizes, checkpoints, timings
 
-Deterministic by construction: map files sorted, tiles row-major, fixed
-constants (SPEC section 4). GPU arithmetic can still differ in the last
-bits between machines; that is not verified.
+Deterministic by construction (sorted files, row-major tiles, fixed constants; SPEC section 4); GPU
+arithmetic may still differ in the last bits between machines.
 
-Limits: rotated rasters are refused; tiles never cross from one map file
-to another, so ground near a file seam is covered only at levels whose
-tiles fit inside one file.
+Limits: rotated rasters are refused; tiles never cross map files, so ground near a seam is covered only
+at levels whose tiles fit inside one file.
 
 cv2, torch and rasterio are imported inside functions (low_alt/__init__.py).
 """
@@ -54,7 +47,7 @@ MAP_EXT = (".tif", ".tiff")
 
 
 def footprints():
-    """The ladder of tile footprints in metres: 160, 226, 320, ... 5120."""
+    """Tile footprints in metres: 160, 226, 320, ... 5120."""
     out, f = [], MIN_FOOTPRINT_M
     while f <= MAX_FOOTPRINT_M * 1.0001:
         out.append(round(f, 3))
@@ -63,7 +56,7 @@ def footprints():
 
 
 def map_files(map_dir):
-    """Every GeoTIFF under the map, sorted (relative paths)."""
+    """Sorted relative paths of every GeoTIFF under the map."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -76,9 +69,8 @@ def map_files(map_dir):
 def metres_per_pixel(src):
     """(east, north) metres per pixel of an open rasterio dataset.
 
-    A geographic CRS (degrees) is converted at the raster's centre latitude
-    on the scoring sphere (camera.metres_per_degree). A projected CRS is
-    taken to be in metres.
+    Geographic CRS is converted at the centre latitude on the scoring sphere (camera.metres_per_degree);
+    a projected CRS is taken to be in metres.
     """
     t = src.transform
     if t.b != 0 or t.d != 0:
@@ -91,13 +83,13 @@ def metres_per_pixel(src):
 
 
 def grid(width, height, n_x, n_y, step_x, step_y):
-    """Top-left pixel of every tile that fits inside the raster, row-major."""
+    """Top-left (row, col) of every tile that fits, row-major."""
     return [(r, c) for r in range(0, height - n_y + 1, step_y)
             for c in range(0, width - n_x + 1, step_x)]
 
 
 def centres_latlon(src, origins, n_x, n_y):
-    """WGS84 (lat, lon) of each tile's centre."""
+    """WGS84 (lat, lon) of each tile centre."""
     if not origins:
         return np.zeros((0, 2))
     t = src.transform
@@ -109,10 +101,7 @@ def centres_latlon(src, origins, n_x, n_y):
 
 
 def tile_to_samf_px(win, nodata, tad):
-    """One map window (uint16) -> (256 x 256 float32 [0, 1], valid_frac).
-
-    Returns (None, valid_frac) for a mostly no-data tile.
-    """
+    """Map window (uint16) -> (256 x 256 float32 [0, 1], valid_frac); (None, valid_frac) if mostly no-data."""
     from . import uav_query
     valid = win != nodata if nodata is not None else win > 0
     frac = float(valid.mean())
@@ -131,7 +120,7 @@ def _sha16(path):
 
 
 def build(map_dir=None, out_dir=None, models_dir=None, log=None):
-    """Tile, resize and embed the whole map. Returns the index dict."""
+    """Tile, resize and embed the whole map; returns the index dict."""
     import rasterio
     from rasterio.windows import Window
 
@@ -225,8 +214,7 @@ def build(map_dir=None, out_dir=None, models_dir=None, log=None):
 
 
 def load(preprocess_dir=None):
-    """For serve: the index and every level's arrays, memory-mapped
-    read-only (/data/preprocess is read-only during serve)."""
+    """Index and every level's arrays, memory-mapped read-only (/data/preprocess is read-only in serve)."""
     d = os.path.join(preprocess_dir or config.PREPROCESS, OUT_SUBDIR)
     with open(os.path.join(d, INDEX), encoding="utf-8") as fh:
         index = json.load(fh)
@@ -237,5 +225,5 @@ def load(preprocess_dir=None):
 
 
 def pick_level(index, footprint_m):
-    """The level whose footprint is closest to the query's, on a log scale."""
+    """Level whose footprint is closest to the query's (log scale)."""
     return min(index["levels"], key=lambda lv: abs(math.log(lv["footprint_m"] / footprint_m)))
