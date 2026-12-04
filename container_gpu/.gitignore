@@ -1,5 +1,6 @@
-# Copies made by scripts/sync_code.sh from ../container_jetson; never edit or commit them
-/code/
+# Made by scripts/sync_code.sh from ../container_jetson; never edit them here.
+# code/ is committed (the exact code the GPU image was tested with; sync_code.sh --check keeps it equal to the source).
+# models/ is not: the weights stay in container_jetson/models only.
 /models/*
 !/models/.gitkeep
 !/models/README.md

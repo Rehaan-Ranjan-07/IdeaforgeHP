@@ -2,7 +2,8 @@
 
 x86_64 GPU-server image (accuracy-only run) for the same pipeline as `../container_jetson`. Same models, weights,
 thresholds and decision logic; only platform-forced differences. **`code/` and `models/` here are copies** made by
-`scripts/sync_code.sh` from `../container_jetson` (never edit them; change the source in its own PR).
+`scripts/sync_code.sh` from `../container_jetson` (never edit them; change the source and re-sync). `code/` is committed
+so the repo holds the exact code the GPU image was tested with; `models/` is not (weights live in `../container_jetson/models`).
 
 ## Status
 Built and tested on 4 Dec 2026 on an **NVIDIA GeForce RTX 5060** laptop GPU (Blackwell, compute capability 12.0, 8 GB),
