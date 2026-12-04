@@ -39,8 +39,7 @@ def boresight(rx_deg: float = 0.0, ry_deg: float = 0.0, rz_deg: float = 0.0) -> 
 
 
 class FixedMountAdapter:
-    """Any hard-mounted camera: attitude is the airframe's (FRD -> NED, ZYX), R_bc maps camera -> body
-    (the pipeline uses R_bc = R_BC_PS)."""
+    """Hard-mounted camera: attitude is the airframe's (FRD -> NED, ZYX); R_bc maps camera -> body."""
 
     def __init__(self, R_bc: np.ndarray, name: str = "fixed"):
         self.R_bc = np.asarray(R_bc, float)
@@ -51,7 +50,6 @@ class FixedMountAdapter:
         return R if R_bore is None else R @ R_bore
 
 
-# ----------------------------------------------------------------------------- point mapping
 def pixel_to_ground(uv, cam: Camera, R_nc: np.ndarray, h_agl: float) -> np.ndarray:
     """Distorted pixels (n, 2) -> ground offsets (n, 2) as [N, E] metres; NaN where the ray misses."""
     rays = cam.unproject(np.asarray(uv, float).reshape(-1, 2))

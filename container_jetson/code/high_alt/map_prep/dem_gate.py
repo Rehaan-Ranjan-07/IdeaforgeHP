@@ -1,44 +1,19 @@
-"""DEM gate: how much of the DEM to trust for one frame, for any dataset (not tuned to Dahisar or Pokaran).
+"""DEM gate: how much of the DEM height correction to trust for one frame. Lengths in metres.
 
-Why a gate at all
------------------
-The DEM changes the photo's height above ground by dz = z_ground - z_takeoff:  h = alt - w * dz.
-If the DEM (or the take-off height it is compared with) is off by a constant e, the height is off by e, and the
-photo's scale by e / h. Dev evidence: at Dahisar (100-350 m) a ~6 m offset between Copernicus GLO-30 (a surface
-model: roofs, trees) and the metadata take-off height made the DEM hurt (pair test: +0.46 m median, worse in 65%
-of pairs); removing that constant removed the penalty. At Pokaran (high altitude, bare desert, large terrain
-differences) the DEM helped. Both follow from one rule: compare what the DEM can fix with what it can break.
+The DEM sets height above ground h = alt - w * dz, dz = z_ground - z_takeoff. A constant DEM / take-off offset e makes
+h wrong by e (photo scale by e / h). Dev evidence: at Dahisar (100-350 m) a ~6 m offset between Copernicus GLO-30 (a
+surface model) and the metadata take-off height made the DEM hurt; at Pokaran (high, bare desert) it helped.
 
-The rule (all lengths in metres, per frame)
--------------------------------------------
-  e     = DEM vertical error budget: absolute offset vs the take-off reference. Defaults by DEM type:
-            dsm  (Copernicus GLO-30, SRTM, ALOS, CartoDEM)  6 m   - canopy / buildings + datum mismatch
-            dtm  (bare earth: FABDEM, LiDAR DTM)              3 m
-            same (take-off height read from the SAME DEM)     -1.5 m off the above (no datum mismatch)
-  tol   = relative height error the matcher tolerates (default 1.5 %): a photo-scale error below this costs
-          (almost) nothing; above it the match degrades.
-
-  1. Altitude cutoff (derived, not hand-picked):  h_safe = e / tol.
-       The worst the DEM can do is e / h. Above h_safe that is below tol -> the DEM is safe.
-       Full trust from 2 x h_safe; linear ramp in between.
-       e = 6 m (Copernicus)  -> h_safe = 400 m, full from 800 m
-       e = 3 m (FABDEM)      -> 200 m / 400 m
-       e = 2 m (same-DEM)    -> 133 m / 267 m
-  2. Terrain override at any altitude: if the DEM says the ground differs from the take-off ground by much
-     more than its own error (|dz| >= k_lo * e, full at k_hi * e; defaults 2 and 4 -> 12 / 24 m for Copernicus),
-     the correction is real and applied even at low altitude (low flight over hills, take-off in a valley).
-  3. Irrelevance check: if both |dz| and e are below tol * h, the DEM changes nothing measurable; the weight
-     from 1-2 is kept (harmless either way).
+  e     DEM vertical error budget: dsm (GLO-30, SRTM, ALOS, CartoDEM) 6, dtm (FABDEM, LiDAR) 3, minus 1.5 if the take-off
+        height is read from the same DEM.
+  tol   relative height error the matcher tolerates (1.5 %).
+  1. Altitude ramp: h_safe = e / tol (worst DEM error e / h is below tol above it); w_alt ramps 0 -> 1 from h_safe to 2 h_safe.
+  2. Terrain override: |dz| from k_lo * e (w = 0) to k_hi * e (w = 1) is a real correction even at low altitude.
   w = max(w_alt, w_terrain).
 
-  Per-cell terrain ortho (TerrainRectifier "dem") only when the scalar correction is trusted (w = 1) AND the
-  terrain inside the footprint varies by more than both the DEM's relative noise and the scale tolerance:
-     relief_p95-p5 >= max(k_rel * e_rel, tol * h)        (e_rel = 1.5 m point-to-point noise, k_rel = 2)
-  Flat sites (Dahisar: 0.7 m roughness) never get it; hilly sites do.
-
-Optional datum check: give the take-off lat/lon (calib "takeoff_latlon" or metadata takeoff_lat/takeoff_lon)
-and the gate reads the take-off ground from the same DEM (no datum mismatch, e reduced), and warns when the
-metadata take-off height disagrees with the DEM there by more than e.
+Per-cell terrain ortho only when w = 1 and footprint relief (p95 - p5) >= max(k_rel * e_rel, tol * h).
+Optional datum check: with the take-off lat/lon the gate reads take-off ground from the same DEM and warns when the
+metadata take-off height disagrees by more than e.
 """
 from __future__ import annotations
 
@@ -81,7 +56,7 @@ class DemGate:
         return self.e / self.tol
 
     def weight(self, alt, dz):
-        """Share (0..1) of the DEM correction dz to apply at altitude alt (above take-off). Vectorised."""
+        """Share (0..1) of dz to apply at altitude alt above take-off."""
         alt, dz = np.asarray(alt, float), np.asarray(dz, float)
         hs = self.h_safe
         w_alt = np.clip((alt - hs) / hs, 0.0, 1.0)                       # 0 below h_safe, 1 from 2 h_safe
@@ -90,7 +65,7 @@ class DemGate:
         return np.maximum(w_alt, w_ter)
 
     def terrain_ortho(self, alt, w, relief):
-        """Per-cell terrain ortho worth it? relief = p95 - p5 of the DEM inside the footprint (m)."""
+        """relief = p95 - p5 of the DEM inside the footprint (m)."""
         if w < 1.0 or relief is None or not np.isfinite(relief):
             return False
         return bool(relief >= max(self.k_rel * self.e_rel, self.tol * float(alt)))
@@ -102,7 +77,7 @@ class DemGate:
 
 
 def footprint_relief(dem, lat, lon, alt, fx, width, height, n=9):
-    """p95 - p5 of DEM heights over the photo's nadir footprint (n x n samples). None if outside the DEM."""
+    """p95 - p5 of DEM heights over the nadir footprint (n x n samples); None if outside the DEM."""
     hw, hh = 0.5 * width / fx * alt, 0.5 * height / fx * alt
     nn, ee = np.meshgrid(np.linspace(-hh, hh, n), np.linspace(-hw, hw, n), indexing="ij")
     la = lat + np.degrees(nn / 6378137.0)
@@ -117,11 +92,7 @@ def footprint_relief(dem, lat, lon, alt, fx, width, height, n=9):
 
 @dataclass
 class RampDemGate(DemGate):
-    """ppt DemGate with an explicit altitude ramp (h_off -> h_full, metres above take-off).
-
-    Both None -> behaves exactly like DemGate (h_safe = e / tol, full from 2 * h_safe).
-    Only h_off given -> full from 2 * h_off.
-    """
+    """DemGate with an explicit altitude ramp h_off -> h_full (m above take-off); h_full defaults to 2 * h_off, both None = DemGate."""
     h_off: float | None = None
     h_full: float | None = None
 

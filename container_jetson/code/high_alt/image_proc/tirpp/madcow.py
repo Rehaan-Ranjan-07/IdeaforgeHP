@@ -1,40 +1,25 @@
 """MaDCoW: Marginal Distortion Correction for wide-angle images with arbitrary objects
 (Zhang, Huang, Echevarria, DiVerdi, Hertzmann, CVPR 2025), adapted to the UAV thermal camera.
 
-What the paper does (and what is implemented here)
----------------------------------------------------
-1. The image is parameterised on the VIEW SPHERE: every pixel is a ray direction v = (lambda, phi)
-   (longitude / latitude). A quad mesh covers the sphere at a fixed angular step; each vertex v_ij
-   gets an output position p_ij, and the output image is the piecewise-linear map f(v) = p.
-   The rays come from the calibrated lens model (K, k1, k2, p1, p2), so the lens itself is fully
-   accounted for; the OUTPUT projection is what MaDCoW chooses.
+Paper method as implemented:
+1. Pixels become ray directions v = (lambda, phi) on the view sphere (from the calibrated lens model); a quad mesh covers
+   the sphere and each vertex gets an output position, so the output is the piecewise-linear map f(v) = p.
 2. Initial projection: stereographic (conformal, no marginal stretching).
-3. Per region of interest (ROI): a linear perspective projection T_k(v) = S P_vP(v) + t whose
-   optical axis v_P points at the object (Direct View Condition: an object looks undistorted when it
-   is seen as if it were at the centre of a perspective picture). v_P and the similarity S, t are
-   optimised so that the ROI boundary matches the stereographic surroundings (conformal loss, Eq. 2).
-4. Whole-image warp: minimise   w_l E_lines + w_c E_conformal + w_s E_smooth + w_dvc E_DVC   (Eq. 6)
-   with L-BFGS, starting from the exponential blend of the ROI projections and the stereographic
-   projection (Eqs. 7-8). Weights 25 / 1 / 12 / 1 and c = 30 as in the paper.
+3. Per ROI: a linear perspective projection T_k(v) = S P_vP(v) + t with its axis v_P at the object (Direct View Condition);
+   v_P, S, t are optimised so the ROI boundary matches the stereographic surroundings (Eq. 2).
+4. Whole-image warp: minimise w_l E_lines + w_c E_conformal + w_s E_smooth + w_dvc E_DVC (Eq. 6) with L-BFGS from the
+   exponential blend of ROI projections and stereographic (Eqs. 7-8). Weights 25 / 1 / 12 / 1, c = 30, as in the paper.
 
-Adaptations for this project (the paper is an interactive tool; this has to run per frame, unattended)
--------------------------------------------------------------------------------------------------------
-* Annotations are automatic: straight lines = LSD segments of the frame's rectilinear view
-  (straight in 3-D <=> straight under perspective); ROIs = compact high-contrast objects in the
-  image margins (where marginal distortion is strongest), at most ``max_rois``.
-* A weak anchor keeps the vertices near the optical axis at the stereographic position, which fixes
-  the global scale (= ground sample distance at the image centre) and position; without it the
-  conformal / smoothness / line terms are all minimised by shrinking the image.
-* Output modes:
-    "free" - the paper's output before cropping: every sensor pixel kept, black outside the
-             (curved) image border.
-    "crop" - the paper's final step: crop to the largest centred rectangle (drops the margins).
-    "rect" - our extension: an extra boundary term pulls the four sensor edges onto the four sides
-             of a rectangle (as in rectangling projections, Chang et al. ICCV 2013, ref. [8] of the
-             paper), so the output is a full rectangle that still contains 100 % of the sensor pixels.
+Adaptations (runs per frame, unattended):
+* Automatic annotations: lines = LSD segments of the rectilinear view; ROIs = compact high-contrast objects in the margins,
+  at most ``max_rois``.
+* A weak anchor keeps vertices within 12 deg of the optical axis at the stereographic position; without it the conformal /
+  smoothness / line terms are minimised by shrinking the image. It fixes the global scale (GSD at the image centre).
+* Output modes: "free" keeps every sensor pixel (black outside the curved border); "crop" crops to the largest centred
+  rectangle; "rect" (ours) adds a boundary term pulling the four sensor edges onto a rectangle (rectangling projections,
+  Chang et al. ICCV 2013), keeping 100 % of the sensor pixels.
 
-Version 7.0.0 (2026-12-04), ported from code_v7_fast ppt/preprocess/tirpp/madcow.py. Target: Python 3.10, torch 2.8.0,
-numpy 1.26.4, OpenCV 4.10.0.84. Only change: undistort() uses cv_compat.remap (OpenCV 5 numerics on OpenCV 4.x).
+Only change from code_v7_fast: undistort() uses cv_compat.remap (OpenCV 5 numerics on OpenCV 4.x).
 """
 from __future__ import annotations
 
@@ -61,15 +46,13 @@ def _lp_from_dirs(d):
 
 
 def _stereo(d):
-    """Stereographic projection (normalised units: focal length 1) with the optical axis at +z."""
+    """Stereographic projection (focal length 1), optical axis at +z."""
     d = d / np.linalg.norm(d, axis=-1, keepdims=True)
     return 2.0 * d[..., :2] / (1.0 + d[..., 2:3])
 
 
 def _merge_collinear(seg, ang_tol=np.deg2rad(3.0), off_tol=2.5):
-    """Greedy merge of LSD segments that lie on one straight line (same direction, same offset).
-    Long straight structures (roads, field edges) are split by LSD; MaDCoW needs them as ONE line,
-    otherwise every piece stays straight but the whole road can still bend."""
+    """Greedy merge of collinear LSD segments: a long road split by LSD must be one line, else the pieces stay straight but the road can bend."""
     groups = []
     for x0, y0, x1, y1 in seg:
         p0, p1 = np.array([x0, y0]), np.array([x1, y1])
@@ -90,11 +73,7 @@ def _merge_collinear(seg, ang_tol=np.deg2rad(3.0), off_tol=2.5):
 
 
 class MaDCoWWarper:
-    """Drop-in replacement for ``geometry.Undistorter`` with a per-frame, content-aware warp.
-
-    Call ``prepare(sensor_image)`` once per frame (the pipeline's undistort stage does it), then
-    ``undistort(img)`` maps any sensor-grid image of that frame onto the output canvas.
-    """
+    """Per-frame content-aware warp, drop-in for ``geometry.Undistorter``: prepare(sensor_image) once, then undistort(img)."""
 
     def __init__(self, camera: Camera | None = None, mode: str = "rect", step_deg: float = 2.0,
                  margin_deg: float = 2.0, w_line: float = 25.0, w_conf: float = 1.0, w_smooth: float = 12.0,
@@ -112,13 +91,11 @@ class MaDCoWWarper:
         self.w, self.h = cam.width, cam.height
         # rectilinear helper: used only to DETECT content (lines / objects) and for the reference
         self.rect = Undistorter(cam, "full_fov")
-        # sensor rays
         ys, xs = np.mgrid[0:self.h, 0:self.w].astype(np.float64)
         nrm = cv2.undistortPoints(np.stack([xs.ravel(), ys.ravel()], 1).reshape(-1, 1, 2), self.K, self.D).reshape(self.h, self.w, 2)
         self.sensor_dirs = np.concatenate([nrm, np.ones((self.h, self.w, 1))], -1)
         lam, phi = _lp_from_dirs(self.sensor_dirs)
         self.tan_max = float(np.hypot(nrm[..., 0], nrm[..., 1]).max()) * 1.02
-        # view-sphere mesh
         s, m = np.deg2rad(step_deg), np.deg2rad(margin_deg)
         self.lams = np.arange(lam.min() - m, lam.max() + m + s, s)
         self.phis = np.arange(phi.min() - m, phi.max() + m + s, s)
@@ -145,7 +122,6 @@ class MaDCoWWarper:
         self.log = {}
         self._P = None
 
-    # ------------------------------------------------------------------ geometry helpers
     def _sensor_xy_to_dir(self, xy):
         nrm = cv2.undistortPoints(xy.reshape(-1, 1, 2).astype(np.float64), self.K, self.D).reshape(-1, 2)
         return np.concatenate([nrm, np.ones((len(nrm), 1))], 1)
@@ -164,7 +140,7 @@ class MaDCoWWarper:
         return sx, sy
 
     def _bilinear(self, lam, phi):
-        """Indices / weights so that f(v) = sum_k w_k p[idx_k] (piecewise bilinear mesh interpolation)."""
+        """Indices / weights with f(v) = sum_k w_k p[idx_k] (piecewise bilinear mesh interpolation)."""
         fc = (np.asarray(lam) - self.lams[0]) / self.step
         fr = (np.asarray(phi) - self.phis[0]) / self.step
         c0 = np.clip(np.floor(fc).astype(int), 0, self.nlam - 2); r0 = np.clip(np.floor(fr).astype(int), 0, self.nphi - 2)
@@ -185,7 +161,6 @@ class MaDCoWWarper:
         lam, phi = _lp_from_dirs(self._sensor_xy_to_dir(xy))
         return self.forward_px(lam, phi)
 
-    # ------------------------------------------------------------------ content (automatic annotations)
     def _content(self, img):
         R = self.rect.undistort(np.asarray(img, np.float32))
         M = self.rect.mask
@@ -267,10 +242,9 @@ class MaDCoWWarper:
         ok &= (px >= 0) & (px <= W - 1) & (py >= 0) & (py <= H - 1)
         return px, py, ok
 
-    # ------------------------------------------------------------------ energies (torch)
     @staticmethod
     def _conformal(P, w, cosphi, rows=None, cols=None):
-        """Eq. 2 over all quads (or a subset given by boolean mask on (nphi-1, nlam-1))."""
+        """Eq. 2 over all quads, or a subset given by a boolean mask on (nphi-1, nlam-1)."""
         u, v = P[..., 0], P[..., 1]
         du_l = u[:-1, 1:] - u[:-1, :-1]; dv_l = v[:-1, 1:] - v[:-1, :-1]          # along lambda
         du_p = u[1:, :-1] - u[:-1, :-1]; dv_p = v[1:, :-1] - v[:-1, :-1]          # along phi
@@ -327,7 +301,6 @@ class MaDCoWWarper:
         with torch.no_grad():
             return T_of(prm).numpy()
 
-    # ------------------------------------------------------------------ per-frame solve
     def prepare(self, img: np.ndarray) -> "MaDCoWWarper":
         t0 = time.perf_counter()
         lines, roi_v, wv, r8, rois = self._content(img)
@@ -422,7 +395,6 @@ class MaDCoWWarper:
                     "madcow_n_lines": len(lines), "madcow_n_rois": len(roi_v), "madcow_E0": e0, "madcow_E1": e1}
         return self
 
-    # ------------------------------------------------------------------ output canvas + remap tables
     def _build_maps(self):
         P = self._P
         f = self.f
@@ -490,7 +462,6 @@ class MaDCoWWarper:
         self.mask = self.mask[y0:y1 + 1, x0:x1 + 1]
         self._origin = self._origin + np.array([x0, y0])
 
-    # ------------------------------------------------------------------ Undistorter interface
     def undistort(self, img: np.ndarray, interp: int = cv2.INTER_CUBIC) -> np.ndarray:
         out = remap(np.asarray(img, np.float32), self.map_x, self.map_y, interp, borderMode=cv2.BORDER_REPLICATE)
         out[~self.mask] = 0

@@ -12,8 +12,7 @@ class DEM:
         self.tiles = []
         for p in paths:
             ds = rasterio.open(p)
-            # heights are looked up by lon/lat below: a projected file (e.g. a map copy in UTM metres) or a multi-band
-            # image would give silent nonsense -> skip it loudly
+            # heights are looked up by lon/lat: a projected or multi-band file would give silent nonsense, so skip it loudly
             if ds.count != 1 or ds.crs is None or not ds.crs.is_geographic:
                 print(f"WARNING: skipping {Path(p).name} in the DEM folder ({ds.count} bands, {ds.dtypes[0]}, "
                       f"CRS {ds.crs}): expected a single-band lat/lon elevation tile (e.g. Copernicus GLO-30)", flush=True)

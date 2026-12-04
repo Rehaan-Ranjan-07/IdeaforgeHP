@@ -1,10 +1,8 @@
-"""invert_map (+ _remap) copied verbatim from nadir.py of madcow_saved_maps.zip: MaDCoW map (processed -> sensor) inverted onto the
-sensor grid by Newton iterations.
+"""invert_map from nadir.py (madcow_saved_maps.zip): inverts the MaDCoW map onto the sensor grid by Newton iterations.
 
-Version 7.0.0 (2026-12-04), ported from code_v7_fast ppt/preprocess/nadir_invert.py. Target: Python 3.10, numpy 1.26.4,
-OpenCV 4.10.0.84. Only change: cv2.remap -> cv_compat.remap / remap_multi (OpenCV 5 numerics on OpenCV 4.x; with 4.10's
-1/32 px map rounding the 0.01 px convergence test failed on ~75 % of the frame). The six remaps of one Newton step share
-their sample points (remap_multi): same numbers, computed once.
+Only change from the original: cv2.remap -> cv_compat.remap / remap_multi (OpenCV 5 numerics on 4.x; with 4.10's 1/32 px
+map rounding the 0.01 px convergence test failed on ~75 % of the frame). The six remaps of a Newton step share sample
+points (remap_multi).
 """
 import cv2
 import numpy as np
@@ -19,9 +17,8 @@ def _remap(src, mx, my, border=-1e6):
 
 
 def invert_map(mx, my, sw, sh, iters=30, tol=0.01):
-    """Step C: processed -> sensor map  ->  sensor -> processed map on the sw x sh sensor grid.
-    Newton iterations with the map's own Jacobian, started from a least-squares affine fit.
-    Returns ix, iy (float32, sensor-sized) and a validity mask (converged and inside the processed frame)."""
+    """Invert a processed -> sensor map onto the sw x sh sensor grid (Newton with the map's Jacobian, least-squares affine start).
+    Returns ix, iy (float32) and a validity mask (converged and inside the processed frame)."""
     Hp, Wp = mx.shape
     mx, my = mx.astype(np.float32), my.astype(np.float32)
     jxx, jxy = np.gradient(mx, axis=1), np.gradient(mx, axis=0)      # d mx / dx, d mx / dy

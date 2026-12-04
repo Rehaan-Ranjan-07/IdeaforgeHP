@@ -1,17 +1,9 @@
 """Intensity normalisation and contrast enhancement (float32 [0,1] in and out).
 
-* ``robust_normalize``: the notebook's percentile stretch, computed on valid pixels only.
-* ``adaptive_wallis``: the notebook's content-adaptive Wallis filter (unchanged
-  maths) plus its final gamma. The parameters respond to scene contrast and
-  gradient, so flat or hazy frames (the 120-175 m band on d1) get more help
-  and textured frames get less.
-* ``clahe``: mask-aware CLAHE on a 16-bit internal representation, so no 8-bit banding.
-
-Enhancement is the LAST stage. It amplifies whatever noise is still present,
-so it must come after denoising. The order benchmark confirms this.
-
-Version 7.0.0 (2026-12-04), ported from code_v7_fast ppt/preprocess/tirpp/enhance.py. Target: Python 3.10, numpy 1.26.4,
-OpenCV 4.10.0.84. Only change: clahe(valid=...) raises NotImplementedError (tirpp/denoise.py was never shipped).
+robust_normalize: percentile stretch on valid pixels. adaptive_wallis: content-adaptive Wallis filter plus final gamma;
+parameters follow scene contrast and gradient, so flat / hazy frames get more help. clahe: mask-aware CLAHE on 16-bit.
+Enhancement is the last stage: it amplifies residual noise, so it must follow denoising.
+clahe(valid=...) raises NotImplementedError (tirpp/denoise.py is not shipped).
 """
 from __future__ import annotations
 
@@ -45,7 +37,7 @@ def adaptive_wallis(x: np.ndarray, valid: np.ndarray | None = None, radius: int 
     gf = np.clip((0.10 - grad_mean) / 0.10, 0, 1)
     dg = detail_min + gf * (detail_max - detail_min)
     k = 2 * radius + 1
-    # mask-normalised local statistics (black canvas borders must not enter the window)
+    # mask-normalised local statistics: black canvas borders must not enter the window
     w = v.astype(np.float32)
     sw = cv2.boxFilter(w, cv2.CV_32F, (k, k), normalize=False, borderType=cv2.BORDER_REFLECT_101) + 1e-6
     lm = cv2.boxFilter(x * w, cv2.CV_32F, (k, k), normalize=False, borderType=cv2.BORDER_REFLECT_101) / sw
@@ -65,9 +57,7 @@ def adaptive_wallis(x: np.ndarray, valid: np.ndarray | None = None, radius: int 
 def clahe(x: np.ndarray, valid: np.ndarray | None = None, clip: float = 2.0, tiles: int = 8, blend: float = 1.0):
     v = np.ones(x.shape, bool) if valid is None else valid
     u = np.round(np.clip(x, 0, 1) * 65535).astype(np.uint16)
-    if valid is not None:   # fill outside with reflection-like nearest values so tiles are not dragged down
-        # v7 imported fill_invalid from tirpp/denoise.py here, a module code_v7_fast never shipped (unreachable from
-        # Preprocessor: clahe() is not called by the pipeline). Fail clearly instead of with an ImportError.
+    if valid is not None:
         raise NotImplementedError("enhance.clahe(valid=...) needs tirpp/denoise.py (fill_invalid), "
                                   "which is not shipped in code_v7_fast; call clahe() without valid")
     y = cv2.createCLAHE(clipLimit=clip, tileGridSize=(tiles, tiles)).apply(u).astype(np.float32) / 65535

@@ -1,12 +1,5 @@
-"""Raw 16-bit thermal frame -> sensor corrections -> Restormer, BEFORE PPT rectification (raw sensor grid).
-Plug into the localisation pipeline (scripts/run_frame.py), just before loc.locate():
-
-    from thermal_prep import ThermalPrep
-    prep = ThermalPrep("camera_maps.npz", "restormer_thermal_merged.pth")      # once
-    img, info = prep(img)                                                      # every frame
-    o = loc.locate(img, r._asdict())
-
-Every step is blind (one frame, no clean image). Output stays > 0 because the pipeline treats 0 as 'empty'."""
+"""Raw 16-bit thermal frame -> sensor corrections -> Restormer, on the raw sensor grid before rectification.
+Output stays > 0 because the pipeline treats 0 as 'empty'."""
 import numpy as np, cv2, torch
 from high_alt.image_proc.restormer_arch import Restormer
 

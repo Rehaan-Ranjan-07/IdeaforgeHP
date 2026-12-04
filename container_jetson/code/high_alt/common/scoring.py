@@ -1,5 +1,5 @@
-"""Problem-statement scoring: sigma = sqrt(8^2 + (3 * GSD)^2), GSD = max(h, 100) / f; error <= 1/2/4/8 sigma ->
-+10/+6/+3/0 points, more than 8 sigma -> -20, no answer -> 0; score = points / (10 x frames)."""
+"""Problem-statement scoring: sigma = sqrt(8^2 + (3 GSD)^2), GSD = max(h, 100) / f.
+Error <= 1/2/4/8 sigma -> +10/+6/+3/0, beyond 8 sigma -> -20, no answer -> 0; score = points / (10 x frames)."""
 from __future__ import annotations
 
 import numpy as np
