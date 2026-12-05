@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from . import config
+from . import f2 as F2
 from . import serve_support as S
 from .rule import Rule
 
@@ -93,6 +94,8 @@ def _fit_similarity(pq, ps, q_mask, q_shape, s_shape, x3):
         return dict(info, inliers=0, reason="too few matches")
     M, inl = cv2.estimateAffinePartial2D(pq, ps, method=cv2.RANSAC, ransacReprojThreshold=x3["reproj_px"], maxIters=10000, confidence=0.999)
     info["inliers"] = int(inl.sum()) if inl is not None else 0
+    if inl is not None:                                                  # F'' (X4 input): the inlier pairs
+        info["_inl"] = (pq[inl.ravel() == 1], ps[inl.ravel() == 1])
     if M is None or info["inliers"] < x3["min_inliers"]:
         return dict(info, reason="too few inliers")
     A = M[:2, :2]
