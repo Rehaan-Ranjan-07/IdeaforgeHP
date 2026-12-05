@@ -121,3 +121,21 @@ def x4_bic(pq, ps, g, q_w, q_h, crop, axis_offset, alt, x3_en, cfg):
     return r["e"], r["n"], info
 
 
+# ------------------------------------------------------------------------------------------------------------- E0
+def e0(d_valid, d_en, b, sigma, k_sigma=2.0):
+    """f2_combine.py: D answers iff its X3 fit is valid (d_en = its position, X4's when accepted; without a valid fit it is the CFOG
+    position, used only to check B). B answers iff status == ok (b = reply dict with est_e / est_n, or None).
+      both answer : within k_sigma x sigma -> D's position ("agree"), else refuse
+      only D      : D's position
+      only B      : B's position, or D's CFOG position when that agrees with B within k_sigma x sigma ("B+D", as F was scored)
+    Returns (source, (e, n) or None)."""
+    b_ok = b is not None and b.get("status") == "ok" and b.get("est_e") is not None
+    be, bn = (float(b["est_e"]), float(b["est_n"])) if b_ok else (float("nan"), float("nan"))
+    agree = b_ok and d_en is not None and math.hypot(d_en[0] - be, d_en[1] - bn) <= k_sigma * sigma
+    if d_valid and b_ok:
+        return ("agree", d_en) if agree else ("refuse", None)
+    if d_valid:
+        return "D", d_en
+    if b_ok:
+        return ("B+D", d_en) if agree else ("B", (be, bn))
+    return "none", None
