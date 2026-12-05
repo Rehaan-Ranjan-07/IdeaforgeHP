@@ -3,6 +3,13 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## router 1.2.0 (2026-12-05): GPU cache released after every frame
+
+`altitude_router.release_gpu_cache()` runs `torch.cuda.empty_cache()` after each frame (also in B's worker after each request); `GEOLOC_EMPTY_CACHE=0`
+turns it off. Why: memory log on the Orin during a low-altitude run with B resident: 14.3 GB in use of 15.6 GB, 1.2-1.3 GB available (serve process
+3.1 GB resident, B worker 1.5 GB resident, the rest GPU memory shared with the CPU), after two OOM kills. Answers never change. Cost not measured
+(re-allocation on the next frame); the effect on memory is not measured either: read `mem_map.csv` of the next run against the one before.
+
 ## router 1.1.0 (2026-12-05): altitude split 500 m -> 750 m
 
 `altitude_router.ALT_SPLIT_M` default 750 (env `GEOLOC_ALT_SPLIT_M` still overrides): the low-altitude pipeline (F'', with B) now answers frames below 750 m, the
