@@ -48,3 +48,22 @@ def test_constants_and_rule_untouched():
     assert h("constants.json").startswith("61d8a18c") and h(os.path.join("rule", "frozen_R2na_x3.json")).startswith("80562edd")
 
 
+# -------------------------------------------------------------------------------------------------- reach NMS
+def test_nms_reach_matches_reference_and_differs_from_one_tile_nms():
+    from low_alt import serve_support as S
+    rs = np.random.RandomState(1)
+    xy = rs.uniform(0, 1000, (400, 2))
+    T, margin = 200.0, 0.25
+    got = F2.nms_reach(xy, margin * T, 30)
+    ref, alive = [], np.ones(len(xy), bool)
+    for j in range(len(xy)):
+        if alive[j]:
+            ref.append(j)
+            alive &= (np.abs(xy[:, 0] - xy[j, 0]) > margin * T) | (np.abs(xy[:, 1] - xy[j, 1]) > margin * T)
+            if len(ref) == 30:
+                break
+    assert list(got) == ref
+    assert not np.array_equal(got, S.nms(xy, 1.0 * T, k=30))                 # keeps more, closer tiles than the 1-tile rule
+    assert F2.nms_reach(xy[:0], 1.0, 5).size == 0
+
+
