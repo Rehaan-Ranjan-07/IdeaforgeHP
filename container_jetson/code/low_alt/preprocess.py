@@ -102,7 +102,7 @@ def run(log, log_path):
     sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "ladder")}
     man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
                seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))),
-               ladder=ladder_info, versions=versions())
+               ladder=ladder_info, retrieval=dict(samf=_samf_impl()), versions=versions())
     with open(os.path.join(PRE, "map_manifest.json"), "w") as fh:
         json.dump(man, fh, indent=1)
     log(f"low_alt preprocess done: {man['total_bytes'] / 2**30:.2f} GB, {sum(secs.values()) / 60:.1f} min")
