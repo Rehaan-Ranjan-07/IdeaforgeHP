@@ -16,6 +16,10 @@ Independent switches (env vars):
     GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
     GEOLOC_PREP_MADCOW_IMPL=numpy|torch   MaDCoW implementation: numpy (default, low_alt/madcow_np.py, torch-free, same
                                    results on the Jetson) or torch (vendored tirpp/madcow.py)
+    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0): sensor fix -> Restormer ->
+                                   MaDCoW -> Wallis below 500 m, sensor fix -> MaDCoW -> Restormer above, one DEM block. Needs
+                                   GEOLOC_PREP_WALLIS=match and neither _THERMAL nor _MADCOW; its MaDCoW is low_alt/madcow_np.py
+                                   (final_prep/tirpp/madcow.py is a shim), its DEM gate and anchor are its own (nadir_crop_final)
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -68,6 +72,7 @@ WALLIS = _env("GEOLOC_PREP_WALLIS", "off", ("off", "match", "both"))
 DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or folder of them; "" = off
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
 DEM_ON = bool(DEM)
+FINAL = os.environ.get("GEOLOC_PREP_FINAL", "")                # folder of the finalised preprocessing (third_party/final_prep); "" = off
 CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk frame cache (see nadir_crop_v2)
 H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
 
@@ -77,6 +82,13 @@ if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON or "GEOLOC_PREP_MA
                      "they would be silently ignored")
 if ON and not MADCOW and "GEOLOC_PREP_MADCOW_IMPL" in os.environ:
     raise ValueError("GEOLOC_PREP_MADCOW_IMPL is set but GEOLOC_PREP_MADCOW is not 1: it would be silently ignored")
+if FINAL and not ON:
+    raise ValueError("GEOLOC_PREP_FINAL needs GEOLOC_PREP=v2")
+if FINAL and (THERMAL or MADCOW or WALLIS != "match"):
+    raise ValueError("GEOLOC_PREP_FINAL does the thermal / MaDCoW steps itself: unset GEOLOC_PREP_THERMAL / _MADCOW and set "
+                     "GEOLOC_PREP_WALLIS=match")
+if FINAL and not os.path.exists(os.path.join(FINAL, "main.py")):
+    raise FileNotFoundError(f"GEOLOC_PREP_FINAL={FINAL!r}: no main.py there")
 if DEM_ON and os.environ.get("GEOLOC_AGL") == "1":
     raise ValueError("GEOLOC_PREP_DEM and GEOLOC_AGL (G2) both replace the height: use one")
 if DEM_ON and not os.path.exists(DEM):
