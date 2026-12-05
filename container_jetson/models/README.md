@@ -12,7 +12,7 @@ changes.
 Do not download files at run time. The evaluation runs with
 `--network none`.
 
-## Low-altitude pipeline (`low_alt` 1.0.0, read from `/data/models/low_alt/`)
+## Low-altitude pipeline (`low_alt` 2.0.0, read from `/data/models/low_alt/`)
 
 The weights are not in this folder yet (not on the laptop): copy them from the p1_pipeline `models/` folder
 (aquibvishesh @ 4f7a57d), same relative paths under `low_alt/`. Nothing is downloaded at run time.
@@ -21,9 +21,10 @@ The weights are not in this folder yet (not on the laptop): copy them from the p
 |---|---|---|
 | `low_alt/samf/samf_best_model.pth` | SAMF retrieval network (sha256 starts `61c7d1c3e0be47f7`, per `code/low_alt/third_party/VENDORED.md`) | yes (serve and preprocess) |
 | `low_alt/samf/tad_x2_epoch13.pth` | TAD x2 upsampler | no: only with `GEOLOC_TAD` on, `constants.json` sets it off |
+| `low_alt/samf_d1/D1bestmodel.pth` | SAMF-D1 retrieval network (F'', `GEOLOC_SAMF_IMPL=d1`; replaces `low_alt/samf/samf_best_model.pth` in the default mode; Drive `weights.tar` -> `d1/`) | yes (serve and preprocess) |
 | `low_alt/configA/ckpt_best.pth` | Config A: LoRA + SALAD head on DINOv2 | yes (serve and preprocess) |
 | `low_alt/torch/hub/facebookresearch_dinov2_main/` and `low_alt/torch/hub/checkpoints/dinov2_vitb14_pretrain.pth` | DINOv2 ViT-B/14 torch-hub checkout and weights (`TORCH_HOME=<models>/low_alt/torch`, loaded from that folder with `source="local"`; `/data/models` is read-only, so the checkout must be there) | yes (serve and preprocess) |
-| `low_alt/thermal/restormer_thermal_merged.pth` | Restormer thermal denoiser (`GEOLOC_PREP_THERMAL=1`); maybe the same file as `high_alt/weights/restormer_thermal_merged.pth`: compare SHA-256 before sharing one copy | yes (serve) |
+| `low_alt/thermal/restormer_thermal_merged.pth` | Restormer thermal denoiser (F'': read through `third_party/final_prep`; camera maps are vendored); maybe the same file as `high_alt/weights/restormer_thermal_merged.pth`: compare SHA-256 before sharing one copy | yes (serve) |
 | `low_alt/minima/repos/EfficientLoFTR/` | EfficientLoFTR code checkout at `ffd4a46` (provides `src.loftr`) | yes (serve) |
 | `low_alt/minima/weights/minima/minima_eloftr.ckpt` | MINIMA ELoFTR weights | yes (serve) |
 | `dem/` | Copernicus GLO-30 tiles, shared with high_alt (DEM height gate; without tiles the gate is off) | optional |
