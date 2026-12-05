@@ -603,6 +603,34 @@ ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # unused by the p
 # Precise-check turns: -10..10 deg in 2 deg steps in a fixed +-60 m window (2 sigma at the highest frames, above the
 # coarse-peak-to-truth distance; right answers only used turns within -6..+4.5 deg). See design_decisions/fine_stage_settings.md.
 FINE_ROTATIONS = tuple(float(v) for v in range(-10, 11, 2))
+
+FINE_NARROW_DEG = 4.0        # fine_narrow_check: the precise check tries the turns within this many deg of the coarse turn
+RECHECK_NEIGHBOURS = 1       # fine_narrow_recheck: the re-check tries the precise check's turn and this many either side
+
+
+def narrow_rotations(rotations, centre, half_width_deg=None, neighbours=None):
+    """The turns of `rotations` (order kept) worth trying around `centre` (deg): those within half_width_deg of it, or the
+    nearest one and `neighbours` either side (list positions, like height sweep's sweep_narrow). centre not finite, or
+    nothing in range: the full list unchanged."""
+    rots = tuple(float(r) for r in rotations)
+    if not rots or centre is None or not np.isfinite(centre):
+        return tuple(rotations)
+    if neighbours is not None:
+        i = int(np.argmin(np.abs(np.asarray(rots) - float(centre))))
+        return rots[max(0, i - int(neighbours)): i + int(neighbours) + 1]
+    keep = tuple(r for r in rots if abs(r - float(centre)) <= float(half_width_deg) + 1e-9)
+    return keep or tuple(rotations)
+
+
+def _narrow_fell_short(d, narrowed, full, min_score):
+    """A narrowed turn search is not trusted (the full list is run instead) when it matched nothing, scored below the score
+    bar, or its best turn sits on the edge of the narrowed list while the full list goes on beyond it."""
+    if not d.get("success") or not np.isfinite(d.get("dense_score", np.nan)) or d["dense_score"] < min_score:
+        return True
+    r = d.get("dense_rot", np.nan)
+    return bool(np.isfinite(r) and ((r == min(narrowed) and min(narrowed) > min(full)) or
+                                    (r == max(narrowed) and max(narrowed) < max(full))))
+
 FINE_WINDOW_M = 60.0
 # The fixed windows were tuned for the Pokhran camera (fx 202.4 px, up to ~1600 m). They grow with the photo pixel
 # h / fx (h = height above ground at the checked place) once coarser than at 1600 m on that camera:
@@ -861,9 +889,18 @@ def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotat
     Fr = frame_fn(tuple(wne))
     recheck_m = h_scaled(recheck_m, Fr.h, h_scale_from, Fr.cam.fx)   # tile_hscale: photo pixel at the winner
     info["recheck_m"] = float(recheck_m)
-    d = localize_dense(Fr, ref_sampler, tuple(wne), Fr.h / Fr.cam.fx, search_m=float(recheck_m),
-                       max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rotations,
-                       scales=tuple(scales), feat=features, try_search=try_search)
+    def _wide(rots):
+        return localize_dense(Fr, ref_sampler, tuple(wne), Fr.h / Fr.cam.fx, search_m=float(recheck_m),
+                              max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rots,
+                              scales=tuple(scales), feat=features, try_search=try_search)
+    rots_r = rotations
+    if _fast.ON.get("fine_narrow_recheck"):          # the precise check just found this spot's turn: try it and its neighbours
+        rots_r = narrow_rotations(rotations, b.get("fine_rot", np.nan), neighbours=RECHECK_NEIGHBOURS)
+    d = _wide(rots_r)
+    info["recheck_turns"], info["recheck_narrow_fallback"] = len(rots_r), False
+    if len(rots_r) < len(rotations) and (not d.get("success") or not d.get("dense_score", np.nan) >= min_score):
+        d = _wide(rotations)                         # nothing usable from the narrowed turns: the full walk
+        info["recheck_turns"], info["recheck_narrow_fallback"] = len(rotations), True
     ok = bool(d.get("success"))
     rc_ne = np.array([d.get("est_n", np.nan), d.get("est_e", np.nan)], float)
     rc_score = float(d.get("dense_score", np.nan)) if ok else np.nan
@@ -970,10 +1007,20 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             results.append(c)
             continue
         c["fine_m"] = h_scaled(fine_m, Fc.h, h_scale_from, Fc.cam.fx)   # tile_hscale: precise window at this candidate
-        d = localize_dense(Fc, ref_sampler, c["ne"], Fc.h / Fc.cam.fx, search_m=c["fine_m"],
-                           max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rotations,
-                           scales=tuple(scales), feat=features, try_search=try_search,
-                           keep_state=bool(_fast.ON.get("reuse_refine") and rank1), deadline=deadline)
+
+        def _check(rots, Fc=Fc, c=c):
+            return localize_dense(Fc, ref_sampler, c["ne"], Fc.h / Fc.cam.fx, search_m=c["fine_m"],
+                                  max_off_nadir_deg=max_off_nadir_deg, crop_test=False, crop_later=True, rotations=rots,
+                                  scales=tuple(scales), feat=features, try_search=try_search,
+                                  keep_state=bool(_fast.ON.get("reuse_refine") and rank1), deadline=deadline)
+        rots_c = rotations
+        if _fast.ON.get("fine_narrow_check"):       # the coarse stage already found the turn (within its 3 deg steps)
+            rots_c = narrow_rotations(rotations, c.get("rot", np.nan), FINE_NARROW_DEG)
+        d = _check(rots_c)
+        c["fine_turns"], c["fine_narrow_fallback"] = len(rots_c), False
+        if len(rots_c) < len(rotations) and _narrow_fell_short(d, rots_c, rotations, min_score):
+            d = _check(rotations)                   # not trusted: the full turn walk, as without the flag
+            c["fine_turns"], c["fine_narrow_fallback"] = len(rotations), True
         c.update(fine_ok=bool(d.get("success")), fine_score=d.get("dense_score", np.nan),
                  crop_max_m=d.get("crop_max_m", np.inf), est=(d.get("est_n", np.nan), d.get("est_e", np.nan)),
                  fine_rot=d.get("dense_rot", np.nan), fine_scale=d.get("dense_scale", np.nan),

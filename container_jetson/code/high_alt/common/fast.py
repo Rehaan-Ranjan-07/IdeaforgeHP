@@ -13,6 +13,10 @@ may move answers (checked on the full Rajasthan 290 run):
   sweep_narrow          height sweep: only the turns next to the one the fine stage found
   tile_reanchor         tile consensus reuses the sweep winner's position and turn instead of a new precise check
 opt-in by name only, never in 'all' or 'exact':
+  fine_narrow_check     area_fine precise check: only the turns within 4 deg of the coarse turn (area.FINE_NARROW_DEG); the full
+                        11-turn walk when the narrowed one matched nothing, scored below min_score or ended on its edge
+  fine_narrow_recheck   area_fine +-250 m re-check: only the precise check's turn and its two neighbours; the full walk
+                        when the narrowed one matched nothing or scored below min_score
   cand_fallback         when coarse rank 1 is REFUSED, ranks 2..topk get the same chain in coarse order; first pass wins
   fallback_quick_vote   with cand_fallback: a candidate first gets a quick tile vote (no height sweep); only reaching
                         --fallback-gate (default 2/9) earns the sweep and the real vote
@@ -28,9 +32,9 @@ from __future__ import annotations
 
 FLAGS = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "sweep_hill", "sweep_narrow", "tile_reanchor",
          "batch_tiles", "prefetch", "tmpl_cache", "cand_fallback", "fallback_quick_vote",
-         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile")
+         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile", "fine_narrow_check", "fine_narrow_recheck")
 EXACT = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "batch_tiles", "prefetch", "tmpl_cache")
-OPT_IN = ("cand_fallback", "fallback_quick_vote")
+OPT_IN = ("cand_fallback", "fallback_quick_vote", "fine_narrow_check", "fine_narrow_recheck")
 
 ON: dict = {k: False for k in FLAGS}
 
