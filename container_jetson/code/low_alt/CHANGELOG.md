@@ -3,6 +3,35 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.0.0 (2026-12-05): F'' on D's side (final_low_jet), MaDCoW stays torch-free
+
+MAJOR: answers change on purpose. Source: Drive folder `final_low_jet` (code.tar; `FINAL_AUDIT.md`, `constants_sweep/`). `GEOLOC_LOW_MODE=legacy`
+restores 1.2.0 exactly (frozen R2na_x3 rule, 1-tile NMS, all 10 X3 candidates, constants.json preprocessing chain, paper SAMF);
+`constants.json` and `rule/` are untouched (SHA-256 test). F'' parts, each a number from the Drive code, in `f2.json`:
+
+- Finalised preprocessing (`third_party/final_prep/`, `prep_v2.GEOLOC_PREP_FINAL`): sensor fix -> Restormer -> MaDCoW below 500 m, sensor fix ->
+  MaDCoW -> Restormer above, one DEM block (0.05 px inverse-map tolerance), Wallis for the match frame. **Its MaDCoW is `madcow_np`**
+  (`final_prep/tirpp/madcow.py` is a shim; the delivered torch file is not vendored), so the 1.1.0 torch-free, Jetson-bit-exact MaDCoW is kept.
+  `camera_maps.npz` is taken from `third_party/newprep/thermal` (identical sha256) when models/ holds only the checkpoint.
+- SAMF-D1 replaces the paper's SAMF (`third_party/samf_d1/`, `GEOLOC_SAMF_IMPL=d1`; checkpoint `<models>/samf_d1/D1bestmodel.pth`). The tile
+  banks and whitening must be built with it: `preprocess` passes the setting and records `retrieval.samf` in `map_manifest.json`; `Localizer.load`
+  refuses a mismatch (a 1.x manifest = paper SAMF).
+- NMS reach below 250 m (`f2.nms_reach`): a tile is suppressed only inside a kept tile's CFOG reach (0.25 x tile side, Chebyshev).
+- X3 stops at the first valid fit with >= 30 inliers (pending candidate windows cancelled).
+- Answer rule: D answers iff X3 has a valid geometric fit (replaces the 14-signal logistic rule and the texture file); position = X4 when accepted.
+  `Fix.confidence` is now X3's inlier ratio (not a probability).
+- X4 (`f2.x4_bic`): free-attitude pose from X3's inlier pairs, kept iff it lowers BIC (n2 ln(rms_fixed^2/rms_free^2) > 3 ln n2) and the solver converged;
+  an X4 error keeps X3's position.
+Not ported (stage 3): B's back-end and the E0 combination (three environments, 8.5 s budget; needs a Jetson timing). D answers alone here.
+
+Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10; `tests/low_alt`: 24 passed): X4 identical to the Drive's `x4_pose.py` + `x4_bic.py` on 24 synthetic
+frames (decisions equal, positions to 1e-9); reach NMS equals a reference loop; 1.x constants byte-identical; `prep_v2` FINAL misconfiguration raises.
+The finalised preprocessing run on 2 synthetic raw frames (250 m branch) through `final_prep` + `madcow_np` vs the Drive's torch-MaDCoW folder: same
+valid masks and offsets, tiles differ by <= 0.0054 on a 0-1 range (corr >= 0.999995; x86 is not the bit-exact platform), MaDCoW 0.18 s vs 0.5-0.76 s.
+**Not checked:** a full frame through `Localizer` (no SAMF-D1 / Config A / MINIMA weights here), the Jetson, any score. The Drive README says F'' with this
+preprocessing has not been scored end to end. Known issues carried over unchanged: the DEM is read at the search centre (`final_prep/dem_block.py:179`
+via `anchor`), only active where a DEM tile exists (Pokaran); X3 thresholds (15 / 4 px / 1.3 / 15 deg) are now the whole rule.
+
 ## 1.2.0 (2026-12-05): precomputed map ladder for the CFOG rerank (opt-in), uncompressed pyramid, first-frame loads at start-up
 
 Answers with the shipped settings: **unchanged** (`speed.json` `ladder.use = "off"`; the uncompressed pyramid holds the
