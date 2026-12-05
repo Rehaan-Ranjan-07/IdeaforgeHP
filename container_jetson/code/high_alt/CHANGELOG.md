@@ -3,6 +3,32 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 8.0.0 (2026-12-05): altitude-switched preprocessing order (code_v9_prepalt), on by default
+
+MAJOR: answers change on purpose for every frame with `alt >= 500 m` (the versioning rule in `high_alt/__init__.py`). Below 500 m, or
+with no usable `alt`, the order is the old one and the result is identical. Ported from `code_v9_prepalt` (`ppt/preprocess/`), whose
+`Preprocessor.__call__` and `thermal_prep.py` the port matches line for line apart from the import paths; `serve.py` is unchanged.
+
+- `image_proc.Preprocessor(steps, weights_dir, alt_threshold=500.0, high_sensor_fix=True)`:
+  - alt < 500 m: sensor fix -> Restormer -> MaDCoW -> Wallis (7.x order);
+  - alt >= 500 m: sensor fix (devignette + destripe on the raw grid) -> MaDCoW -> Restormer on the warped frame, with the warp's
+    validity mask -> Wallis. The MaDCoW implementation switch (7.1.0) applies in both orders.
+  - `alt_threshold=0` / `None` restores the old order for every frame.
+- `image_proc/thermal_prep.py`: devignette / destripe raise on input that is not the raw grid, `restore(valid=, keep=)`, `day_night`
+  returns `(label, range)`, torch is imported lazily.
+- Test `test_altitude_switched_order` (the old order below the threshold is bit-identical to `alt_threshold=None`).
+
+Checked on the Jetson (Orin Nano, 2026-12-05, 50 dev frames >= 500 m with 5 km offsets, current main vs this change, same preprocess
+and flags; logs in docs/bench_results/nano_2026-12-05/): `tests/high_alt` 119 passed, 1 skipped, 1 xfailed. All 50 frames: accuracy
+0.818 -> 0.798 (one new false accept: a 2009 m frame main refused, tile_cons 0.429, is answered 3.6 km off because a different
+height hypothesis reaches tile_cons 0.625 >= the 0.556 refusal threshold, -20 points). **Frames below 2000 m (46; the metadata of the
+frames above 2000 m is considered unreliable): accuracy 0.854 -> 0.876 (+0.022, +10 points), carried by two frames (+4, +6); paired
+bootstrap 95 % interval of the difference 0.000 .. +0.057**. 46 of 46 comparable answers move by a median of 1.55 m (p90 4.4, max 6.2 m),
+median error against the truth unchanged (12.88 vs 12.51 m; 8 frames closer, 9 farther by more than 1 m). Cost: `prep` 2.67 -> 2.81 s
+(+0.14 s), wall 11.56 -> 11.66 s per image.
+Not checked: a larger dev set (the benefit is small and rests on 2 frames), the Orin NX, whether the 0.556 refusal threshold (tuned for
+the old preprocessing) still suits the new order.
+
 ## 7.2.0 (2026-12-05): precomputed coarse map features (on by default), uncompressed map cache, per-frame time split
 
 The uncompressed cache holds the same pixels (answers identical). The precomputed coarse features are **on by default**

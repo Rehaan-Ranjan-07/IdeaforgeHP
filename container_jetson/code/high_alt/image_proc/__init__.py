@@ -8,6 +8,12 @@ Steps (comma list; 'none' = original pipeline):
   demgate    not a pixel step: height above ground h = alt - w * dz (map_prep/dem_gate.py), handled by the Locator.
 Output: uint16 on the raw grid when `madcow` ran (0 = no data), float32 otherwise.
 
+Altitude-switched order (alt_threshold, default 500 m; code_v9_prepalt):
+  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW -> Wallis   (as in 7.0.0)
+  alt >= alt_threshold: sensor fix -> MaDCoW -> Restormer (with the warp's validity mask) -> Wallis
+sensor fix = devignette + destripe, always on the raw 320 x 256 grid. alt_threshold=None/0: the old order for every frame.
+A frame whose meta has no usable `alt` takes the old order.
+
 Weights dir: explicit arg, else $HIGH_ALT_WEIGHTS, else /data/models/high_alt/weights, else the repo copy (resolve_weights_dir).
 Every bilinear / bicubic cv2.remap here goes through cv_compat.remap (OpenCV 5 coordinate exactness on 4.10; 4.10's 1/32 px
 rounding left invert_map only ~25 % of the frame valid instead of ~98 %).
@@ -16,7 +22,7 @@ bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code
 """
 from __future__ import annotations
 
-__version__ = "7.1.0"
+__version__ = "8.0.0"
 
 import os
 import sys
@@ -76,8 +82,10 @@ def resolve_weights_dir(weights_dir=None) -> Path:
 class Preprocessor:
     """Per-frame preprocessing: Preprocessor(steps, weights_dir)(raw_uint16, meta_row). Weights are only resolved for `restormer`."""
 
-    def __init__(self, steps=("restormer", "madcow"), weights_dir=None):
+    def __init__(self, steps=("restormer", "madcow"), weights_dir=None, alt_threshold=500.0, high_sensor_fix=True):
         self.steps = tuple(steps)
+        self.alt_threshold = float(alt_threshold) if alt_threshold else None
+        self.high_sensor_fix = bool(high_sensor_fix)
         self.prep = None
         self.weights_dir = None
         self.madcow_impl = madcow_impl() if "madcow" in self.steps else None
@@ -86,9 +94,19 @@ class Preprocessor:
             self.weights_dir = resolve_weights_dir(weights_dir)
             self.prep = ThermalPrep(str(self.weights_dir / "camera_maps.npz"), str(self.weights_dir / "restormer_thermal_merged.pth"))
 
+    def _high(self, meta):
+        """True when this frame takes the warp-first order (needs Restormer and MaDCoW both in the steps)."""
+        if self.alt_threshold is None or self.prep is None or "madcow" not in self.steps:
+            return False
+        try:
+            return float(meta["alt"]) >= self.alt_threshold
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def __call__(self, raw, meta):
+        high = self._high(meta)
         x = raw
-        if self.prep is not None:
+        if self.prep is not None and not high:
             x, _ = self.prep(raw)
         if "madcow" not in self.steps:
             return x
@@ -100,10 +118,21 @@ class Preprocessor:
             from high_alt.image_proc.tirpp.madcow_np import MaDCoWWarper
         from high_alt.image_proc.nadir_invert import invert_map
         from high_alt.image_proc.cv_compat import remap
+        if high:                                    # sensor fix only here, Restormer after the warp
+            x = np.asarray(raw, np.float32)
+            if x.ndim == 3:
+                x = x[..., 0]
+            if self.high_sensor_fix:
+                dn, _ = self.prep.day_night(x)
+                x = self.prep.destripe(self.prep.devignette(x, dn))
         xn, _, _ = robust_normalize(np.asarray(x, np.float32), None, 0.1, 99.9)
         W = MaDCoWWarper(Camera.from_metadata_row(meta), mode="rect")
         W.prepare(xn)
         out = W.undistort(xn)
+        if high:
+            mask = W.mask.copy()
+            out = np.clip(self.prep.restore(out, valid=mask), 0, 1).astype(np.float32)   # Restormer also cleans the warp
+            out[~mask] = 0
         out, _ = adaptive_wallis(out, W.mask.copy())
         ix, iy, iv = invert_map(W.map_x, W.map_y, raw.shape[1], raw.shape[0])
         iv = iv & (remap((out > 0).astype(np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0) > 0.999)

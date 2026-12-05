@@ -14,8 +14,8 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
 ## Code status
 - `code/run` (run 1.3.0, caps GDAL's block cache at 512 MB): serve protocol; every metadata row goes through `code/altitude_router.py` (1.0.0):
   `alt >= GEOLOC_ALT_SPLIT_M` (default **500 m**, the lowest altitude the high pipeline supports on the Jetson; best split on the 500-frame dev set) -> high-altitude pipeline, else low-altitude pipeline.
-- High-altitude pipeline: `code/high_alt/` **7.2.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
-  `run_tile.sh`; 7.1.0 torch-free MaDCoW; 7.2.0 adds precomputed coarse map features, on by default: -0.9 s per frame on the Orin Nano). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
+- High-altitude pipeline: `code/high_alt/` **8.0.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
+  `run_tile.sh`; 7.1.0 torch-free MaDCoW; 7.2.0 adds precomputed coarse map features, on by default: -0.9 s per frame on the Orin Nano; 8.0.0 = code_v9_prepalt preprocessing order for frames >= 500 m, see its CHANGELOG entry). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
 - Low-altitude pipeline: `code/low_alt/` **1.2.0** (1.1.0 torch-free MaDCoW; 1.2.0 precomputed map ladder for the CFOG rerank, off until checked) = p1_pipeline (`aquibvishesh` @ 4f7a57d, `geoloc/`) ported unchanged in
   method and constants (Python 3.11 -> 3.10; imports and paths only), via `code/pipeline_low.py` (1.1.0). Changes, what was
   dropped, checks and open risks: `code/low_alt/CHANGELOG.md`. Needs its weights in `models/low_alt/` (not here yet) and
