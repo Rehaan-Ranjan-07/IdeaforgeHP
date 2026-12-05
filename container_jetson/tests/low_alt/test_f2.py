@@ -147,3 +147,71 @@ def test_fit_similarity_returns_inlier_pairs_and_same_decision():
     assert np.abs(ips - (ipq @ R.T + t)).max() < 4.0 * 1.5                     # they are the inliers (within the 4 px threshold)
 
 
+# ----------------------------------------------------------------------------- finalised preprocessing: MaDCoW shim
+def test_final_prep_madcow_is_the_torch_free_port():
+    r = run_py(f"""
+        import sys
+        sys.path.insert(0, {FINAL!r})
+        import tirpp.madcow as m
+        from low_alt import madcow_np
+        assert m.MaDCoWWarper is madcow_np.MaDCoWWarper
+        assert "torch" not in sys.modules, "the shim must not import torch"
+        print("ok")
+    """)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_final_prep_has_no_torch_madcow_and_keeps_the_patched_tolerance():
+    src = open(os.path.join(FINAL, "dem_block.py")).read()
+    assert "INVERT_TOL_PX = 0.05" in src
+    assert "import torch" not in open(os.path.join(FINAL, "tirpp", "madcow.py")).read()
+
+
+# ------------------------------------------------------------------------------------------ prep_v2 FINAL checks
+def test_prep_v2_final_needs_wallis_match_and_no_own_madcow():
+    base = {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"}
+    ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL == %r)" % FINAL, base)
+    assert ok.returncode == 0 and "True" in ok.stdout, ok.stderr
+    for bad in ({"GEOLOC_PREP_MADCOW": "1"}, {"GEOLOC_PREP_THERMAL": "1"}, {"GEOLOC_PREP_WALLIS": "off"}):
+        r = run_py("import low_alt.prep_v2", dict(base, **bad))
+        assert r.returncode != 0 and "GEOLOC_PREP_FINAL" in r.stderr, bad
+    r = run_py("import low_alt.prep_v2", {"GEOLOC_PREP_FINAL": FINAL})
+    assert r.returncode != 0 and "needs GEOLOC_PREP=v2" in r.stderr
+
+
+# --------------------------------------------------------------------------------------------- manifest check
+def test_manifest_samf_mismatch_is_refused(tmp_path):
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    f2 = F2.settings()
+    Localizer._check_manifest(str(tmp_path), f2)                               # no manifest: nothing to check
+    (tmp_path / "map_manifest.json").write_text(json.dumps({"retrieval": {"samf": "d1"}}))
+    Localizer._check_manifest(str(tmp_path), dict(f2, samf="d1"))
+    with pytest.raises(RuntimeError, match="built with the d1 SAMF"):
+        Localizer._check_manifest(str(tmp_path), dict(f2, samf="paper", mode="legacy"))
+    (tmp_path / "map_manifest.json").write_text(json.dumps({"versions": {}}))   # a 1.x manifest = the paper's SAMF
+    Localizer._check_manifest(str(tmp_path), dict(f2, samf="paper", mode="legacy"))
+    with pytest.raises(RuntimeError, match="built with the paper SAMF"):
+        Localizer._check_manifest(str(tmp_path), dict(f2, samf="d1"))
+
+
+def test_final_prep_weights_folder_is_assembled_when_only_the_checkpoint_is_given(tmp_path):
+    """models/low_alt/thermal/ may hold only restormer_thermal_merged.pth: prep_v2 links the vendored camera_maps.npz beside it."""
+    ck = tmp_path / "thermal" / "restormer_thermal_merged.pth"
+    ck.parent.mkdir()
+    ck.write_bytes(b"x")
+    r = run_py(f"""
+        import os, sys, types
+        from low_alt import prep_v2
+        seen = {{}}
+        fake = types.ModuleType("bridge")
+        def load(weights_dir, dem, dem_type):
+            seen["files"] = sorted(os.listdir(weights_dir)); seen["real"] = os.path.realpath(os.path.join(weights_dir, "camera_maps.npz"))
+            return types.SimpleNamespace(pp="pp")
+        fake.load = load
+        sys.modules["bridge"] = fake
+        print(prep_v2._final(), seen["files"], os.path.basename(seen["real"]))
+    """, {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match", "GEOLOC_PREP_THERMAL_CKPT": str(ck)})
+    assert r.returncode == 0 and "['camera_maps.npz', 'restormer_thermal_merged.pth'] camera_maps.npz" in r.stdout, r.stderr + r.stdout
+
+
