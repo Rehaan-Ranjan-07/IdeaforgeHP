@@ -397,8 +397,11 @@ def cfog_batch_t(imgs, masks, n_orient: int = 9, sigma_grad: float = 1.0, sigma_
     from high_alt.common.device import device
     from high_alt.runner.matching import dense as _dense
     dev = device()
-    a = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(i, np.float32) for i in imgs]))).to(dev)   # (B, h, w)
-    mk = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(m, bool) for m in masks]))).to(dev)
+    if torch.is_tensor(imgs):                      # already on the device (coarse_gpu_templates): no upload
+        a, mk = imgs.to(dev, torch.float32), masks.to(dev, torch.bool)
+    else:
+        a = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(i, np.float32) for i in imgs]))).to(dev)   # (B, h, w)
+        mk = torch.from_numpy(np.ascontiguousarray(np.stack([np.asarray(m, bool) for m in masks]))).to(dev)
     B = a.shape[0]
     nan = torch.tensor(float("nan"), device=dev)
     qs = torch.tensor([0.01, 0.99], device=dev, dtype=torch.float32)
@@ -535,6 +538,168 @@ def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
         best_tag[ys, xs].masked_fill_(upd, j)
         del sc, S, upd
     return best, best_tag
+
+
+def _rfft2_small_b(x, H, W):
+    """_rfft2_small for a batch (b, h, w) -> (b, H, W//2+1): the same row-then-column FFTs, one call for the batch."""
+    import torch
+    return torch.fft.fft(torch.fft.rfft(x, n=W, dim=-1), n=H, dim=-2)
+
+
+def _coarse_chunk(spec_bytes_unit, batch_mb):
+    """Templates per FFT chunk of score_map_gpu_b: about 6 map-sized complex tensors live per template of a chunk (template
+    FFT / accumulator, mask FFT, the 3-way stack and its inverse), so the chunk fits batch_mb. 1 = the sequential memory
+    profile. Large windows (5000 px) get chunks of 1; the smaller windows of higher frames get 4-9."""
+    return int(max(1, min(16, (batch_mb * 2 ** 20) // (6 * spec_bytes_unit))))
+
+
+def score_map_gpu_b(spec, templates, min_overlap=0.85, band_bits=None, batch_mb=None):
+    """score_map_gpu_t with the templates of one height band processed in chunks (FAST coarse_batch_rot).
+
+    Same maths and the same per-template accumulation order (channel 0..C-1), the same strict `>` merge in template order
+    (the earlier template wins a tie), so the result equals score_map_gpu_t up to float rounding. What changes is the work
+    per template:
+      * the map spectrum FRc[c] is read once per chunk instead of once per template (broadcast multiply-accumulate);
+      * the template FFTs of a chunk are one batched call per channel (fewer launches);
+      * the inverse FFTs run as ifft over rows, crop to the valid rows, then c2r: the c2r pass skips the rows that
+        score_map_gpu_t computed and sliced away;
+      * the elementwise tail works in place on the cropped (valid + in-frame) region only.
+    Templates of a band share a shape (the rotations of one shrunk frame); any template that does not is a chunk of its own.
+    batch_mb (default env PPT_COARSE_BATCH_MB, 1024) bounds the extra GPU memory a chunk may use."""
+    import os
+    import torch
+    from high_alt.common.device import device
+    dev = device()
+    H, W = spec["H"], spec["W"]
+    HP, WP = spec.get("P", (H, W))
+    Wc = WP // 2 + 1
+    if batch_mb is None:
+        batch_mb = float(os.environ.get("PPT_COARSE_BATCH_MB", "1024"))
+    cap = _coarse_chunk(HP * Wc * 8, batch_mb)
+    bb = None if band_bits is None else torch.from_numpy(np.ascontiguousarray(band_bits, np.int32)).to(dev)
+    band_off = {}
+
+    def _off(band):
+        if band not in band_off:
+            band_off[band] = ((bb >> int(band)) & 1) == 0
+        return band_off[band]
+
+    if "FRc" not in spec:
+        FR = spec.pop("FR")
+        for i in range(len(FR)):
+            FR[i] = torch.conj_physical_(FR[i])
+        spec["FRc"] = FR
+    FRc, FE, FM = spec["FRc"], spec["FE"], spec["FM"]
+    best = torch.full((H, W), -1.0, device=dev)
+    best_tag = torch.full((H, W), -1, dtype=torch.int16, device=dev)
+    valid = []
+    for j, t in enumerate(templates):
+        h, w = t[1].shape
+        if t[5] < 50 or h > H or w > W:
+            continue
+        valid.append((j, t))
+    chunks, cur = [], []
+    for jt in valid:                                     # consecutive templates of one band and shape, at most cap each
+        if cur and (len(cur) >= cap or jt[1][4] != cur[0][1][4] or jt[1][0].shape != cur[0][1][0].shape):
+            chunks.append(cur)
+            cur = []
+        cur.append(jt)
+    if cur:
+        chunks.append(cur)
+    for chunk in chunks:
+        h, w = chunk[0][1][1].shape
+        nr, nc = H - h + 1, W - w + 1
+        acc = None
+        for c in range(chunk[0][1][0].shape[-1]):
+            FQ = _rfft2_small_b(torch.stack([t[0][..., c] for _, t in chunk]), HP, WP)
+            if acc is None:
+                acc = FQ.mul_(FRc[c])
+            else:
+                acc.addcmul_(FRc[c], FQ)
+            del FQ
+        acc = torch.conj_physical_(acc)
+        Fm = _rfft2_small_b(torch.stack([t[1] for _, t in chunk]), HP, WP).conj()
+        X = torch.stack([acc, FE * Fm, FM * Fm])         # (3, b, HP, Wc)
+        del acc, Fm
+        Y = torch.fft.ifft(X, n=HP, dim=-2)[..., :nr, :]
+        del X
+        inv = torch.fft.irfft(Y, n=WP, dim=-1)[..., :nc]
+        del Y
+        for i, (j, (Qz, qmf, tag, uxy, band, n_q, e_q)) in enumerate(chunk):
+            ux, uy = int(uxy[0]), int(uxy[1])
+            x0, y0 = max(0, -ux), max(0, -uy)
+            x1, y1 = min(nc, W - ux), min(nr, H - uy)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            S, e_r, ov = inv[0, i, y0:y1, x0:x1], inv[1, i, y0:y1, x0:x1], inv[2, i, y0:y1, x0:x1]
+            e_r.mul_(e_q).clamp_(min=1e-9).sqrt_()
+            S.div_(e_r)
+            ov.div_(n_q)
+            S.masked_fill_(ov < min_overlap, -1.0)
+            ys, xs = slice(y0 + uy, y1 + uy), slice(x0 + ux, x1 + ux)
+            if bb is not None:
+                S.masked_fill_(_off(band)[ys, xs], -1.0)
+            reg = best[ys, xs]
+            upd = S > reg
+            reg.copy_(torch.where(upd, S, reg))
+            best_tag[ys, xs].masked_fill_(upd, j)
+            del upd
+        del inv
+    return best, best_tag
+
+
+def _warp_batch_gpu(a, m, uav, rotations):
+    """The turned copies of one shrunk frame, all on the device: a (h, w) float32 tensor, m (h, w) bool tensor, drone pixel
+    uav (x, y). Returns (B, h, w) float32 pictures and (B, h, w) bool masks, one per rotation (deg), scale 1. Same
+    geometry as dense._turn_gpu (destination pixel reads the source at A^-1, pixel centres, bilinear picture, nearest
+    mask, zero outside) for every rotation in one grid_sample; 0 deg is the frame itself, like _turn."""
+    import torch
+    import torch.nn.functional as F
+    h, w = a.shape
+    dev = a.device
+    Ai = np.stack([cv2.invertAffineTransform(cv2.getRotationMatrix2D((float(uav[0]), float(uav[1])), float(r), 1.0))
+                   for r in rotations]).astype(np.float64)                             # (B, 2, 3)
+    At = torch.as_tensor(Ai, device=dev)
+    ys, xs = torch.meshgrid(torch.arange(h, device=dev, dtype=torch.float64),
+                            torch.arange(w, device=dev, dtype=torch.float64), indexing="ij")
+    sx = At[:, 0, 0, None, None] * xs + At[:, 0, 1, None, None] * ys + At[:, 0, 2, None, None]
+    sy = At[:, 1, 0, None, None] * xs + At[:, 1, 1, None, None] * ys + At[:, 1, 2, None, None]
+    grid = torch.stack([2.0 * sx / max(w - 1, 1) - 1.0, 2.0 * sy / max(h - 1, 1) - 1.0], -1).float()   # (B, h, w, 2)
+    B = len(rotations)
+    img = F.grid_sample(a[None, None].expand(B, 1, h, w), grid, mode="bilinear", padding_mode="zeros",
+                        align_corners=True)[:, 0]
+    msk = F.grid_sample(m.float()[None, None].expand(B, 1, h, w), grid, mode="nearest", padding_mode="zeros",
+                        align_corners=True)[:, 0] > 0.5
+    for i, r in enumerate(rotations):
+        if float(r) == 0.0:                                                          # _turn returns the frame unchanged
+            img[i], msk[i] = a, m
+    return img, msk
+
+
+def templates_gpu_resident(q, qm, uav, bands, fx, g_c, rotations):
+    """templates_gpu for the plain fingerprint (K = 1) with the geometry on the device too (FAST coarse_gpu_templates):
+    per band the shrunk frame is uploaded once, all rotations are warped by one batched grid_sample and featurised by
+    cfog_batch_t without leaving the GPU. Returns the same tuples as templates_gpu."""
+    import torch
+    from high_alt.common.device import device
+    dev = device()
+    out = []
+    for b, hb in enumerate(bands):
+        qc, mc, uc = shrink(q, qm, uav, (hb / fx) / g_c)
+        a = torch.from_numpy(np.ascontiguousarray(qc, np.float32)).to(dev)
+        m = torch.from_numpy(np.ascontiguousarray(mc, bool)).to(dev)
+        imgs, masks = _warp_batch_gpu(a, m, uc, rotations)
+        Q = cfog_batch_t(imgs, masks)
+        Mf = masks.float()
+        n_q_t = Mf.sum((1, 2))
+        mean = (Q * Mf[..., None]).sum((1, 2)) / n_q_t.clamp(min=1)[:, None]
+        Qz = (Q - mean[:, None, None, :]) * Mf[..., None]
+        e_q_t = (Qz.double() ** 2).sum((1, 2, 3))
+        n_q, e_q = n_q_t.cpu().numpy(), e_q_t.cpu().numpy()                                  # one sync per band
+        u = np.asarray(uc, float)
+        for i, rot in enumerate(rotations):
+            out.append((Qz[i], Mf[i], (rot, float(hb)), (int(round(u[0])), int(round(u[1]))), b, float(n_q[i]), float(e_q[i])))
+    return out
 
 
 def peaks_gpu(score, k, nms_px):
@@ -775,22 +940,39 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
             if p[3] == 1:                                        # still the plain fingerprint at the ladder pixel
                 g_c, src = g_pre, "precomputed"
                 win, band_bits, bands, K, tol, unc, bi = p
-    if src == "precomputed":
-        R, rv = coarse_feat.window(win, as_tensor=True)
-        t_map = time.perf_counter() - t0                      # plan + crop/warp of the precomputed level
-    elif K > 1:
-        R, rv = pooled_map_features(ref_sampler, win, K, pool_sigma)
-        t_map = time.perf_counter() - t0        # read + features together (tile by tile)
-    else:
-        ref, rv = ref_sampler(win)
-        t_map = time.perf_counter() - t0
-        R = cfog_torch(ref, rv, as_tensor=True)
-        del ref
-    t_feat = time.perf_counter() - t0 - t_map
-    _sync = (lambda: torch.cuda.synchronize()) if __import__("os").environ.get("PPT_PROFILE") else (lambda: None)
-    _sync(); t_a = time.perf_counter()
-    tmpl = []
     fast_gpu = bool(_fast.ON.get("coarse_gpu"))
+
+    def _build_templates():
+        if _fast.ON.get("coarse_gpu_templates") and K == 1:
+            return templates_gpu_resident(q, qm, uav, bands, fx, g_c, rotations)
+        return templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma)
+
+    # FAST coarse_cpu_overlap: the templates do not depend on the map, so they are built in a worker thread while the map
+    # is read and featurised here (cv2 / numpy / torch release the GIL)
+    pool_ex = job = None
+    if fast_gpu and _fast.ON.get("coarse_cpu_overlap"):
+        from concurrent.futures import ThreadPoolExecutor
+        pool_ex = ThreadPoolExecutor(max_workers=1)
+        job = pool_ex.submit(_build_templates)
+    try:
+        if src == "precomputed":
+            R, rv = coarse_feat.window(win, as_tensor=True)
+            t_map = time.perf_counter() - t0                      # plan + crop/warp of the precomputed level
+        elif K > 1:
+            R, rv = pooled_map_features(ref_sampler, win, K, pool_sigma)
+            t_map = time.perf_counter() - t0        # read + features together (tile by tile)
+        else:
+            ref, rv = ref_sampler(win)
+            t_map = time.perf_counter() - t0
+            R = cfog_torch(ref, rv, as_tensor=True)
+            del ref
+        t_feat = time.perf_counter() - t0 - t_map
+        _sync = (lambda: torch.cuda.synchronize()) if __import__("os").environ.get("PPT_PROFILE") else (lambda: None)
+        _sync(); t_a = time.perf_counter()
+        tmpl = job.result() if job is not None else []         # with the overlap this is only the wait for the worker
+    finally:
+        if pool_ex is not None:
+            pool_ex.shutdown(wait=True)
     for b, hb in enumerate([] if fast_gpu else bands):
         qc, mc, uc = shrink(q, qm, uav, (hb / fx) / (g_c / K))
         for rot in rotations:
@@ -803,14 +985,16 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
             qmf = mm.astype(np.float32)
             Qz = (Q - Q[mm].mean(0)) * qmf[..., None] if mm.any() else Q
             tmpl.append((Qz, qmf, (rot, float(hb)), (int(round(u[0])), int(round(u[1]))), b))
-    if fast_gpu:
-        tmpl = templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma)
+    if fast_gpu and job is None:
+        tmpl = _build_templates()
     _sync(); t_b = time.perf_counter()
     spec = ref_spectra_gpu(R, rv)
     del R                                                    # free the features before scoring (GPU memory)
-    torch.cuda.empty_cache()
+    if not _fast.ON.get("coarse_keep_cache"):                # FAST coarse_keep_cache: no cudaFree + re-alloc here
+        torch.cuda.empty_cache()
     _sync(); t_c = time.perf_counter()
-    score, tag = (score_map_gpu_t if fast_gpu else score_map_gpu)(spec, tmpl, band_bits=band_bits)
+    score_fn = (score_map_gpu_b if _fast.ON.get("coarse_batch_rot") else score_map_gpu_t) if fast_gpu else score_map_gpu
+    score, tag = score_fn(spec, tmpl, band_bits=band_bits)
     del spec
     _sync(); t_d = time.perf_counter()
     nms_px = max(3, int(round(max(150.0, fp_m / 3) / g_c)))
@@ -826,7 +1010,7 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
                 bands_h=[round(float(b), 1) for b in bands], t_total=time.perf_counter() - t0, pool=K,
                 tol=round(tol, 4), unc=round(unc, 4), t_tmpl=t_b - t_a, t_spec=t_c - t_b, t_score=t_d - t_c,
                 n_tmpl=len(tmpl), bands_wanted=bi.get("bands_wanted"), temp_up=round(float(temp_up), 4),
-                temp_shift=round(float(temp_shift), 4), coarse_src=src)
+                temp_shift=round(float(temp_shift), 4), coarse_src=src, tmpl_overlap=job is not None)
     return cands, info
 
 

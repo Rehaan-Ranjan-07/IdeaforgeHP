@@ -13,6 +13,16 @@ may move answers (checked on the full Rajasthan 290 run):
   sweep_narrow          height sweep: only the turns next to the one the fine stage found
   tile_reanchor         tile consensus reuses the sweep winner's position and turn instead of a new precise check
 opt-in by name only, never in 'all' or 'exact':
+  coarse_keep_cache     coarse stage: skip the torch.cuda.empty_cache() between the map FFT and the scoring loop (the one
+                        after the peaks stays). Same answers; trades a little peak memory for no cudaFree / re-alloc
+  coarse_batch_rot      coarse scoring loop (area.score_map_gpu_b): the rotations of one height band go through the FFTs
+                        together (the map spectrum is read once per chunk, not once per template), inverse FFTs cropped
+                        to the valid rows, in-place elementwise tail. Same accumulation order as score_map_gpu_t; same
+                        answers up to float rounding. Chunk size follows PPT_COARSE_BATCH_MB (default 1024)
+  coarse_gpu_templates  coarse templates: shrunk frame uploaded once per band, all rotations warped with one batched
+                        grid_sample and featurised without a CPU round trip (needs coarse_gpu, plain K = 1 fingerprint).
+                        Bilinear warp like gpu_warp: scores equal up to the cv2 / grid_sample interpolation difference
+  coarse_cpu_overlap    coarse templates are built in a worker thread while the map is read / featurised (needs coarse_gpu)
   cand_fallback         when coarse rank 1 is REFUSED, ranks 2..topk get the same chain in coarse order; first pass wins
   fallback_quick_vote   with cand_fallback: a candidate first gets a quick tile vote (no height sweep); only reaching
                         --fallback-gate (default 2/9) earns the sweep and the real vote
@@ -28,9 +38,11 @@ from __future__ import annotations
 
 FLAGS = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "sweep_hill", "sweep_narrow", "tile_reanchor",
          "batch_tiles", "prefetch", "tmpl_cache", "cand_fallback", "fallback_quick_vote",
-         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile")
+         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile",
+         "coarse_keep_cache", "coarse_batch_rot", "coarse_gpu_templates", "coarse_cpu_overlap")
 EXACT = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "batch_tiles", "prefetch", "tmpl_cache")
-OPT_IN = ("cand_fallback", "fallback_quick_vote")
+OPT_IN = ("cand_fallback", "fallback_quick_vote",
+          "coarse_keep_cache", "coarse_batch_rot", "coarse_gpu_templates", "coarse_cpu_overlap")
 
 ON: dict = {k: False for k in FLAGS}
 
