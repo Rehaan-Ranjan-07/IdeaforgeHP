@@ -129,3 +129,21 @@ def test_x4_too_few_points_keeps_x3():
     assert (e, n) == (1.0, 2.0) and info["x4_accepted"] == 0
 
 
+# ------------------------------------------------------------------------------------- X3 fit keeps the inlier pairs
+def test_fit_similarity_returns_inlier_pairs_and_same_decision():
+    pytest.importorskip("cv2")
+    from low_alt.locate import _fit_similarity
+    rs = np.random.RandomState(3)
+    pq = rs.uniform(0, 320, (120, 2))
+    th, sc, t = math.radians(5), 1.05, np.array([40.0, 60.0])
+    R = sc * np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+    ps = pq @ R.T + t + rs.normal(0, 0.5, pq.shape)
+    ps[:30] += rs.uniform(-200, 200, (30, 2))                                  # outliers
+    x3 = json.load(open(os.path.join(CODE, "low_alt", "constants.json")))["x3"]
+    fit = _fit_similarity(pq, ps, None, (320, 320), (512, 512), x3)
+    assert "centre_px" in fit and fit["inliers"] >= 80
+    ipq, ips = fit["_inl"]
+    assert len(ipq) == len(ips) == fit["inliers"]
+    assert np.abs(ips - (ipq @ R.T + t)).max() < 4.0 * 1.5                     # they are the inliers (within the 4 px threshold)
+
+
