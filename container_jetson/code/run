@@ -12,17 +12,42 @@
        RESULT,<filename>,no_match,,,
    lat/lon is the UAV position (WGS84).
 
+A row still running after GEOLOC_HARD_LIMIT_S (default 30 s) is stopped (SIGALRM) and answers no_match; the loop goes on
+with the next row. 0 disables.
+
 Only lines starting with RESULT, count; log to stderr. All folders except /tmp are read-only.
 Folders can be overridden for local tests: GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR, GEOLOC_PREPROCESS_DIR, GEOLOC_IMAGES_DIR.
 """
 import csv
+import gc
 import os
+import signal
 import sys
 
 MAP = os.environ.get("GEOLOC_MAP_DIR", "/data/map")
 MODELS = os.environ.get("GEOLOC_MODELS_DIR", "/data/models")
 PREPROCESS = os.environ.get("GEOLOC_PREPROCESS_DIR", "/data/preprocess")
 IMAGES = os.environ.get("GEOLOC_IMAGES_DIR", "/data/dataset/images")
+HARD_LIMIT_S = float(os.environ.get("GEOLOC_HARD_LIMIT_S", "30"))   # per-row hard stop; 0 disables
+
+
+class RowTimeout(BaseException):
+    """Raised by the hard stopper. BaseException so a pipeline's `except Exception` cannot swallow it."""
+
+
+def _on_alarm(signum, frame):
+    raise RowTimeout()
+
+
+def _cleanup_after_timeout():
+    """Best-effort: free what the aborted frame left behind so the next row starts clean."""
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def load():
@@ -44,6 +69,8 @@ def main():
     if sys.argv[1:] != ["serve"]:
         sys.exit("usage: run serve")
     state = load()
+    if HARD_LIMIT_S > 0:
+        signal.signal(signal.SIGALRM, _on_alarm)
     print("READY", flush=True)
     header = next(csv.reader([sys.stdin.readline()]))
     for line in iter(sys.stdin.readline, ""):
@@ -55,7 +82,17 @@ def main():
             print(f"row without a filename, skipped: {line.strip()[:200]!r}", file=sys.stderr, flush=True)
             continue
         try:
-            fix = localize_one(f"{IMAGES}/{name}", meta, state)
+            if HARD_LIMIT_S > 0:
+                signal.setitimer(signal.ITIMER_REAL, HARD_LIMIT_S)
+            try:
+                fix = localize_one(f"{IMAGES}/{name}", meta, state)
+            finally:
+                if HARD_LIMIT_S > 0:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+        except RowTimeout:
+            print(f"{name}: hard stop after {HARD_LIMIT_S:g} s -> no_match", file=sys.stderr, flush=True)
+            _cleanup_after_timeout()
+            fix = None
         except Exception as e:  # one bad image must not end the run
             print(f"{name}: {e!r}", file=sys.stderr, flush=True)
             fix = None
