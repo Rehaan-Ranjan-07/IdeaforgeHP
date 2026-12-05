@@ -137,8 +137,8 @@ def _versions():
     return out, err
 
 
-def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BASE_RES, build_coarse=True) -> dict:
-    """Prepare every map in map_dir into <out_dir>/high_alt/ (coarse_feat/ too when build_coarse); returns the manifest.
+def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BASE_RES, build_coarse=False) -> dict:
+    """Prepare every map in map_dir into <out_dir>/high_alt/ (coarse_feat/ only when build_coarse=True; default False); returns the manifest.
     RuntimeError / cache.CacheError on failure; a failure of the coarse features alone is a WARNING (manifest coarse_feat None)."""
     t_all = time.perf_counter()
     map_dir, out_dir = Path(map_dir), Path(out_dir)

@@ -63,7 +63,7 @@ def main():
     # high_alt
     try:
         from high_alt.map_prep import prepare
-        man = prepare.run(MAP, OUT, log=log)
+        man = prepare.run(MAP, OUT, log=log, build_coarse=False)
     except BaseException as e:
         log_failure("high_alt map preprocessing", t0)
         if isinstance(e, KeyboardInterrupt):
