@@ -31,6 +31,20 @@ def log(msg):
     print(f"[altitude_router] {msg}", file=sys.stderr, flush=True)
 
 
+def release_gpu_cache():
+    """After every frame: hand PyTorch's cached-but-unused GPU blocks back (router 1.2.0). On the Orin the GPU shares the 16 GB with the
+    CPU and the allocator keeps what a frame's peak needed; measured on the Jetson: 14.3 GB in use, 1.3 GB free, two OOM kills (23:25, 23:49).
+    GEOLOC_EMPTY_CACHE=0 turns it off. Nothing happens when torch is not loaded or there is no CUDA. Never changes an answer."""
+    if os.environ.get("GEOLOC_EMPTY_CACHE", "1") == "0" or "torch" not in sys.modules:
+        return
+    try:
+        torch = sys.modules["torch"]
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001  (a memory courtesy must never fail a frame)
+        pass
+
+
 def route(meta, split_m=ALT_SPLIT_M, fallback=FALLBACK):
     """Return "high" or "low" for one metadata row (dict of strings or numbers)."""
     try:
@@ -90,7 +104,10 @@ class AltitudeRouter:
         which = self.route(meta)
         self.counts[which] += 1
         log(f"{meta.get('filename', image_path)}: alt={meta.get('alt')} -> {which}")
-        return self.pipelines[which].localize_one(image_path, meta, self.states[which])
+        try:
+            return self.pipelines[which].localize_one(image_path, meta, self.states[which])
+        finally:
+            release_gpu_cache()
 
 
 def split_dataset(dataset_dir, out_dir, split_m=ALT_SPLIT_M, fallback=FALLBACK):
