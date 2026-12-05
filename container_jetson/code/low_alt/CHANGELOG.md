@@ -3,6 +3,13 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## router 1.1.0 (2026-12-05): altitude split 500 m -> 750 m
+
+`altitude_router.ALT_SPLIT_M` default 750 (env `GEOLOC_ALT_SPLIT_M` still overrides): the low-altitude pipeline (F'', with B) now answers frames below 750 m, the
+high-altitude one from 750 m. On the 500-frame Pokaran set that moves the frames of 500-750 m (80) from high_alt to low_alt. Not measured yet: F'' on
+those frames in this port (the Drive's own F'' runs scored all 500 frames through D + B, and B's index has the 1280 m level a 750 m frame needs).
+The 500 m switch inside the finalised preprocessing (Restormer / MaDCoW order) is unrelated and unchanged.
+
 ## 2.1.0 (2026-12-05): B's back-end and E0 (F'' complete)
 
 Answers change: frames D does not answer can now be answered by B, and frames where D and B disagree by more than 2 sigma are refused (F'' E0,
