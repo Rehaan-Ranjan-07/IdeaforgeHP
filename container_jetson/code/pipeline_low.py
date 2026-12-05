@@ -63,10 +63,11 @@ def localize_one(image_path, meta, state):
     secs = time.monotonic() - t0
     last = getattr(state, "last", None) or {}
     reason = last.get("reason", "rule declined" if fix is None else "")
+    e0 = f" | e0 {last['e0']}" if last.get("e0") else ""
     st = last.get("cfog_stats") or {}
     split = " ".join(f"{k} {v:.2f}" for k, v in (last.get("seconds") or {}).items() if isinstance(v, (int, float)))
     cf = (f" | cfog windows {st.get('n_win', 0)} read {st.get('t_read', 0.0):.2f} s gpu {st.get('t_gpu', 0.0):.2f} s "
           f"[{st.get('src', '')}]") if st else ""
     _log(f"{name}: {'match p=%.3f' % fix.confidence if fix is not None else 'no_match (' + reason + ')'} in {secs:.1f} s"
-         + ("  OVER BUDGET (> 30 s counts as no_match)" if secs > 30.0 else "") + (f" | s: {split}" if split else "") + cf)
+         + ("  OVER BUDGET (> 30 s counts as no_match)" if secs > 30.0 else "") + (f" | s: {split}" if split else "") + e0 + cf)
     return None if fix is None else (fix.lat, fix.lon, fix.confidence)
