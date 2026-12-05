@@ -164,6 +164,7 @@ class Localizer:
         self.rr = C.Reranker(self.srcs, margin=c["cfog_margin"], scale=c["cfog_scale"], device=self.device,
                              read_workers=c["read_workers"], oversample=c["oversample"], ladder=lad, ladder_mode=lad_mode)
 
+        self._check_manifest(pre, f2)
         # tile banks (one per retrieval model, same ladder), whitened once with the transforms learned in preprocessing
         main = _load_levels(os.path.join(pre, "samf", "tiles"))
         second = _load_levels(os.path.join(pre, "cfga", "tiles"))
@@ -197,6 +198,11 @@ class Localizer:
         self._preload()
         if os.environ.get("GEOLOC_WARMUP", "1") != "0":
             self._warmup()
+        self.b = None
+        self._b_args = (pre, models, f2)
+        self._b_state = "idle" if (f2.get("b") or {}).get("on") else "off"
+        if self._b_state == "idle" and f2["b"].get("start", "lazy") == "eager":
+            self._b_boot()                                          # start-up work before READY (untimed)
         return self
 
     @staticmethod
@@ -246,6 +252,102 @@ class Localizer:
             except Exception as e:  # noqa: BLE001
                 _log(f"preload reader threads skipped: {type(e).__name__}: {e}")
         _log(f"preloaded {', '.join(done) or 'nothing'} in {time.perf_counter() - t0:.1f} s")
+
+    def _start_b(self, pre, models, f2):
+        """B's back-end worker (F'', 2.1.0), or None: off in legacy mode, no B index in <preprocess>/low_alt/B, or it failed to start
+        (the frames then get D's answer alone). B's two tile indexes come from the Drive assets (assets/<site>/B/idx_d1, idx_cfga)."""
+        bc = f2.get("b") or {}
+        if not bc.get("on"):
+            return None
+        try:
+            from .b_client import BClient
+            bdir = os.path.join(pre, bc["index_subdir"])
+            i1, i2 = os.path.join(bdir, "idx_d1"), os.path.join(bdir, "idx_cfga")
+            if not (os.path.isdir(i1) and os.path.isdir(i2)):
+                _log(f"B back-end off: no tile indexes in {bdir} (idx_d1, idx_cfga)")
+                return None
+            cfg = dict(samf_ckpt=os.path.join(models, "samf_d1", "D1bestmodel.pth"), index_dir=i1, radius_m=float(self.c["radius_m"]),
+                       device="cuda", batch=64, whiten_dim=1024, whiten_sample=40000, time_budget_s=float(bc["budget_s"]), block_grid=5,
+                       derived_eps=1.0 / 3.0, log_all_crops=False, max_checks=50, pool_mult=1.0, check_margin_frac=0.4,
+                       check_rot_range=12.0, check_scale_range=0.12, check_tol_px=3.0, check_search="climb",
+                       retrieval_models=["d1", "configa"], fusion="avgraw", configa_ckpt=os.path.join(models, "configA", "ckpt_best.pth"),
+                       index_configa=i2, prep_mode="madcow", restormer_ckpt=os.path.join(models, "thermal", "restormer_thermal_merged.pth"),
+                       wallis=True, budget_after_prep=True)
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix="b_cfg_", suffix=".json", dir=config.SCRATCH)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(cfg, fh)
+            t0 = time.perf_counter()
+            b = BClient(path, sorted(self.maps))
+            _log(f"B back-end ready in {time.perf_counter() - t0:.0f} s (overlap {'on' if bc['overlap'] else 'off'})")
+            return b
+        except Exception as e:  # noqa: BLE001
+            _log(f"B back-end off ({type(e).__name__}: {e}); D answers alone")
+            return None
+
+    def _b_boot(self):
+        """Start B's worker (blocks until it is ready or has failed). eager: from load(); lazy: from a background thread."""
+        self._b_state = "starting"
+        b = self._start_b(*self._b_args)
+        self.b = b
+        self._b_state = "ready" if b is not None else "off"
+
+    def _b_client(self):
+        """B's client if it is ready, else None (never blocks). Lazy start (2.1.1, `b.start` in f2.json / GEOLOC_B_START): the worker
+        is started in the background by the first LOW-altitude frame, so a run of high-altitude frames never loads it (its two tile
+        indexes and CUDA context cost memory the high-altitude pipeline needs). Until it is ready, frames are answered by D alone."""
+        b = getattr(self, "b", None)
+        if b is not None:
+            return None if b.dead else b
+        if getattr(self, "_b_state", "off") == "idle":
+            import threading
+            self._b_state = "starting"
+            _log("B back-end: starting in the background (first low-altitude frame); frames use D alone until it is ready")
+            threading.Thread(target=self._b_boot, name="b_boot", daemon=True).start()
+        return None
+
+    def _b_request(self, m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn):
+        return dict(alt=float(m["alt"]), cam_fx=float(m["cam_fx"]), grey_match=(np.clip(grey_m, 0, 1) * 255 + 0.5).astype("uint8"),
+                    mask=np.asarray(mask, bool), gsd_m=float(bg), offset_e_m=float(off_e), offset_n_m=float(off_n),
+                    footprint_m=float(foot), search_e=float(Pe), search_n=float(Pn),
+                    q={"d1": np.stack([self.banks[0]["qemb"], self.banks[0]["qinv"]]).astype(np.float32),
+                       "configa": np.stack([self.banks[1]["qemb"], self.banks[1]["qinv"]]).astype(np.float32)})
+
+    def _b_collect(self, req, sent, t_start, limit, trace):
+        """B's reply for this frame (submitted early when overlapped, else now with what is left of the time), or None."""
+        b = getattr(self, "b", None)
+        if b is None or b.dead or req is None:
+            return None
+        bc = self.f2["b"]
+        ts = time.perf_counter()
+        if not sent:
+            left = limit - (ts - t_start)
+            budget = min(float(bc["budget_s"]), left - 4.0 - float(bc["safety_s"]))      # ~4 s for B's shortlist + CFOG order
+            if budget < float(bc["min_budget_s"]):
+                trace["b_skipped"] = f"{left:.1f} s left"
+                return None
+            req["budget_s"] = budget
+            if not b.submit(req):
+                return None
+        rep = b.collect(limit - (time.perf_counter() - t_start))
+        trace.setdefault("seconds", {})["b_wait"] = time.perf_counter() - ts
+        if rep is None:
+            trace["b_skipped"] = "no reply in time"
+        else:
+            trace["b"] = {k: v for k, v in rep.items() if k != "trace"}
+        return rep
+
+    @staticmethod
+    def _check_manifest(pre, f2):
+        """The tile banks must come from the SAMF this process loads (2.0.0: D1 or the paper's; a 1.x manifest means the paper's)."""
+        path = os.path.join(pre, "map_manifest.json")
+        if not os.path.exists(path):
+            return
+        built = (json.load(open(path)).get("retrieval") or {}).get("samf", "paper")
+        want = "d1" if f2["samf"] == "d1" else "paper"
+        if built != want:
+            raise RuntimeError(f"tile banks in {pre} were built with the {built} SAMF but this run loads the {want} one "
+                               f"(GEOLOC_LOW_MODE={f2['mode']}): run code/preprocess again, or set GEOLOC_LOW_MODE to match")
 
     def _warmup(self):
         """Run every network once on dummy data of production shapes so the first frame skips CUDA/cuDNN/cuFFT init and pool growth."""
@@ -355,6 +457,13 @@ class Localizer:
         T = float(self.lv_foot[k])
         pe, pn = S.to_utm(centre[0], centre[1], self.crs)
         Pe, Pn = pe + off_e, pn + off_n                                     # search circle centre on the tile grid
+        b_req = b_sent = None
+        b_cli = self._b_client()
+        if b_cli is not None:
+            b_req = self._b_request(m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn)
+            if self.f2["b"]["overlap"]:                                     # B works while D votes, reranks and matches
+                b_req["budget_s"] = float(self.f2["b"]["budget_s"])
+                b_sent = b_cli.submit(b_req)
         grey_cfog = S.flatfield(grey_m, mask, c["flatfield"]) if c["flatfield"] > 0 else grey_m
         Hm, Wm = grey.shape[0] * bg, grey.shape[1] * bg
         K_SQ, K_VOTE = c["k_sq"], c["k_vote"]
