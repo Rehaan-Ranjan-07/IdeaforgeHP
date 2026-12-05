@@ -138,3 +138,16 @@ class SamfEmbedder:
     def tiles01(self, greys):
         """float32 [0, 1] grey tiles, 256 x 256 -> (n, 8192). No contrast boost: training applies it to thermal only."""
         return self.tiles([(np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8) for g in greys])
+
+
+# ---- 1.3.0: SAMF-D1 retriever switch (retriever.py; GEOLOC_SAMF_IMPL=d1 or speed.json "retriever": "d1") ------------------------
+# Unset = the paper's SAMF exactly as above. With d1 the class below replaces SamfEmbedder for every importer (serve, preprocessing's
+# q02_tiles, uav_query): same 8192-d interface, DINOv2 backbone at 252 px; tile cutting at 256 px, contrast, whitening unchanged.
+from . import retriever as _retriever
+
+if _retriever.impl() == "d1":
+    from .samf_d1_embed import SamfD1Embedder as _D1
+
+    class SamfEmbedder(_D1):                                    # noqa: F811
+        def __init__(self, models_dir=None, device=None, contrast=3.0):
+            super().__init__(ckpt=_retriever.d1_ckpt(), d1_dir=_retriever.d1_dir(), device=device, contrast=contrast)

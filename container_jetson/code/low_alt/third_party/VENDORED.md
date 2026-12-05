@@ -40,6 +40,16 @@ them.
 Weights: `models/samf_best_model.pth` (sha256 61c7d1c3e0be47f7…), the team's
 Thermal-UAV-Paired checkpoint, the same file as the mid-eval submission.
 
+## samf_d1/ — SAMF-D1 (DINOv2 backbone), low_alt 1.3.0
+
+Copied verbatim (line endings normalised to LF) from the 4 Dec 2026 low-altitude Drive bundle, `d1_embedder/samf_dinov2/`
+(`parser.py` and `model/`; the bundle's `train.py`, `test.py`, datasets and other training / evaluation files are not vendored)
+and `d1_embedder/dinov2-base/config.json` (the backbone is built from this config; every weight comes from the checkpoint
+`<models>/low_alt/d1/D1bestmodel.pth`). The package is the team's SAMF work with a DINOv2-B/14 backbone. Of the 19 python files, 17
+are identical to `samf/model/` above; `model/network.py` and `model/aggregation.py` differ. Both packages are called `model`,
+so one process can import only one of them: `retriever.py` / `samf_embed.py` choose (default: the Swin SAMF above). The embedder
+wrapper is `low_alt/samf_d1_embed.py` (ported from the bundle's `samf_d1_embed.py`; not vendored, edited for these paths).
+
 ## newprep/ — the "newpreprocessing" folder (PREP v2), copied verbatim
 
 Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files; changes go in `geoloc/prep_v2.py`.

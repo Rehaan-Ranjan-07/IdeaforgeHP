@@ -20,6 +20,8 @@ import cv2
 import numpy as np
 
 from . import config
+from . import e2 as E2
+from . import retriever as RT
 from . import serve_support as S
 from .rule import Rule
 
@@ -151,14 +153,14 @@ class Localizer:
                              read_workers=c["read_workers"], oversample=c["oversample"], ladder=lad, ladder_mode=lad_mode)
 
         # tile banks (one per retrieval model, same ladder), whitened once with the transforms learned in preprocessing
-        main = _load_levels(os.path.join(pre, "samf", "tiles"))
+        main = _load_levels(os.path.join(pre, RT.bank_dir(), "tiles"))
         second = _load_levels(os.path.join(pre, "cfga", "tiles"))
         self.lv_foot = np.array([float(L["footprint_m"]) for L in main])
         if not np.allclose([float(L["footprint_m"]) for L in second], self.lv_foot):
-            raise RuntimeError("SAMF and Config A tile banks have different ladders")
+            raise RuntimeError(f"{RT.impl()} and Config A tile banks have different ladders")
         self.banks = []
         for name, levels, prefix, model in (
-                ("primary", main, c["whiten"]["prefix_primary"], SamfEmbedder(os.path.join(models, "samf"), contrast=float(os.environ.get("GEOLOC_SAMF_CONTRAST", c.get("samf_contrast", 3.0))))),
+                ("primary", main, RT.whiten_prefix(c), SamfEmbedder(os.path.join(models, "samf"), contrast=float(os.environ.get("GEOLOC_SAMF_CONTRAST", c.get("samf_contrast", 3.0))))),
                 ("second", second, c["whiten"]["prefix_second"], ConfigADinov2Embedder(models, checkpoint_path=os.environ["GEOLOC_CONFIGA_CKPT"]))):
             B = dict(name=name, model=model, emb=[L["emb"] for L in levels], xy=[L["utm"] for L in levels], whiten=[None] * len(levels))
             n_fit = 0
@@ -177,9 +179,11 @@ class Localizer:
             _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw")
             self.banks.append(B)
         self.matcher = matchers.load(c["x3"]["matcher"], device=self.device)
+        self.e2 = E2.settings()                                              # 1.3.0: off unless speed.json "e2" / env set it
         self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
         _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
-             f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
+             f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m), retriever {RT.impl()}, "
+             f"E2 {'on: ' + str(self.e2) if self.e2['extra'] else 'off'}")
         self._preload()
         if os.environ.get("GEOLOC_WARMUP", "1") != "0":
             self._warmup()
@@ -437,7 +441,8 @@ class Localizer:
         else:
             qx, mx, g = q8, mask, bg
         sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
-        valid_fits, reasons = [], []
+        valid_fits, reasons, n_main = [], [], 0
+        e2c = self.e2
         x3_list = s1[:x3c["n_cands"]]
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
@@ -458,6 +463,7 @@ class Localizer:
                 grey_s, _cov = C.read_box(self.srcs, *box(cd), sw, sh)
             s = np.zeros((sh, sw, 3), np.uint8) if grey_s is None else cv2.cvtColor((grey_s * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
             res = self.matcher.match(qx, s, mx)
+            n_main += 1
             pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
             ps = np.asarray(res["pts_s"], np.float64).reshape(-1, 2)
             fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
@@ -466,6 +472,33 @@ class Localizer:
                 valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n))
             else:
                 reasons.append(fit["reason"])
+            if E2.stop_after(e2c, fit):                                      # call-saving knob es (off by default)
+                if futs is not None:
+                    for f_ in futs[kk + 1:]:
+                        f_.cancel()
+                break
+
+        # E2 (1.3.0, off by default): no valid fit among CFOG's top places and a low frame -> also match the top places of every
+        # retrieval list (the bundle's eval/x3_rerank.py "LOWALT E2"; same validity test, most inliers wins)
+        def probe(j, src, ce, cn):                                           # one E2 place: read, match, fit (same as the loop above)
+            grey_s, _cov = C.read_box(self.srcs, *box(dict(centre_e=ce, centre_n=cn)), sw, sh)
+            s = np.zeros((sh, sw, 3), np.uint8) if grey_s is None else cv2.cvtColor((grey_s * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
+            res = self.matcher.match(qx, s, mx)
+            pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
+            ps = np.asarray(res["pts_s"], np.float64).reshape(-1, 2)
+            fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
+            out = dict(inliers=int(fit.get("inliers", 0)), valid="centre_px" in fit)
+            if out["valid"]:
+                we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
+                out.update(e=we - off_e, n=wn - off_n, matches=fit["matches"])
+            return out
+
+        extra_fits, extra_log, n_extra, t_extra, timed_out = E2.run_extras(
+            e2c, sources, x3_list, T, m["alt"], x1["psr"], bool(valid_fits), n_main, probe,
+            out_of_time=lambda: time.perf_counter() - t_start > limit, rank0=len(x3_list))
+        valid_fits += extra_fits
+        if timed_out:
+            trace["reason"] = "time budget inside X3 extras"
         valid_fits.sort(key=lambda d: -d["inliers"])
         if valid_fits:
             win = valid_fits[0]
@@ -479,7 +512,8 @@ class Localizer:
             x3 = dict(winner_src=x1["winner_src"], winner_src_rank=0, x3_valid=False, x3_inliers=0, x3_inlier_ratio=0.0,
                       x3_agree_cfog1=True, x3_runner_ratio=0.0)
         trace["seconds"]["x3"] = time.perf_counter() - ts
-        trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons)
+        trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons,
+                     x3_calls=dict(main=n_main, extra=n_extra, extra_seconds=round(t_extra, 4), extra_fits=extra_log))
 
         # frozen answer rule, then WGS84
         sig = Rule.signals(x1, x3, S.texture(image_path))

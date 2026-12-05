@@ -3,6 +3,33 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 1.3.0 (2026-12-05): SAMF-D1 retriever and E2 candidates from the 4 Dec 2026 low-altitude bundle (both opt-in)
+
+Answers with the shipped settings: **unchanged** (`speed.json`: `retriever` "samf", `e2.extra` 0; every new knob is off, nothing
+else in the pipeline moved). `constants.json` and `rule/` are untouched. Source: the Drive bundle "P1 pipeline D + experiment 2 (E2)"
+(4 Dec 2026): `d1_embedder/`, `code/eval/x3_rerank.py` (E2), `code/eval/q04_vote_cfog.py` (saved lists), `code_policy_patched/`
+(call-saving knobs). The rest of that bundle's `geoloc/` is the p1_pipeline code this package already is; its `cfog.py` is older
+(no optional FFT sizes) and was not ported. The research-only switches (`GEOLOC_ONLY_BELOW`, `GEOLOC_LOWALT_KSPLIT`,
+`GEOLOC_X3_LOGALL` prune-study logging) were not ported.
+
+- `retriever.py` (new): `speed.json` `retriever` ("samf" default | "d1"), env `GEOLOC_SAMF_IMPL` overrides. SAMF-D1 = the same
+  8192-d interface with a DINOv2-B/14 backbone at 252 px; it REPLACES SAMF (both vendor packages are called `model`). A D1 query
+  against a SAMF bank would not fail (same dimension), only be wrong, so the D1 bank is `<preprocess>/low_alt/d1/tiles`, its
+  whitening prefix is `d1`, its checkpoint `<models>/low_alt/d1/D1bestmodel.pth` (`GEOLOC_D1_CKPT`); serve and preprocessing read
+  the same setting (`preprocess.env_for` passes it on). `map_manifest.json` records `retriever`.
+- `samf_d1_embed.py` (new, from the bundle's `d1_embedder/samf_d1_embed.py`) + `third_party/samf_d1/` (the bundle's `samf_dinov2/`
+  network code, verbatim, and `dinov2-base/config.json`); `samf_embed.py` rebinds `SamfEmbedder` when the retriever is d1 (so
+  serve, `mapprep/q02_tiles.py` and `uav_query` all follow). Differences from the bundle: paths from `retriever.py` (no `E:\\`),
+  `torch.inference_mode()` in the forward instead of a process-wide `set_grad_enabled(False)`, `GEOLOC_DUMMY_WEIGHTS=1` smoke test.
+- `e2.py` (new) + `locate.py`: E2. Below `e2.extra_max_alt_m` (250 m, metadata altitude), when none of CFOG's top 10 gives a valid
+  matcher fit, also match the top `e2.extra` places of every retrieval list (round-robin by rank, a place within 0.5 tile of one
+  already checked skipped); same validity test, most inliers wins (bundle: Dahisar all 500 0.738 -> 0.771, Pokaran 0.713 -> 0.715,
+  frozen rule, 5 km moved starts). Knobs `es`, `extra_floor`, `cap`, `gate_psr` as in the bundle's policy patch. The trace gets
+  `x3_calls` (matcher calls, extra seconds, the extra fits).
+- Tests: `tests/low_alt/test_e2.py` (13, pure logic and the E2 loop with a fake matcher, no GPU), `tests/jetson/d1_smoke.py` (device).
+- Checked: unit tests; on the Orin Nano see the PR description. NOT checked: SAMF-D1 and E2 on the real weights through
+  `Localizer` (needs the low_alt models), and whether the bundle's tile banks fit this package's grid.
+
 ## 1.2.0 (2026-12-05): precomputed map ladder for the CFOG rerank (opt-in), uncompressed pyramid, first-frame loads at start-up
 
 Answers with the shipped settings: **unchanged** (`speed.json` `ladder.use = "off"`; the uncompressed pyramid holds the

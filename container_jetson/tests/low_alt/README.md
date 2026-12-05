@@ -7,4 +7,5 @@ for the synthetic texture. CPU only, no model weights needed (~15 s).
 
 | file | tests |
 |---|---|
+| `test_e2.py` | 1.3.0: E2 candidate order and skips, the call-saving knobs, settings precedence, the SAMF / SAMF-D1 switch (`retriever.py`) |
 | `test_ladder.py` | map ladder: levels and snapping, crop = `compose_box`, Reranker off / grey / cfog, `Localizer._ladder` / `_preload`, `preprocess._ladder` |

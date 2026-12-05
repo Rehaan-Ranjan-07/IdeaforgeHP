@@ -9,6 +9,7 @@ Writes under <preprocess>/low_alt/ (whole-map tiling):
 
     pyramid/*.tif          shrunk copies of the map (x2 ... x64)                       mapprep/q00_pyramid.py
     samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   mapprep/q02_tiles.py --whole-map
+                           (retriever d1, 1.3.0: d1/tiles/ with SAMF-D1 embeddings instead; see retriever.py)
     cfga/tiles/L*.npz      the same tiles embedded with Config A                        mapprep/q02_tiles.py --whole-map
     whiten/*.npz           PCA whitening from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
     ladder/                the CFOG rerank's map ladder: grey levels (+ precomputed CFOG levels)   ladder.py (1.2.0)
@@ -24,6 +25,7 @@ import sys
 import time
 
 from . import config, versions
+from . import retriever as RT
 from . import serve_support as S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,6 +56,7 @@ def env_for(out_dir):
         "GEOLOC_PYR_COMPRESS": str(_speed().get("pyramid_compress", "deflate"))})
     # Folder overrides survive the GEOLOC_* strip (resolved) so children's low_alt.config names the same folders; other GEOLOC_* switches stay stripped.
     e.update({"GEOLOC_MAP_DIR": config.MAP, "GEOLOC_MODELS_DIR": config.MODELS_ROOT, "GEOLOC_PREPROCESS_DIR": config.PREPROCESS_ROOT})
+    e.update(RT.child_env())                      # 1.3.0: the children embed with the same retriever (samf / d1) as serve
     return e
 
 
@@ -84,18 +87,20 @@ def run(log, log_path):
     log(f"low_alt preprocess start: {len(maps)} map file(s), {sum(os.path.getsize(m) for m in maps) / 2**30:.1f} GB, "
         f"map {config.MAP}, models {config.MODELS}, out {PRE}")
     secs = {}
-    secs["pyramid"] = step("pyramid", [py, "q00_pyramid.py"], os.path.join(PRE, "samf"), log, log_path)
-    secs["tiles_samf"] = step("tiles SAMF", [py, "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, "samf"), log, log_path)
+    bank = RT.bank_dir()                          # "samf" (default) or "d1"
+    log(f"low_alt retriever: {RT.impl()} (primary tile bank in {bank}/)")
+    secs["pyramid"] = step("pyramid", [py, "q00_pyramid.py"], os.path.join(PRE, bank), log, log_path)
+    secs["tiles_" + bank] = step("tiles " + bank.upper(), [py, "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, bank), log, log_path)
     secs["tiles_cfga"] = step("tiles Config A", [py, "run_with_configA.py", "q02_tiles.py", *TILE_FLAGS], os.path.join(PRE, "cfga"),
                               log, log_path)
-    secs["whiten"] = step("whitening", [py, "learn_whiten.py", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
+    secs["whiten"] = step("whitening", [py, "learn_whiten.py", "--tiles", RT.whiten_prefix(_constants()), os.path.join(PRE, bank, "tiles"),
                                         "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
                           os.path.join(PRE, "whiten"), log, log_path)
     ladder_info = _ladder(maps, log, secs)
-    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "ladder")}
+    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", bank, "cfga", "whiten", "ladder")}
     man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
-               seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))),
-               ladder=ladder_info, versions=versions())
+               seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, bank, "tiles"))),
+               retriever=RT.impl(), ladder=ladder_info, versions=versions())
     with open(os.path.join(PRE, "map_manifest.json"), "w") as fh:
         json.dump(man, fh, indent=1)
     log(f"low_alt preprocess done: {man['total_bytes'] / 2**30:.2f} GB, {sum(secs.values()) / 60:.1f} min")
