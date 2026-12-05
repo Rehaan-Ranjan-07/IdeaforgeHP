@@ -459,6 +459,7 @@ class Localizer:
         sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
         valid_fits, reasons = [], []
         x3_list = s1[:x3c["n_cands"]]
+        es = int(self.f2["x3_early_stop_inliers"] or 0)
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
         futs = None
@@ -483,7 +484,13 @@ class Localizer:
             fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
             if "centre_px" in fit:
                 we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
-                valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n))
+                valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n,
+                                       _inl=fit["_inl"], _crop=(ce, cn, sw, sh)))
+                if es and fit["inliers"] >= es:                             # F'': first valid fit with enough inliers ends X3
+                    if futs is not None:
+                        for f_ in futs[kk + 1:]:
+                            f_.cancel()
+                    break
             else:
                 reasons.append(fit["reason"])
         valid_fits.sort(key=lambda d: -d["inliers"])
