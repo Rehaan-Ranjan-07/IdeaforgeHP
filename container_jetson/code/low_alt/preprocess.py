@@ -54,7 +54,14 @@ def env_for(out_dir):
         "GEOLOC_PYR_COMPRESS": str(_speed().get("pyramid_compress", "deflate"))})
     # Folder overrides survive the GEOLOC_* strip (resolved) so children's low_alt.config names the same folders; other GEOLOC_* switches stay stripped.
     e.update({"GEOLOC_MAP_DIR": config.MAP, "GEOLOC_MODELS_DIR": config.MODELS_ROOT, "GEOLOC_PREPROCESS_DIR": config.PREPROCESS_ROOT})
+    if _samf_impl() == "d1":                      # 2.0.0: the tile banks and whitening are built with the SAMF serve will load
+        e["GEOLOC_SAMF_IMPL"] = "d1"
     return e
+
+
+def _samf_impl():
+    from .f2 import settings
+    return "d1" if settings()["samf"] == "d1" else "paper"
 
 
 def step(label, cmd, out_dir, log, log_path):
