@@ -324,3 +324,61 @@ def test_vendored_b_backend_imports_are_complete():
     assert set(eval(r.stdout.split("ok", 1)[1].strip())) <= {"cv2", "cython_runtime", "numpy", "torch", "torchgen", "typing_extensions"}, r.stdout
 
 
+# ------------------------------------------------------------------------------------- lazy B start (2.1.1)
+def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    assert F2.settings()["b"]["start"] == "lazy"
+    monkeypatch.setenv("GEOLOC_B_START", "eager")
+    assert F2.settings()["b"]["start"] == "eager"
+    monkeypatch.setenv("GEOLOC_B_START", "soon")
+    with pytest.raises(ValueError):
+        F2.settings()
+    monkeypatch.delenv("GEOLOC_B_START")
+
+    started = []
+
+    class FakeClient:
+        dead = False
+
+    def fake_start(self, pre, models, f2):
+        started.append(time.monotonic())
+        time.sleep(0.4)                                                        # the worker's start-up
+        return FakeClient()
+
+    monkeypatch.setattr(Localizer, "_start_b", fake_start)
+    loc = Localizer.__new__(Localizer)
+    loc.b, loc._b_args, loc._b_state = None, (None, None, F2.settings()), "idle"
+    time.sleep(0.2)
+    assert not started and loc.b is None                                       # a run of high-altitude frames never calls _b_client
+    t0 = time.monotonic()
+    assert loc._b_client() is None                                             # the first low frame: does not wait, D answers alone
+    assert time.monotonic() - t0 < 0.2 and loc._b_state == "starting"
+    assert loc._b_client() is None and len(started) == 1                       # still starting: no second worker
+    for _ in range(50):
+        if loc._b_state == "ready":
+            break
+        time.sleep(0.05)
+    assert loc._b_state == "ready" and isinstance(loc._b_client(), FakeClient) and len(started) == 1
+    off = Localizer.__new__(Localizer)
+    off.b, off._b_args, off._b_state = None, (None, None, F2.settings()), "off"
+    assert off._b_client() is None and len(started) == 1                       # B off (legacy / GEOLOC_LOW_B=0): never starts
+
+
+def test_b_start_failure_leaves_d_alone(monkeypatch):
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: None)
+    loc = Localizer.__new__(Localizer)
+    loc.b, loc._b_args, loc._b_state = None, (None, None, F2.settings()), "idle"
+    assert loc._b_client() is None
+    for _ in range(50):
+        if loc._b_state == "off":
+            break
+        time.sleep(0.05)
+    assert loc._b_state == "off" and loc._b_client() is None
+
+
