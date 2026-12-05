@@ -193,8 +193,26 @@ def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
     Stretched over the 1st-99th percentile of existing pixels; outside the map or no-data stays 0 (no gradients).
     Returns (grey, covered mask), or (None, None) when under min_cov of the box has data.
     Scenes are tried in order and the first with data at a pixel wins, matching q02_tiles.py.
+
+    low_alt 1.2.0: split into compose_box (the raw area means) and stretch_box (the stretch), so the precomputed map ladder
+    (ladder.py) builds and stretches the same way. Same numbers as 1.1.0.
     """
-    import cv2
+    out, cov = compose_box(srcs, e0, n0, e1, n1, w, h, oversample)
+    return stretch_box(out, cov, min_cov)
+
+
+def stretch_box(out, cov, min_cov=0.05):
+    """read_box's stretch of a composed box: (grey in [0, 1], cov) or (None, None) below min_cov coverage."""
+    if cov.mean() < min_cov:
+        return None, None
+    lo, hi = np.percentile(out[cov], (1, 99))
+    g = np.clip((out - lo) / max(hi - lo, 1e-6), 0, 1).astype(np.float32)
+    g[~cov] = 0.0
+    return g, cov
+
+
+def compose_box(srcs, e0, n0, e1, n1, w, h, oversample=2.0):
+    """The raw part of read_box: (area means float32 (h, w), covered mask), first scene with data wins, 0 elsewhere."""
     from rasterio.windows import Window, from_bounds
     from rasterio.enums import Resampling
     gx, gy = (e1 - e0) / w, (n1 - n0) / h
@@ -232,12 +250,7 @@ def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
         blk[new] = img[new].astype(np.float32)
         out[sl] = blk
         cov[sl] |= ok
-    if cov.mean() < min_cov:
-        return None, None
-    lo, hi = np.percentile(out[cov], (1, 99))
-    g = np.clip((out - lo) / max(hi - lo, 1e-6), 0, 1).astype(np.float32)
-    g[~cov] = 0.0
-    return g, cov
+    return out, cov
 
 
 class _Src:
@@ -273,7 +286,7 @@ def _thread_srcs(srcs):
 
 class Reranker:
     def __init__(self, srcs, margin=0.25, scale=0.5, cfog_kw=None, score="ncc", subpix=False, device="cpu",
-                 read_workers=1, oversample=2.0):
+                 read_workers=1, oversample=2.0, ladder=None, ladder_mode="off"):
         """srcs: open rasterio datasets, tried in order.
         margin: extra window per side as a fraction of the tile side; bounds how far a candidate can move.
         scale: correlation resolution relative to the query image (0.5 = a quarter of the pixels).
@@ -290,6 +303,13 @@ class Reranker:
         self.device = device
         self.read_workers = max(1, int(read_workers))
         self.oversample = oversample
+        # low_alt 1.2.0: precomputed map ladder (ladder.py). "off" = the original reads; "grey" = windows cropped from the
+        # ladder's grey levels (read replaced); "cfog" = the ladder's precomputed CFOG (read and map-side cfog_t replaced).
+        # A call whose pixel size has no level within one ladder step falls back to the original reads.
+        if ladder_mode not in ("off", "grey", "cfog"):
+            raise ValueError(f"ladder_mode must be off, grey or cfog: {ladder_mode!r}")
+        self.ladder = ladder if ladder_mode != "off" else None
+        self.ladder_mode = ladder_mode if ladder is not None else "off"
         self._pool = None
         if self.read_workers > 1:
             from concurrent.futures import ThreadPoolExecutor
@@ -299,7 +319,7 @@ class Reranker:
 
     def reset_stats(self):
         """Reset per-frame counters: map-read s, CFOG + NCC s, windows read, windows skipped by the deadline."""
-        self.stats.update(t_read=0.0, t_gpu=0.0, n_win=0, n_skipped=0)
+        self.stats.update(t_read=0.0, t_gpu=0.0, n_win=0, n_skipped=0, n_ladder=0, src="")
 
     def _read_all(self, cands, he, hn, ww, hw, deadline):
         """[(cand, window)] for candidates with map data, in order; no new window starts after `deadline`."""
@@ -327,6 +347,25 @@ class Reranker:
         self.stats["n_skipped"] += skipped
         return out
 
+    def _crop_all(self, cands, g, ww, hw, feats, deadline):
+        """Windows for `cands` cropped from ladder level g (whole grid pixels), in the given order, with the same deadline
+        rule as _read_all. Returns [(cand, window, true centre e, true centre n)] for the windows with data; window = grey in
+        [0, 1] (h, w), or the precomputed CFOG (9, h, w) when feats."""
+        import time
+        out, skipped = [], 0
+        for c in cands:
+            if deadline is not None and time.perf_counter() > deadline:
+                skipped += 1
+                continue
+            if feats:
+                win, _cov, ec, nc = self.ladder.crop_cfog(g, c["centre_e"], c["centre_n"], ww, hw)
+            else:
+                win, _cov, ec, nc = self.ladder.crop(g, c["centre_e"], c["centre_n"], ww, hw)
+            if win is not None:
+                out.append((c, win, ec, nc))
+        self.stats["n_skipped"] += skipped
+        return out
+
     def __call__(self, cands, q_grey, w_desc=0.5, q_mask=None, q_gsd=None, deadline=None):
         """cands: dicts with centre_e/centre_n (where the query centre would sit), tile_side, score.
         q_grey: north-up query in [0, 1] centred there. q_gsd: its m/px (default: the query is the tile square).
@@ -341,6 +380,9 @@ class Reranker:
         side = cands[0]["tile_side"]
         q_gsd = side / q_grey.shape[0] if q_gsd is None else q_gsd
         gsd = q_gsd / self.scale
+        g_lad = self.ladder.snap(gsd, self.ladder_mode) if self.ladder is not None else None
+        if g_lad is not None:                   # 1.2.0: the ladder level (<= one step coarser); every size follows from it
+            gsd = g_lad
         hq = max(8, int(round(q_grey.shape[0] * q_gsd / gsd)))
         wq = max(8, int(round(q_grey.shape[1] * q_gsd / gsd)))
         qs = cv2.resize(q_grey.astype(np.float32), (wq, hq), interpolation=cv2.INTER_AREA)
@@ -354,7 +396,14 @@ class Reranker:
         ww, hw = int(round(2 * he / gsd)), int(round(2 * hn / gsd))
         import time
         t0 = time.perf_counter()
-        wins = self._read_all(cands, he, hn, ww, hw, deadline)
+        feats = g_lad is not None and self.ladder_mode == "cfog"
+        if g_lad is not None:
+            wins = self._crop_all(cands, g_lad, ww, hw, feats, deadline)
+            self.stats["n_ladder"] += len(wins)
+            self.stats["src"] = f"ladder-{self.ladder_mode} {g_lad:.3f} m"
+        else:
+            wins = [(c, w, c["centre_e"], c["centre_n"]) for c, w in self._read_all(cands, he, hn, ww, hw, deadline)]
+            self.stats["src"] = f"read {gsd:.3f} m"
         t1 = time.perf_counter()
         self.stats["t_read"] += t1 - t0
         self.stats["n_win"] += len(wins)
@@ -369,15 +418,16 @@ class Reranker:
                 Mt = None if M is None else torch.from_numpy(M).to(self.device)
                 surfs = []
                 for i in range(0, len(wins), 64):
-                    Wt = torch.from_numpy(np.stack([w for _, w in wins[i:i + 64]])).to(self.device)
-                    surfs += list(ncc_t(Fq_t, cfog_t(Wt, **self.cfog_kw), Mt).float().cpu().numpy())
+                    Wt = torch.from_numpy(np.stack([w[1] for w in wins[i:i + 64]])).to(self.device)
+                    Fw = Wt if feats else cfog_t(Wt, **self.cfog_kw)        # cfog mode: precomputed features
+                    surfs += list(ncc_t(Fq_t, Fw, Mt).float().cpu().numpy())
         else:
             Fq = cfog(qs, **self.cfog_kw)
-            surfs = [correlate(Fq, cfog(win, **self.cfog_kw), M, self.score) for _, win in wins]
+            surfs = [correlate(Fq, win if feats else cfog(win, **self.cfog_kw), M, self.score) for _, win, _, _ in wins]
         self.stats["t_gpu"] += time.perf_counter() - t1
         out = []
-        for (c, _), surf in zip(wins, surfs):
-            e, n = c["centre_e"], c["centre_n"]
+        for (c, _, ec, nc), surf in zip(wins, surfs):
+            e, n = c["centre_e"], c["centre_n"]                       # ec, nc: the window's true centre (= e, n when read)
             p, (r, cc) = psr(surf)
             dc = dr = 0.0
             if self.subpix:                                            # parabola through the peak's neighbours
@@ -392,8 +442,8 @@ class Reranker:
             off_r = (r + dr + (hq - 1) / 2) - (hw - 1) / 2
             de, dn = off_c * gsd, -off_r * gsd
             d = dict(c)
-            d.update(peak=float(surf[r, cc]), psr=p, shift_m=float(np.hypot(de, dn)),
-                     centre0_e=e, centre0_n=n, centre_e=e + de, centre_n=n + dn)
+            d.update(peak=float(surf[r, cc]), psr=p, shift_m=float(np.hypot(ec + de - e, nc + dn - n)),
+                     centre0_e=e, centre0_n=n, centre_e=ec + de, centre_n=nc + dn)
             out.append(d)
         s = np.array([d["score"] for d in out], float)
         pk = np.array([d["peak"] for d in out], float)

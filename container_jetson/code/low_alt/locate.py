@@ -146,8 +146,9 @@ class Localizer:
             raise FileNotFoundError(f"no GeoTIFF under {config.MAP}")
         self.srcs = S.open_maps(self.maps, config.MAP, os.path.join(pre, "pyramid"))
         self.crs = S.map_crs(self.maps)
+        lad, lad_mode = self._ladder(c, pre)
         self.rr = C.Reranker(self.srcs, margin=c["cfog_margin"], scale=c["cfog_scale"], device=self.device,
-                             read_workers=c["read_workers"], oversample=c["oversample"])
+                             read_workers=c["read_workers"], oversample=c["oversample"], ladder=lad, ladder_mode=lad_mode)
 
         # tile banks (one per retrieval model, same ladder), whitened once with the transforms learned in preprocessing
         main = _load_levels(os.path.join(pre, "samf", "tiles"))
@@ -179,9 +180,56 @@ class Localizer:
         self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
         _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
              f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
+        self._preload()
         if os.environ.get("GEOLOC_WARMUP", "1") != "0":
             self._warmup()
         return self
+
+    @staticmethod
+    def _ladder(c, pre):
+        """(Ladder or None, mode) for the Reranker (1.2.0). Mode: env GEOLOC_LOW_LADDER, else speed.json ladder.use; off
+        unless grey / cfog. The levels are memory-mapped (np.load mmap_mode='r'): nothing is read into RAM here, a frame
+        pages in only the windows it crops (clean file pages the kernel can drop again), so the ladder's size on disk does
+        not count against the 12 GB. Missing or unreadable ladder -> a log line and the original map reads."""
+        from . import ladder as LD
+        mode = os.environ.get("GEOLOC_LOW_LADDER", LD.settings()["use"]).strip().lower()
+        if mode not in ("grey", "cfog"):
+            return None, "off"
+        try:
+            return LD.Ladder.load(os.path.join(pre, LD.SUBDIR), log=_log), mode
+        except Exception as e:  # noqa: BLE001  (optional speed-up: fall back to the original reads)
+            _log(f"map ladder not usable ({type(e).__name__}: {e}); CFOG windows are read from the map")
+            return None, "off"
+
+    def _preload(self):
+        """Load before READY what the first frame used to load lazily (1.2.0; same objects, so the same answers): the DEM
+        tiles (prep_v2._demblock reads them fully), the vendored nadir / MaDCoW modules, and each CFOG reader thread's own
+        handles on the map scenes (cfog._thread_srcs). Start-up is untimed; the first frame was not."""
+        t0 = time.perf_counter()
+        done = []
+        for name, fn in (("dem", lambda: self.prep._demblock() if self.prep.DEM_ON else None),
+                         ("nadir", self.prep._nadir), ("tirpp", self.prep._tirpp)):
+            try:
+                fn()
+                done.append(name)
+            except Exception as e:  # noqa: BLE001  (the first frame will retry and report it)
+                _log(f"preload {name} skipped: {type(e).__name__}: {e}")
+        pool = self.rr._pool
+        if pool is not None:
+            import threading
+            n = self.rr.read_workers
+            gate = threading.Barrier(n, timeout=60)
+
+            def opener():                    # one job per thread: the barrier keeps a thread from taking two
+                self.C._thread_srcs(self.srcs)
+                gate.wait()
+            try:
+                for f in [pool.submit(opener) for _ in range(n)]:
+                    f.result(timeout=120)
+                done.append(f"{n} reader threads")
+            except Exception as e:  # noqa: BLE001
+                _log(f"preload reader threads skipped: {type(e).__name__}: {e}")
+        _log(f"preloaded {', '.join(done) or 'nothing'} in {time.perf_counter() - t0:.1f} s")
 
     def _warmup(self):
         """Run every network once on dummy data of production shapes so the first frame skips CUDA/cuDNN/cuFFT init and pool growth."""
@@ -357,6 +405,7 @@ class Localizer:
             back = {d["cid"]: d for d in self.rr([cands[d["cid"]] for d in top[:c["refine_top"]]], sq_q, w_desc=c["w_desc"], deadline=deadline)}
             refined = [back.get(d["cid"], d) for d in top[:c["refine_top"]]]
         trace["seconds"]["refine"] = time.perf_counter() - ts
+        trace["cfog_stats"] = dict(self.rr.stats)                           # 1.2.0: t_read / t_gpu / windows / source (cfog + refine)
         if not refined:
             trace["reason"] = "no candidates"
             return None

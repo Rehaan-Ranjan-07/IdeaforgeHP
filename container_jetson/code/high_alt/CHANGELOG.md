@@ -3,6 +3,47 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 7.2.0 (2026-12-05): precomputed coarse map features (on by default), uncompressed map cache, per-frame time split
+
+The uncompressed cache holds the same pixels (answers identical). The precomputed coarse features are **on by default**
+(`SETTINGS["coarse_precomputed"] = True`; off with `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'`) and move the
+coarse scores a little: Orin Nano, 50 dev frames >= 500 m with 5 km offsets, off vs on: answers shift by a median of 0.5 m
+(p90 2.5 m, max 5.9 m), median error against the truth 12.79 vs 12.80 m, one frame crosses the 0.556 tile refusal threshold
+(refused -> answered), wall time 12.45 -> 11.56 s per image (-0.89 s: map features 0.89 s -> 0, precomputed window reads
++0.88 s), serve start-up +112 s (SHA-256 check of the 6.6 GB features), peak memory 6.1 -> 4.9 GB.
+`map_prep.FORMAT_VERSION` 1 -> 2: re-run `code/preprocess` (Nano: 847 s, coarse_feat 6.62 GB in 606 s).
+
+- `map_prep/coarse_feat.py` (new): the coarse search's map features (CFOG, 9 channels) computed ONCE for the whole map on a
+  ladder of pixel sizes (2.0 ... 22.6 m, 4 steps per octave), stored as uint8 `.npy` under
+  `<preprocess>/high_alt/coarse_feat/` with `coarse_feat.json` (grid, stretch, SHA-256). Built by `prepare.run` after the map
+  cache; a failure there is a WARNING (partial files removed) and serve computes the features on the fly. The serve-time
+  fallback build into `/tmp` (RAM) never builds them. Disk: ~0.8 GB per 100 km2 of map (measured 74 MB for 9 km2).
+- `runner/area.py`: `coarse_search` / `_coarse_search_bands` / `area_coarse` take `coarse_feat` (a `Bound` of the frame).
+  When a ladder level is at most one step (+19 %) coarser than the coarse pixel, the coarse pixel becomes that level and the
+  map window is cropped + warped from it (with the orientation channels turned by the grid-north angle) instead of read
+  from the GeoTIFF and run through `cfog_torch`. Frames that use the pooled fingerprint (K > 1) keep the original path
+  exactly. `info["coarse_src"]` / the `coarse_src` column say which path ran. `cfog_torch` gained `lohi` / `fill` (fixed
+  stretch for the tile-by-tile build; default None = unchanged).
+- `runner/locate.py`: `Locator(coarse_feat=...)` binds the features to each frame's search centre.
+- `runner/serve.py`: setting `coarse_precomputed` (default True; off: `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed":
+  false}'`), features loaded and SHA-256 verified in `load()` (memory-mapped: nothing is read into RAM up front); the frame
+  log line now also prints `split s: map / feat / coarse / fine / sweep / tile` and the coarse source.
+- `map_prep/cache.py`: the x2/x4/x8 copies are written uncompressed (`COPY_COMPRESS = None`; was deflate). Same pixels.
+  Measured on x86 (cold GDAL cache): a 4400 px coarse window from the x2 copy 1.09 s -> 0.36 s; 2400 px from x4 0.31 -> 0.07 s.
+
+Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84, torch 2.8.0 CPU, rasterio 1.4.4; `tests/high_alt`: 82 passed,
+7 skipped (CUDA)):
+- `test_coarse_feat.py`: precomputed window vs `cfog_torch(sample_window)` on a map whose grid is ~6 deg off true north:
+  correlation 0.999 (without the orientation correction 0.975, with the wrong sign 0.900); `coarse_search` finds the drone
+  with either path; `prepare.run` -> `load_manifest` -> `CoarseFeatures.load` -> `Locator` answers within 2 m of the
+  on-the-fly Locator on the synthetic scene.
+- One 5000 x 5000 px coarse window (13 km map, CPU torch): on the fly 17.9 s, peak RSS +5.7 GB; precomputed 3.0 s,
+  +1.7 GB (0.86 GB of it is the returned float32 window, which the on-the-fly path returns too). On the Orin the feature
+  part runs on the GPU in both paths; there GPU memory is system memory, so the lower peak matters as much as the time.
+
+Checked on the Jetson (Orin Nano, 2026-12-05, 50 dev frames >= 500 m): see above; the logs are in docs/bench_results/nano_2026-12-05/.
+Not yet checked: a larger dev set, the Orin NX, and the coarse rank of the truth.
+
 ## 7.1.0 (2026-12-04): MaDCoW without torch, same answers
 
 `image_proc.Preprocessor` runs MaDCoW on the new `image_proc/tirpp/madcow_np.py` by default (`$HIGH_ALT_MADCOW=numpy`;

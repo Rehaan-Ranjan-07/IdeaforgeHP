@@ -32,9 +32,13 @@ def _build_lora_dinov2(device):
     import torch
     from peft import LoraConfig, get_peft_model
 
-    # ":main" pins the branch: without it torch.hub queries github.com for the default branch on every load,
-    # and an HTTP error there (a 504 crashed a run) is unhandled even with the repo cached in TORCH_HOME.
-    base = torch.hub.load("facebookresearch/dinov2:main", MODEL_NAME)
+    # Load the repo cached in TORCH_HOME as a local folder. The "facebookresearch/dinov2:main" form queries
+    # github.com (a 504 crashed a run) and touches TORCH_HOME/hub/trusted_list, which fails on the read-only
+    # /data/models. The pretrained weights still come from TORCH_HOME/hub/checkpoints.
+    repo = os.path.join(torch.hub.get_dir(), "facebookresearch_dinov2_main")
+    if not os.path.isfile(os.path.join(repo, "hubconf.py")):
+        raise FileNotFoundError(f"DINOv2 hub repo not found at {repo}; set TORCH_HOME to the folder holding hub/")
+    base = torch.hub.load(repo, MODEL_NAME, source="local")
     cfg = LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=LORA_DROPOUT,
                       target_modules=LORA_TARGETS, bias="none")
     model = get_peft_model(base, cfg)

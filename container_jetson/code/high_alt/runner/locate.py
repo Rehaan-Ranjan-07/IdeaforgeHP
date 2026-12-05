@@ -88,7 +88,7 @@ class Locator:
                  fine_stage: str | None = None, trace: bool = False, map_cache: bool = False, dem_gate: bool = False,
                  fallback_thr: float | None = None, fallback_min_score: float = 0.10, fallback_gate: float = 5 / 9,
                  coarse_temp_max: float | None = 25.0, coarse_centre_temp: float | None = None,
-                 frame_time_limit_s: float | None = 25.0):
+                 frame_time_limit_s: float | None = 25.0, coarse_feat=None):
         """map_paths: map GeoTIFF(s), read as one map at full resolution (shrunk on the fly; no
         pre-shrunk copies, file overviews ignored). dem_dir: Copernicus GLO-30 tiles -> height above the ground
         under the drone (altitude + take-off ground height - DEM ground height) and terrain in the tilt refinement;
@@ -102,7 +102,10 @@ class Locator:
         fine_stage: None / "rank1" = winner is coarse rank 1 (default, every rule); "checked" = the old top-K check with
         the score bar + crop test choosing the winner (comparison runs). trace: put a JSON trace of every stage of the frame
         in out["trace"] (observability; scripts/run_frame.py --trace). map_cache: read windows from the hashed pre-shrunk
-        copies of each map (ppt.maps.cache; verified by SHA-256 at start, CacheError on any mismatch)."""
+        copies of each map (ppt.maps.cache; verified by SHA-256 at start, CacheError on any mismatch).
+        coarse_feat (7.2.0, opt-in): a loaded map_prep.coarse_feat.CoarseFeatures; the coarse search then crops the
+        precomputed map features of the ladder level that fits instead of reading the map window and computing them
+        (frames outside the ladder or with the pooled fingerprint keep the original path). None = original behaviour."""
         if fine_stage not in (None, "rank1", "checked"):
             raise ValueError(f"fine_stage must be None, 'rank1' or 'checked', got {fine_stage!r}")
         self.fine_stage = fine_stage or "rank1"
@@ -128,6 +131,7 @@ class Locator:
         self.fallback_gate = float(fallback_gate)
         self.dem_gate = bool(dem_gate)   # DEM 2 height gate (ppt/maps/dem_gate.py); False = the original height rule
         self.map = open_map(map_paths, cache=self.map_cache)
+        self.coarse_feat = coarse_feat
         self.dem = None
         if dem_dir:
             from high_alt.map_prep.dem import DEM
@@ -439,7 +443,9 @@ class Locator:
                 tkw["temp_up"] = float(np.log(height_factor(self.coarse_temp_max, zt)))
             if self.coarse_centre_temp is not None:
                 tkw["temp_shift"] = float(np.log(height_factor(self.coarse_centre_temp, zt)))
-        cands, info = area_coarse(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, **self.coarse_kw, **tkw)
+        cfb = self.coarse_feat.bind(fr.lat0, fr.lon0) if self.coarse_feat is not None else None
+        cands, info = area_coarse(frame_fn, sampler, self.off.copy(), self.area_radius_m, height_fn=hfn, coarse_feat=cfb,
+                                  **self.coarse_kw, **tkw)
         relgap = _reject.coarse_stat([c["score"] for c in cands], "relgap")   # always logged (diagnostics)
         coarse_rule = self.reject_rule in _reject.COARSE_RULES
         rej = (_reject.decide([c["score"] for c in cands], self.reject_rule, self.reject_thr) if coarse_rule else
@@ -516,7 +522,8 @@ class Locator:
                    coarse_gsd=info.get("coarse_gsd", np.nan), bands_h=json.dumps(info.get("bands_h", [])),
                    n_coarse=len(cands), n_checked=sum(1 for c in cands if "fine_ok" in c),
                    ms=(time.perf_counter() - t) * 1000, t_map=info.get("t_map", np.nan), t_feat=info.get("t_feat", np.nan),
-                   t_coarse=info.get("t_total", np.nan), t_fine=info.get("t_fine", np.nan), relgap_stat=relgap, timeout=timeout, **hs, **tile)
+                   t_coarse=info.get("t_total", np.nan), t_fine=info.get("t_fine", np.nan), relgap_stat=relgap, timeout=timeout,
+                   coarse_src=info.get("coarse_src", ""), **hs, **tile)
         if "recheck_action" in info_w:
             out.update(recheck_action=info_w["recheck_action"], recheck_score=info_w.get("recheck_score", np.nan),
                        recheck_dist_m=info_w.get("recheck_dist_m", np.nan))
