@@ -117,9 +117,20 @@ class Localizer:
 
     def load(self):
         c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
+        f2 = self.f2 = F2.settings()
         models, pre = config.MODELS, config.PREPROCESS
         # read by the preprocessing / embedder modules at import
-        os.environ.update(c["prep"])
+        if f2["mode"] == "f2":                    # F'': the finalised preprocessing (its own thermal / MaDCoW / DEM steps), SAMF-D1
+            for k in ("GEOLOC_PREP_THERMAL", "GEOLOC_PREP_MADCOW", "GEOLOC_PREP_MADCOW_IMPL"):
+                os.environ.pop(k, None)
+            os.environ.update(f2["prep"])
+            os.environ["GEOLOC_PREP_FINAL"] = os.path.join(HERE, "third_party", "final_prep")
+            if f2["samf"] == "d1":
+                os.environ["GEOLOC_SAMF_IMPL"] = "d1"
+        else:
+            os.environ.pop("GEOLOC_PREP_FINAL", None)
+            os.environ.pop("GEOLOC_SAMF_IMPL", None)
+            os.environ.update(c["prep"])
         os.environ["GEOLOC_PREP_THERMAL_CKPT"] = os.path.join(models, "thermal", "restormer_thermal_merged.pth")
         os.environ["TORCH_HOME"] = os.path.join(models, "torch")
         os.environ["GEOLOC_CONFIGA_CKPT"] = os.path.join(models, "configA", "ckpt_best.pth")
@@ -180,7 +191,7 @@ class Localizer:
             _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw")
             self.banks.append(B)
         self.matcher = matchers.load(c["x3"]["matcher"], device=self.device)
-        self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
+        self.rule = Rule(os.path.join(CODE_DIR, c["rule"])) if f2["answer"] != "x3_valid" else None
         _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
              f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
         self._preload()
@@ -210,8 +221,10 @@ class Localizer:
         handles on the map scenes (cfog._thread_srcs). Start-up is untimed; the first frame was not."""
         t0 = time.perf_counter()
         done = []
-        for name, fn in (("dem", lambda: self.prep._demblock() if self.prep.DEM_ON else None),
-                         ("nadir", self.prep._nadir), ("tirpp", self.prep._tirpp)):
+        steps = [("final prep", self.prep._final)] if getattr(self.prep, "FINAL", "") else [
+            ("dem", lambda: self.prep._demblock() if self.prep.DEM_ON else None), ("nadir", self.prep._nadir),
+            ("tirpp", self.prep._tirpp)]
+        for name, fn in steps:
             try:
                 fn()
                 done.append(name)
@@ -304,8 +317,12 @@ class Localizer:
 
         # preprocessing (q01b_queries_direct.main)
         ts = time.perf_counter()
-        gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
-        tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
+        if self.prep.FINAL:                                                 # F'': finalised chain, its own DEM gate (anchor = centre)
+            tile, valid, geo, tile_m = self.prep.nadir_crop_final(image_path, m, centre)
+            dem = dict(dem_w=geo["dem_w"], dem_dz=geo["dem_dz"], dem_h=geo["dem_h"], branch=geo["prep_branch"])
+        else:
+            gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
+            tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
         rot, rm = S.north_up(tile.astype(np.float32), valid, geo["bearing"])
         q, qm, info = U.to_samf_px(rot, rm, self.tad)
         assert info["tad_down"] == 0 and info["tad_up"] == 0 and info["pre_pool_px"] == 320, info
