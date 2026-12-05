@@ -10,6 +10,17 @@ high-altitude one from 750 m. On the 500-frame Pokaran set that moves the frames
 those frames in this port (the Drive's own F'' runs scored all 500 frames through D + B, and B's index has the 1280 m level a 750 m frame needs).
 The 500 m switch inside the finalised preprocessing (Restormer / MaDCoW order) is unrelated and unchanged.
 
+## 2.1.1 (2026-12-05): B's worker starts on the first low-altitude frame (lazy), not at load
+
+Why: on the Jetson (Orin 16 GB, shared CPU/GPU memory) two serve runs were OOM-killed (docker events: `oom`, exit 137, 23:25 and 23:49) right after
+high-altitude frames while B's worker was resident (its CUDA context and two whitened tile indexes, about 2 GB of indexes plus the context) next to the
+high-altitude pipeline's on-the-fly coarse features (GPU peaks 3.5-4 GB). B is only used by low-altitude frames.
+- `b.start` in `f2.json` (`GEOLOC_B_START=lazy|eager`, default **lazy**): the first low-altitude frame starts the worker in a background thread (about
+  40 s) and is answered by D alone, as are the frames until B is ready; a run of high-altitude frames never starts it. `eager` starts it in `load()` as in 2.1.0
+  (use it for a low-altitude-only run so B is there from frame 1). `GEOLOC_LOW_B=0` still turns B off. Answers with B ready are unchanged.
+- **Not fixed:** in a mixed run (the real harness) B stays resident after the first low frame, so the OOM risk for the high-altitude frames after it is
+  unchanged. The fixes are precomputed coarse features for high_alt (smaller peak, much faster) and/or a smaller B; neither is done here.
+
 ## 2.1.0 (2026-12-05): B's back-end and E0 (F'' complete)
 
 Answers change: frames D does not answer can now be answered by B, and frames where D and B disagree by more than 2 sigma are refused (F'' E0,
