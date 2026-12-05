@@ -215,3 +215,112 @@ def test_final_prep_weights_folder_is_assembled_when_only_the_checkpoint_is_give
     assert r.returncode == 0 and "['camera_maps.npz', 'restormer_thermal_merged.pth'] camera_maps.npz" in r.stdout, r.stderr + r.stdout
 
 
+# ------------------------------------------------------------------------------------------------- E0 (2.1.0)
+def test_e0_matches_f2_combine_rules():
+    sg = 20.0
+    D, Bn = (100.0, 100.0), dict(status="ok", est_e=110.0, est_n=100.0)
+    far = dict(status="ok", est_e=500.0, est_n=100.0)
+    assert F2.e0(True, D, Bn, sg) == ("agree", D)                              # both, within 2 sigma -> D's position
+    assert F2.e0(True, D, far, sg) == ("refuse", None)                         # both, disagree -> refuse
+    assert F2.e0(True, D, None, sg) == ("D", D)
+    assert F2.e0(True, D, dict(status="no_match"), sg) == ("D", D)
+    assert F2.e0(False, D, Bn, sg) == ("B+D", D)                               # only B, D's CFOG position agrees -> D's
+    assert F2.e0(False, D, far, sg) == ("B", (500.0, 100.0))                   # only B, disagrees -> B's position
+    assert F2.e0(False, None, far, sg) == ("B", (500.0, 100.0))
+    assert F2.e0(False, D, None, sg) == ("none", None)
+    assert F2.e0(True, D, Bn, sg, k_sigma=0.1) == ("refuse", None)             # the 2 sigma radius is a parameter
+
+
+def test_b_settings_and_legacy(monkeypatch):
+    monkeypatch.delenv("GEOLOC_LOW_B", raising=False)
+    monkeypatch.delenv("GEOLOC_B_OVERLAP", raising=False)
+    monkeypatch.delenv("GEOLOC_LOW_MODE", raising=False)
+    assert F2.settings()["b"]["on"] and F2.settings()["b"]["budget_s"] == 8.5
+    monkeypatch.setenv("GEOLOC_LOW_B", "0")
+    assert not F2.settings()["b"]["on"]
+    monkeypatch.setenv("GEOLOC_LOW_B", "1"); monkeypatch.setenv("GEOLOC_B_OVERLAP", "0")
+    assert F2.settings()["b"]["on"] and not F2.settings()["b"]["overlap"]
+    monkeypatch.setenv("GEOLOC_LOW_MODE", "legacy")
+    assert not F2.settings()["b"]["on"]
+
+
+FAKE_WORKER = '''
+import os, pickle, struct, sys, time
+OUT = os.fdopen(os.dup(1), "wb", buffering=0); sys.stdout = sys.stderr
+def send(o):
+    b = pickle.dumps(o, protocol=4); OUT.write(struct.pack(">I", len(b)) + b)
+def recv():
+    h = sys.stdin.buffer.read(4)
+    if len(h) < 4: return None
+    return pickle.loads(sys.stdin.buffer.read(struct.unpack(">I", h)[0]))
+send({"ready": True})
+while True:
+    r = recv()
+    if r is None or r.get("quit"): break
+    time.sleep(r.get("sleep", 0))
+    send({"status": "ok", "est_e": r["search_e"] + 1.0, "est_n": r["search_n"], "echo": float(r["mask"].sum())})
+'''
+
+
+def test_b_client_protocol_with_a_fake_worker(tmp_path, monkeypatch):
+    import time
+    w = tmp_path / "worker.py"
+    w.write_text(FAKE_WORKER)
+    monkeypatch.setenv("GEOLOC_B_WORKER", str(w))
+    import importlib
+    from low_alt import b_client
+    importlib.reload(b_client)
+    c = b_client.BClient("cfg.json", ["a.tif"], start_timeout_s=30)
+    try:
+        req = dict(search_e=10.0, search_n=20.0, mask=np.ones((4, 4), bool))
+        assert c.submit(req)
+        rep = c.collect(10)
+        assert rep["status"] == "ok" and rep["est_e"] == 11.0 and rep["echo"] == 16.0
+        assert c.submit(dict(req, sleep=2.0)) and c.collect(0.3) is None and c.pending     # too slow: no reply this frame
+        assert c.submit(req) and c.collect(10)["status"] == "ok"                           # the stale reply is dropped, the next works
+        assert c.collect(0.1) is None                                                      # nothing pending
+    finally:
+        c.close()
+
+
+def test_b_client_start_failure_raises(tmp_path, monkeypatch):
+    w = tmp_path / "bad.py"
+    w.write_text("import sys; sys.exit(3)")
+    monkeypatch.setenv("GEOLOC_B_WORKER", str(w))
+    import importlib
+    from low_alt import b_client
+    importlib.reload(b_client)
+    with pytest.raises(RuntimeError, match="did not start"):
+        b_client.BClient("cfg.json", ["a.tif"], start_timeout_s=10)
+
+
+def test_vendored_b_backend_imports_are_complete():
+    """Every module B's worker imports is in third_party/b_backend (a clean interpreter with only B's folders on the path)."""
+    pytest.importorskip("torch")
+    b = os.path.join(CODE, "low_alt", "third_party", "b_backend")
+    r = run_py(f"""
+        import sys
+        sys.path.insert(0, {os.path.join(b, 'samf_cfog')!r}); sys.path.insert(0, {os.path.join(b, 'stubs')!r})
+        import pipeline.locate as L
+        from pipeline.embedders import INPUT_PX
+        from pipeline.fusion import fuse_scores, hits_from_scores
+        from pipeline.settings import PipeConfig, search_lists
+        from prep.config import PrepConfig, b_import
+        from prep.tiles import SatMap
+        c = PipeConfig(); b_import(PrepConfig()); 
+        from pipeline.settings import a_import; a_import(c)
+        from geoloc import cfog, multicrop
+        from ppt.area import features
+        from ppt.dense import match_dense, block_agreement
+        from ppt.scoring import ps_sigma
+        from pipeline.build_index import grid_keys, size_files
+        import pandas
+        assert pandas.__file__.endswith("stubs/pandas.py"), pandas.__file__      # the image has no pandas: B must get the stub
+        third = sorted({{m.split(".")[0] for m in sys.modules}} - set(sys.stdlib_module_names) - {{"pipeline", "ppt", "prep", "geoloc", "tirpp", "pandas"}})
+        print("ok", [t for t in third if not t.startswith("_")])
+    """)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr[-1500:]
+    # start-up needs only what the image has (requirements.txt): numpy, cv2, torch (+ scipy / rasterio / pyproj later)
+    assert set(eval(r.stdout.split("ok", 1)[1].strip())) <= {"cv2", "cython_runtime", "numpy", "torch", "torchgen", "typing_extensions"}, r.stdout
+
+
