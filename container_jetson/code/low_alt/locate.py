@@ -543,7 +543,7 @@ class Localizer:
         trace["cfog_stats"] = dict(self.rr.stats)                           # 1.2.0: t_read / t_gpu / windows / source (cfog + refine)
         if not refined:
             trace["reason"] = "no candidates"
-            return None
+            return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
         w = refined[0]
         x1 = dict(peak=float(top[0].get("peak", np.nan)), psr=float(top[0].get("psr", np.nan)), shift_m=float(w.get("shift_m", 0.0)),
                   margin=float(top[0].get("peak", np.nan) - (top[1]["peak"] if len(top) > 1 else -1.0)),
@@ -557,7 +557,7 @@ class Localizer:
         trace.update(x1=x1, stage1=s1)
         if time.perf_counter() - t_start > limit:                           # out of time before the matcher: decline rather than answer late
             trace["reason"] = "time budget before X3"
-            return None
+            return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
 
         # X3 (x3_rerank loop body) on the frame CFOG saw, as 8-bit
         ts = time.perf_counter()
@@ -586,7 +586,7 @@ class Localizer:
                     for f_ in futs:
                         f_.cancel()
                 trace["reason"] = "time budget inside X3"
-                return None
+                return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
             ce, cn = cd["centre_e"], cd["centre_n"]
             if futs is not None:
                 grey_s, _cov = futs[kk].result()
@@ -623,7 +623,24 @@ class Localizer:
         trace["seconds"]["x3"] = time.perf_counter() - ts
         trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons)
 
-        # frozen answer rule, then WGS84
+        # answer rule, then WGS84
+        if self.f2["answer"] == "x3_valid":
+            # F'': D answers iff X3 found a valid geometric fit; its position is X4's when the BIC test accepts it, else X3's;
+            # then E0 with B's back-end (no B reply = D alone)
+            ok_d, p = bool(x3["x3_valid"]), float(x3["x3_inlier_ratio"])
+            if ok_d and self.f2["x4"]["on"]:
+                ts = time.perf_counter()
+                win = valid_fits[0]
+                try:
+                    e4, n4, x4 = F2.x4_bic(win["_inl"][0], win["_inl"][1], g, qx.shape[1], qx.shape[0], win["_crop"], (off_e, off_n),
+                                           m["alt"], (drone_e, drone_n), self.f2["x4"])
+                except Exception as e:  # noqa: BLE001  (an X4 failure keeps X3's position, never loses the answer)
+                    _log(f"X4 failed ({type(e).__name__}: {e}); X3 position kept")
+                    e4, n4, x4 = drone_e, drone_n, dict(x4_accepted=0, x4_error=f"{type(e).__name__}: {e}")
+                drone_e, drone_n = e4, n4
+                trace["x4"] = x4
+                trace["seconds"]["x4"] = time.perf_counter() - ts
+            return self._decide(m, ok_d, (drone_e, drone_n), p, x3, None, b_req, b_sent, t_start, limit, trace, image_path)
         sig = Rule.signals(x1, x3, S.texture(image_path))
         ok, p = self.rule.answer(sig)
         trace.update(signals=sig, prob=p, answered=bool(ok))
@@ -631,4 +648,21 @@ class Localizer:
         if not ok:
             return None
         lat, lon = S.to_wgs84(drone_e, drone_n, self.crs)
+        return Fix(lat, lon, p)
+
+    def _decide(self, m, ok_d, d_en, p, x3, _unused, b_req, b_sent, t_start, limit, trace, image_path):
+        """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance."""
+        rep = self._b_collect(b_req, b_sent, t_start, limit, trace)
+        sigma = math.hypot(8.0, 3.0 * max(float(m["alt"]), 100.0) / float(m["cam_fx"]))
+        src, en = F2.e0(ok_d, d_en, rep, sigma)
+        ok = en is not None
+        trace.update(e0=src, prob=p, answered=ok, sigma_m=sigma)
+        if not ok:
+            trace.setdefault("reason", f"e0 {src}")
+        trace["seconds"]["total"] = time.perf_counter() - t_start
+        if not ok:
+            return None
+        if src in ("B", "B+D") and rep is not None and src == "B":
+            p = 0.5
+        lat, lon = S.to_wgs84(en[0], en[1], self.crs)
         return Fix(lat, lon, p)
