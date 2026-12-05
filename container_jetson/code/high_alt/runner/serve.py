@@ -1,7 +1,8 @@
 """Serve adapter of the high-altitude pipeline: load() once before READY, localize_one() once per metadata row.
 
 Version 7.2.0 (2026-12-05)
-7.2.0: setting coarse_precomputed (precomputed coarse map features, loaded and SHA-256 verified in load() when on);
+7.2.0: setting coarse_precomputed, ON by default (precomputed coarse map features, loaded and SHA-256 verified in load();
+without them in the preprocess output serve logs a WARNING and computes the features on the fly);
 the per-frame log line also gives the time split of the Locator (map read, map features, coarse, fine, height sweep, tile
 vote) and where the coarse map features came from (coarse_src).
 Target: Jetson Orin NX 16 GB (15 W), JetPack 6.x / L4T R36.4, Python 3.10.12, torch 2.8.0 (Jetson build, CUDA 12.6),
@@ -83,12 +84,12 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
     frame_time_limit_s   25.0             --frame-time-limit default (the protocol allows 30 s per row)
     trace                False            run_tile.sh writes --trace; it only adds a JSON log column (never an answer),
                                           so serve leaves it off
-    coarse_precomputed   False            7.2.0: the coarse search crops the precomputed map features
+    coarse_precomputed   True             7.2.0: the coarse search crops the precomputed map features
                                           (<preprocess>/high_alt/coarse_feat/, map_prep/coarse_feat.py) instead of reading
-                                          the +-5 km map window and computing its features every frame. OFF until checked
-                                          on the dev set (the coarse scores move a little; the precise checks and the tile
-                                          vote are unchanged). Turn on for a dev run with
-                                          HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}', then set True here.
+                                          the +-5 km map window and computing its features every frame. Orin Nano, 50 dev
+                                          frames >= 500 m: -0.89 s per frame, answers move by a median of 0.5 m (max 5.9 m),
+                                          error vs the truth unchanged. Off for a dev run with
+                                          HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'.
     The Locator's own defaults (max_off_nadir_deg 60, refine True) are not passed, as in run_frame.py.
 
 Environment (local testing; the defaults are the container paths):
@@ -140,7 +141,7 @@ SETTINGS = dict(
     coarse_centre_temp=None,
     frame_time_limit_s=25.0,
     trace=False,
-    coarse_precomputed=False,
+    coarse_precomputed=True,
 )
 
 # metadata columns the pipeline reads as numbers (runner/locate.py, image_proc/photo/camera.py camera_from_meta,

@@ -15,7 +15,7 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
 - `code/run` (run 1.3.0, caps GDAL's block cache at 512 MB): serve protocol; every metadata row goes through `code/altitude_router.py` (1.0.0):
   `alt >= GEOLOC_ALT_SPLIT_M` (default **500 m**, the lowest altitude the high pipeline supports on the Jetson; best split on the 500-frame dev set) -> high-altitude pipeline, else low-altitude pipeline.
 - High-altitude pipeline: `code/high_alt/` **7.2.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
-  `run_tile.sh`; 7.1.0 torch-free MaDCoW; 7.2.0 adds precomputed coarse map features, off until checked on the dev set). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
+  `run_tile.sh`; 7.1.0 torch-free MaDCoW; 7.2.0 adds precomputed coarse map features, on by default: -0.9 s per frame on the Orin Nano). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
 - Low-altitude pipeline: `code/low_alt/` **1.2.0** (1.1.0 torch-free MaDCoW; 1.2.0 precomputed map ladder for the CFOG rerank, off until checked) = p1_pipeline (`aquibvishesh` @ 4f7a57d, `geoloc/`) ported unchanged in
   method and constants (Python 3.11 -> 3.10; imports and paths only), via `code/pipeline_low.py` (1.1.0). Changes, what was
   dropped, checks and open risks: `code/low_alt/CHANGELOG.md`. Needs its weights in `models/low_alt/` (not here yet) and
@@ -57,8 +57,8 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   `GEOLOC_PREPROCESS_LOG`.
 - Router: `GEOLOC_ALT_SPLIT_M` (metres), `GEOLOC_ALT_FALLBACK` (`high` / `low` for a missing altitude).
 - High-altitude pipeline: `HIGH_ALT_WEIGHTS` (weights folder), `HIGH_ALT_WARMUP` (`auto` / `0` / `1`),
-  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning; dev check of the
-  precomputed coarse features: `'{"coarse_precomputed": true}'`).
+  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning; `'{"coarse_precomputed": false}'`
+  switches the precomputed coarse features off).
 - Low-altitude pipeline: folders as above (`<models>/low_alt`, `<preprocess>/low_alt`), `GEOLOC_WARMUP=0` (skip its warm-up),
   `GEOLOC_LOW_LADDER` (`off` / `grey` / `cfog`: the CFOG rerank's map ladder; default from `low_alt/speed.json`, `off`).
 - `GDAL_CACHEMAX` (MB, default 512 set by `code/run`).

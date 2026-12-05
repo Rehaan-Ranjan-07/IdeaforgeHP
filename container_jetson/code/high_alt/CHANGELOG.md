@@ -3,10 +3,15 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
-## 7.2.0 (2026-12-05): precomputed coarse map features (opt-in), uncompressed map cache, per-frame time split
+## 7.2.0 (2026-12-05): precomputed coarse map features (on by default), uncompressed map cache, per-frame time split
 
-Answers with the competition settings: **unchanged** (the new path is off: `SETTINGS["coarse_precomputed"] = False`;
-the uncompressed cache holds the same pixels). `map_prep.FORMAT_VERSION` 1 -> 2: re-run `code/preprocess`.
+The uncompressed cache holds the same pixels (answers identical). The precomputed coarse features are **on by default**
+(`SETTINGS["coarse_precomputed"] = True`; off with `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'`) and move the
+coarse scores a little: Orin Nano, 50 dev frames >= 500 m with 5 km offsets, off vs on: answers shift by a median of 0.5 m
+(p90 2.5 m, max 5.9 m), median error against the truth 12.79 vs 12.80 m, one frame crosses the 0.556 tile refusal threshold
+(refused -> answered), wall time 12.45 -> 11.56 s per image (-0.89 s: map features 0.89 s -> 0, precomputed window reads
++0.88 s), serve start-up +112 s (SHA-256 check of the 6.6 GB features), peak memory 6.1 -> 4.9 GB.
+`map_prep.FORMAT_VERSION` 1 -> 2: re-run `code/preprocess` (Nano: 847 s, coarse_feat 6.62 GB in 606 s).
 
 - `map_prep/coarse_feat.py` (new): the coarse search's map features (CFOG, 9 channels) computed ONCE for the whole map on a
   ladder of pixel sizes (2.0 ... 22.6 m, 4 steps per octave), stored as uint8 `.npy` under
@@ -20,8 +25,8 @@ the uncompressed cache holds the same pixels). `map_prep.FORMAT_VERSION` 1 -> 2:
   exactly. `info["coarse_src"]` / the `coarse_src` column say which path ran. `cfog_torch` gained `lohi` / `fill` (fixed
   stretch for the tile-by-tile build; default None = unchanged).
 - `runner/locate.py`: `Locator(coarse_feat=...)` binds the features to each frame's search centre.
-- `runner/serve.py`: setting `coarse_precomputed` (default False; dev runs: `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed":
-  true}'`), features loaded and SHA-256 verified in `load()` (memory-mapped: nothing is read into RAM up front); the frame
+- `runner/serve.py`: setting `coarse_precomputed` (default True; off: `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed":
+  false}'`), features loaded and SHA-256 verified in `load()` (memory-mapped: nothing is read into RAM up front); the frame
   log line now also prints `split s: map / feat / coarse / fine / sweep / tile` and the coarse source.
 - `map_prep/cache.py`: the x2/x4/x8 copies are written uncompressed (`COPY_COMPRESS = None`; was deflate). Same pixels.
   Measured on x86 (cold GDAL cache): a 4400 px coarse window from the x2 copy 1.09 s -> 0.36 s; 2400 px from x4 0.31 -> 0.07 s.
@@ -36,8 +41,8 @@ Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84, torch 2.8.0 CPU, raste
   +1.7 GB (0.86 GB of it is the returned float32 window, which the on-the-fly path returns too). On the Orin the feature
   part runs on the GPU in both paths; there GPU memory is system memory, so the lower peak matters as much as the time.
 
-To do before switching it on: a dev-set run with and without `coarse_precomputed` (answers, `tile_cons`, coarse rank of
-the truth, `split s` times) on the Jetson.
+Checked on the Jetson (Orin Nano, 2026-12-05, 50 dev frames >= 500 m): see above; the logs are in docs/bench_results/nano_2026-12-05/.
+Not yet checked: a larger dev set, the Orin NX, and the coarse rank of the truth.
 
 ## 7.1.0 (2026-12-04): MaDCoW without torch, same answers
 
