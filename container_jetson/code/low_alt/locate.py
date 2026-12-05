@@ -289,7 +289,7 @@ class Localizer:
             s[i:i + chunk] = si
         return s
 
-    def _search(self, B, k, q, qi, ce, cn, k_out):
+    def _search(self, B, k, q, qi, ce, cn, k_out, reach=False):
         """Top k_out NMS-distinct tiles of level k with centre in the search circle around (ce, cn); both polarities."""
         xy = B["xy"][k]
         cand = np.where(np.hypot(xy[:, 0] - ce, xy[:, 1] - cn) <= self.c["radius_m"] + self.lv_foot[k] / 2)[0]
@@ -302,7 +302,10 @@ class Localizer:
             qi = _project(qi, mu, W) if qi is not None else None
         s = self._scored(B["emb"][k], cand, q, qi)
         srt = np.argsort(-s)
-        keep = srt[S.nms(xy[cand[srt]], self.c["nms_frac"] * self.lv_foot[k], k=k_out)]
+        if reach:                                    # F'': suppress only inside a kept tile's CFOG reach
+            keep = srt[F2.nms_reach(xy[cand[srt]], self.c["cfog_margin"] * self.lv_foot[k], k_out)]
+        else:
+            keep = srt[S.nms(xy[cand[srt]], self.c["nms_frac"] * self.lv_foot[k], k=k_out)]
         return [dict(centre_e=float(xy[cand[j], 0]), centre_n=float(xy[cand[j], 1]), score=float(s[j]),
                      tile_side=float(self.lv_foot[k]), level=k) for j in keep], len(cand)
 
@@ -359,7 +362,10 @@ class Localizer:
         deadline = (time.perf_counter() + c["cfog_deadline_s"]) if c.get("cfog_deadline_s", 0) > 0 else None
 
         ts = time.perf_counter()
-        found = [self._search(B, k, B["qemb"], B["qinv"], Pe, Pn, max(K_SQ, K_VOTE)) for B in self.banks]
+        nr = self.f2["nms_reach"]
+        reach = bool(nr["on"]) and float(m["alt"]) < nr["max_alt_m"]       # original altitude, as q04 (Q["alt"])
+        trace["nms_reach"] = reach
+        found = [self._search(B, k, B["qemb"], B["qinv"], Pe, Pn, max(K_SQ, K_VOTE), reach) for B in self.banks]
         sqs = [f[0] for f in found]
         sq, n_cand = found[0]
         trace["seconds"]["search"] = time.perf_counter() - ts
@@ -390,7 +396,7 @@ class Localizer:
                     else:
                         e = S.unit(B["model"].queries(crops))
                         ei = S.unit(B["model"].queries(crops_inv))
-                    lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE)[0]
+                    lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE, reach)[0]
                                                  for j in range(len(crops))]
                     vts[b] = multicrop.vote(lists, [(0.0, 0.0)] + offs, T, T2, k_out=K_SQ)
         vt = vts[0]
