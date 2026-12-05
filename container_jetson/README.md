@@ -103,7 +103,7 @@ aside first). Test the frozen files: on x86 + GPU `evaluate.py --submission <tea
 After 6 Dec keep the overall approach; list every later change in the report.
 
 ## To do
-- Measure on the Jetson (above); altitude split is set to 500 m (dev-set analysis); re-check after Jetson measurements.
+- Measure on the Jetson (above); altitude split is set to 750 m (low_alt F'' below, high_alt from 750 m; was 500 m); re-check after Jetson measurements. The 500 m inside the finalised preprocessing (Restormer / MaDCoW order) is a separate switch and unchanged.
 - Add `models/low_alt/` weights and `models/dem/` tiles (the preprocessing runs offline on the GPU server, so the DEM
   must be in `models/` before the freeze).
 - Build and test `../container_gpu` on an x86 + GPU machine (Blackwell if available); run
