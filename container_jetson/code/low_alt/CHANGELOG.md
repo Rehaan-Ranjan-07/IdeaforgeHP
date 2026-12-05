@@ -3,6 +3,28 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.1.0 (2026-12-05): B's back-end and E0 (F'' complete)
+
+Answers change: frames D does not answer can now be answered by B, and frames where D and B disagree by more than 2 sigma are refused (F'' E0,
+`f2.e0` = `f2_combine.py`). `GEOLOC_LOW_B=0` or `GEOLOC_LOW_MODE=legacy` turns B off (D alone, 2.0.0 behaviour).
+- `third_party/b_backend/`: B's code unchanged (pipeline/, pipelineB/ppt, prep/, A's geoloc, tirpp from `kit/theirs_current`, stubs) and `worker.py` =
+  `p4_shortlist.py` + `p4_b_backend(_opt).py` for one frame in memory: B's two whitened tile indexes, shared top-50 shortlist from D's query
+  embeddings (SAMF-D1 + Config A, both polarities), cheap CFOG order, merge 0.25, whole-frame checks (heading +-12 deg, scale +-12 %), 5 x 5 block
+  evidence test, answer iff sig >= log10(places / (1/3)), budget 8.5 s from the start of the back-end. Separate interpreter because B's package
+  names (`pipeline`, `ppt`, `prep`, `geoloc`) collide with low_alt's vendored ones (the Drive ran D and B in separate environments).
+- `third_party/b_backend/stubs/pandas.py`: the image has no pandas (requirements.txt), B's `build_index.py` / `relief.py` import it at the top for CLI-only paths; the stub makes the import work and any call raise. (First Jetson start of B failed on exactly this.)
+- `b_client.py`: starts the worker before READY, `submit` / `collect(timeout)`. Any failure disables B for the run (D alone).
+- `locate.py`: D's frame (match frame, mask, gsd, offsets) and query embeddings are sent to B right after D's prep + embedding, so B runs while D
+  votes, reranks and matches (`GEOLOC_B_OVERLAP=0`: after D, with the remaining time: budget = min(8.5, left - 4 - 2) s, skipped under 2 s).
+  The reply is collected at the end (waits at most to the per-frame limit). Frames D abandons early (no candidates, time) can still get B's answer.
+- Needs `<preprocess>/low_alt/B/idx_d1` and `idx_cfga` (B's tile indexes; Drive `assets/<site>/B/`). **Not ported: building them from a map in
+  `code/preprocess`** (B's `final_pipeline.py index` + its embedders); without the folder B is off and a log line says so.
+
+Checks (x86, py3.10; `tests/low_alt`): E0 = the rules of `f2_combine.py` (9 cases); client protocol with a fake worker (reply, timeout, stale
+reply dropped, start failure); every module the worker imports is vendored (clean interpreter). **Not checked:** the worker on a real index and map
+(no assets here), any timing, GPU memory with two processes, any score. Two interpreters double the CUDA context and hold B's indexes (about
+1.6 GB each in fp16 per the B code) in GPU memory next to D's models: unmeasured on the 16 GB Orin.
+
 ## 2.0.0 (2026-12-05): F'' on D's side (final_low_jet), MaDCoW stays torch-free
 
 MAJOR: answers change on purpose. Source: Drive folder `final_low_jet` (code.tar; `FINAL_AUDIT.md`, `constants_sweep/`). `GEOLOC_LOW_MODE=legacy`
