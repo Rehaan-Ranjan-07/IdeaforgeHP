@@ -54,3 +54,23 @@ def test_preprocessor_madcow_implementation_switch(monkeypatch):
     monkeypatch.setenv("HIGH_ALT_MADCOW", "jax")
     with pytest.raises(ValueError):
         Preprocessor(("madcow",))
+
+
+def _synth_raw():
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[0:256, 0:320]
+    base = 20700 + 300 * np.sin(xx / 17.0) * np.cos(yy / 23.0) + 200 * (rng.random((256, 320)) > 0.995)
+    return (base + rng.normal(0, 15, base.shape)).astype(np.uint16)
+
+
+def test_altitude_switched_order():
+    raw = _synth_raw()
+    cam = dict(cam_fx=202.4, cam_fy=202.3, cam_cx=163.5, cam_cy=121.7, cam_k1=-0.2776, cam_k2=0.0649, cam_k3=0.0, cam_p1=0.00086, cam_p2=-0.00014)
+    pre = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS)
+    assert not pre._high(dict(cam, alt=300.0)) and pre._high(dict(cam, alt=500.0)) and not pre._high(cam)
+    low = pre(raw, dict(cam, alt=300.0))
+    old = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS, alt_threshold=None)(raw, dict(cam, alt=300.0))
+    assert np.array_equal(low, old)                                 # below the threshold = the 7.0.0 result
+    high = pre(raw, dict(cam, alt=1000.0))
+    assert high.shape == raw.shape and high.dtype == np.uint16 and (high > 0).mean() > 0.9
+    assert not np.array_equal(high, low)
