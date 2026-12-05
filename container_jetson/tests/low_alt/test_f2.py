@@ -382,3 +382,22 @@ def test_b_start_failure_leaves_d_alone(monkeypatch):
     assert loc._b_state == "off" and loc._b_client() is None
 
 
+# ---------------------------------------------------------------------------------- GPU cache release (router 1.2.0)
+def test_release_gpu_cache_per_frame(monkeypatch):
+    import types
+    sys.path.insert(0, CODE)
+    import altitude_router as ar
+    calls = []
+    fake = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: True, empty_cache=lambda: calls.append(1)))
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.delenv("GEOLOC_EMPTY_CACHE", raising=False)
+    ar.release_gpu_cache()
+    assert calls == [1]
+    monkeypatch.setenv("GEOLOC_EMPTY_CACHE", "0")
+    ar.release_gpu_cache()
+    assert calls == [1]                                                        # off switch
+    monkeypatch.delenv("GEOLOC_EMPTY_CACHE")
+    fake.cuda.empty_cache = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    ar.release_gpu_cache()                                                     # never fails a frame
+    monkeypatch.delitem(sys.modules, "torch")
+    ar.release_gpu_cache()                                                     # torch not loaded: nothing happens
