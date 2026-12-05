@@ -47,7 +47,7 @@ Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files
 | File | From | Role |
 |---|---|---|
 | `nadir.py` | `madcow_saved_maps/code/nadir.py` | Flat-ground orthorectifier with the full calibrated lens model; `to_nadir`, `invert_map` are imported (loaded as module `newprep_nadir`; its CLI and pandas are not used) |
-| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (needs torch; imported only with `GEOLOC_PREP_MADCOW=1`) |
+| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (needs torch; `madcow.py` is imported only with `GEOLOC_PREP_MADCOW=1` and, since low_alt 1.1.0, `GEOLOC_PREP_MADCOW_IMPL=torch`; the default is the non-vendored `low_alt/madcow_np.py`, which uses this `geometry.py`) |
 | `tirpp/enhance.py` | same | `robust_normalize`, `adaptive_wallis`. `clahe` there imports a `denoise` module that is not vendored and is never called |
 | `tirpp/__init__.py` | same | package marker |
 | `thermal/thermal_prep.py`, `restormer_arch.py`, `camera_maps.npz`, `README.txt` | `restormer_deploy/` | ThermalPrep (devignette, destripe, Restormer). **`restormer_thermal_merged.pth` (100 MB) is NOT vendored**: set `GEOLOC_PREP_THERMAL_CKPT` |

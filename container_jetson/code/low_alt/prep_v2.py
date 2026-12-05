@@ -14,6 +14,8 @@ Independent switches (env vars):
     GEOLOC_PREP_THERMAL=1          ThermalPrep on the raw frame first (devignette + destripe + Restormer); an
                                    ablation, not a default (rejected as TP1)
     GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
+    GEOLOC_PREP_MADCOW_IMPL=numpy|torch   MaDCoW implementation: numpy (default, low_alt/madcow_np.py, torch-free, same
+                                   results on the Jetson) or torch (vendored tirpp/madcow.py)
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -61,6 +63,7 @@ PREP = _env("GEOLOC_PREP", "v1", ("v1", "v2"))
 ON = PREP == "v2"
 THERMAL = _env("GEOLOC_PREP_THERMAL", "0", ("0", "1")) == "1"
 MADCOW = _env("GEOLOC_PREP_MADCOW", "0", ("0", "1")) == "1"
+MADCOW_IMPL = _env("GEOLOC_PREP_MADCOW_IMPL", "numpy", ("numpy", "torch"))
 WALLIS = _env("GEOLOC_PREP_WALLIS", "off", ("off", "match", "both"))
 DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or folder of them; "" = off
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
@@ -69,9 +72,11 @@ CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-dis
 H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
 
 # Misconfiguration fails loudly rather than silently running the old pipeline or double-applying a step.
-if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON):
-    raise ValueError("GEOLOC_PREP_THERMAL / _MADCOW / _WALLIS / _DEM are set but GEOLOC_PREP is not 'v2': "
+if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON or "GEOLOC_PREP_MADCOW_IMPL" in os.environ):
+    raise ValueError("GEOLOC_PREP_THERMAL / _MADCOW / _MADCOW_IMPL / _WALLIS / _DEM are set but GEOLOC_PREP is not 'v2': "
                      "they would be silently ignored")
+if ON and not MADCOW and "GEOLOC_PREP_MADCOW_IMPL" in os.environ:
+    raise ValueError("GEOLOC_PREP_MADCOW_IMPL is set but GEOLOC_PREP_MADCOW is not 1: it would be silently ignored")
 if DEM_ON and os.environ.get("GEOLOC_AGL") == "1":
     raise ValueError("GEOLOC_PREP_DEM and GEOLOC_AGL (G2) both replace the height: use one")
 if DEM_ON and not os.path.exists(DEM):
@@ -97,14 +102,17 @@ def _nadir():
 
 
 def _tirpp():
-    """tirpp.enhance always; tirpp.madcow (imports torch) only when MaDCoW is on."""
+    """tirpp.enhance always; the MaDCoW module only when MaDCoW is on: low_alt.madcow_np (GEOLOC_PREP_MADCOW_IMPL=numpy,
+    default; uses the vendored tirpp.geometry) or the vendored tirpp.madcow (=torch, imports torch)."""
     if "tirpp" not in _cache:
         if NEWPREP not in sys.path:
             sys.path.append(NEWPREP)          # append: never shadow existing imports
         from tirpp import enhance, geometry
         madcow = None
-        if MADCOW:
+        if MADCOW and MADCOW_IMPL == "torch":
             from tirpp import madcow
+        elif MADCOW:
+            from . import madcow_np as madcow
         _cache["tirpp"] = (enhance, geometry, madcow)
     return _cache["tirpp"]
 
@@ -289,7 +297,7 @@ def nadir_crop_v2(path, meta):
         return _compute(path, meta)
     import json
     stem = os.path.splitext(os.path.basename(path))[0]
-    sig = f"t{int(THERMAL)}m{int(MADCOW)}w{WALLIS}d{int(DEM_ON)}_h{float(meta['alt']):.3f}"
+    sig = f"t{int(THERMAL)}m{int(MADCOW)}{MADCOW_IMPL[0] if MADCOW else ''}w{WALLIS}d{int(DEM_ON)}_h{float(meta['alt']):.3f}"
     f = os.path.join(CACHE, f"{stem}_{sig}.npz")
     if os.path.exists(f):
         try:
@@ -310,7 +318,8 @@ def summary():
     """End-of-run line: frames processed and MaDCoW fallbacks."""
     n = max(STATS["frames"], 1)
     s = (f"prep_v2: {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame, "
-         f"thermal={int(THERMAL)} madcow={int(MADCOW)} (fallbacks {STATS['madcow_fallback']}) wallis={WALLIS}")
+         f"thermal={int(THERMAL)} madcow={int(MADCOW)}{f' ({MADCOW_IMPL})' if MADCOW else ''} "
+         f"(fallbacks {STATS['madcow_fallback']}) wallis={WALLIS}")
     if DEM_ON:
         s += (f" dem={os.path.basename(DEM)} ({STATS['dem_active']}/{STATS['dem_frames']} frames with w>0, "
               f"{STATS['dem_nodata']} without a DEM height)")

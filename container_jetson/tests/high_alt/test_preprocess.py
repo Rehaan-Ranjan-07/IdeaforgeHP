@@ -43,3 +43,14 @@ def test_restormer_madcow_on_synthetic_frame():
     assert (out > 0).mean() > 0.9                                   # ~98 % of the sensor grid is valid on real frames
     only_restormer = Preprocessor(("restormer",), weights_dir=WEIGHTS)(raw, meta)
     assert only_restormer.shape == raw.shape and float(only_restormer.min()) >= 1.0 - 1e-3
+
+
+def test_preprocessor_madcow_implementation_switch(monkeypatch):
+    """$HIGH_ALT_MADCOW selects madcow_np (default) or madcow.py (7.0.0); anything else fails when building."""
+    monkeypatch.delenv("HIGH_ALT_MADCOW", raising=False)
+    assert Preprocessor(("madcow",)).madcow_impl == "numpy"
+    monkeypatch.setenv("HIGH_ALT_MADCOW", "torch")
+    assert Preprocessor(("madcow",)).madcow_impl == "torch"
+    monkeypatch.setenv("HIGH_ALT_MADCOW", "jax")
+    with pytest.raises(ValueError):
+        Preprocessor(("madcow",))
