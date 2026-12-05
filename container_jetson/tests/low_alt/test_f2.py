@@ -67,3 +67,65 @@ def test_nms_reach_matches_reference_and_differs_from_one_tile_nms():
     assert F2.nms_reach(xy[:0], 1.0, 5).size == 0
 
 
+# --------------------------------------------------------------------------------------------------------- X4
+CFG = dict(prior_deg=3.0, prior_h_frac=0.15, f_scale_px=2.0, min_points=18)
+
+
+def _scene(w_deg, pos, noise_px, seed=0, n=80, alt=250.0, g=0.5):
+    """Matched points made by the X4 forward model: reported-attitude ground points G_rep, true attitude error w_deg, camera at pos."""
+    rs = np.random.RandomState(seed)
+    q_w = q_h = 320
+    oe, on = 12.0, -7.0
+    pq = np.column_stack([rs.uniform(10, 310, n), rs.uniform(10, 310, n)])
+    G = np.column_stack(F2.to_world(pq[:, 0], pq[:, 1], oe, on, g, q_w, q_h))
+    d = np.column_stack([G, np.full(n, -alt)]) @ F2._rotvec(np.radians(w_deg)).T
+    t = alt / -d[:, 2]
+    M = np.column_stack([pos[0] + t * d[:, 0], pos[1] + t * d[:, 1]])
+    ce, cn, sw, sh = 5.0, 3.0, 512, 512
+    ps = np.column_stack([(M[:, 0] - ce) / g + (sw - 1) / 2, (sh - 1) / 2 - (M[:, 1] - cn) / g]) + rs.normal(0, noise_px, (n, 2))
+    return pq, ps, dict(g=g, q_w=q_w, q_h=q_h, crop=(ce, cn, sw, sh), axis_offset=(oe, on), alt=alt)
+
+
+def _x3_position(pq, ps, sc):
+    """What the similarity fit gives: the query centre's matched map position minus the reported-attitude offset."""
+    ce, cn, sw, sh = sc["crop"]
+    g = sc["g"]
+    c = np.array([(sc["q_w"] - 1) / 2, (sc["q_h"] - 1) / 2])
+    A = np.column_stack([pq - c, np.ones(len(pq))])
+    sol = np.linalg.lstsq(A, ps, rcond=None)[0]
+    px, py = sol[2]
+    e, n = F2.to_world(px, py, ce, cn, g, sw, sh)
+    return e - sc["axis_offset"][0], n - sc["axis_offset"][1]
+
+
+def test_x4_accepts_a_real_attitude_error_and_moves_the_position_toward_the_truth():
+    pos = (40.0, -25.0)
+    for seed in range(3):
+        pq, ps, sc = _scene(w_deg=(2.0, -1.5, 0.5), pos=pos, noise_px=0.3, seed=seed)
+        x3 = _x3_position(pq, ps, sc)
+        e, n, info = F2.x4_bic(pq, ps, sc["g"], sc["q_w"], sc["q_h"], sc["crop"], sc["axis_offset"], sc["alt"], x3, CFG)
+        assert info["x4_accepted"] == 1 and info["x4_success"]
+        # the 3 deg prior keeps the free fit from taking the whole 2.5 deg error: measured 11.4 m (X3) -> about 6.5 m
+        assert math.hypot(e - pos[0], n - pos[1]) < 0.7 * math.hypot(x3[0] - pos[0], x3[1] - pos[1])
+
+
+def test_x4_never_moves_a_consistent_answer_by_more_than_the_noise():
+    """With no attitude error the median-RMS BIC test can still accept (its statistic is noisy: 1 of 3 seeds at 0.5 px), but the
+    free fit then sits on top of the fixed one, so the position barely moves. Same numbers as the Drive's x4_bic.py (checked
+    against it on 24 synthetic frames: identical decisions and positions to 1e-9)."""
+    pos = (40.0, -25.0)
+    for seed in range(6):
+        pq, ps, sc = _scene(w_deg=(0.0, 0.0, 0.0), pos=pos, noise_px=0.5, seed=seed)
+        x3 = _x3_position(pq, ps, sc)
+        e, n, info = F2.x4_bic(pq, ps, sc["g"], sc["q_w"], sc["q_h"], sc["crop"], sc["axis_offset"], sc["alt"], x3, CFG)
+        assert math.hypot(e - x3[0], n - x3[1]) < 1.0, info
+        if not info["x4_accepted"]:
+            assert (e, n) == x3
+
+
+def test_x4_too_few_points_keeps_x3():
+    pq, ps, sc = _scene(w_deg=(2.0, 0, 0), pos=(0.0, 0.0), noise_px=0.3, n=10)
+    e, n, info = F2.x4_bic(pq, ps, sc["g"], sc["q_w"], sc["q_h"], sc["crop"], sc["axis_offset"], sc["alt"], (1.0, 2.0), CFG)
+    assert (e, n) == (1.0, 2.0) and info["x4_accepted"] == 0
+
+
