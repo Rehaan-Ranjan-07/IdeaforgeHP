@@ -22,7 +22,7 @@ bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code
 """
 from __future__ import annotations
 
-__version__ = "7.1.0"
+__version__ = "8.0.0"
 
 import os
 import sys
