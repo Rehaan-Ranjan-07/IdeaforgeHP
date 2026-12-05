@@ -79,6 +79,94 @@ def height_factor(temp_c: float, z_takeoff: float = 0.0) -> float:
     return (float(temp_c) + 273.15) / (288.15 - 0.0065 * float(z_takeoff))
 
 
+CARRY_MIN_FRAMES = 3     # sweep_carry_temp: winning temperatures needed before the sweep starts off the 20 C default
+CARRY_GUARD = 0.8        # sweep_carry_temp: the start temperature must score >= this x the recent median winning score
+CARRY_KEEP = 5           # sweep_carry_temp: how many recent winners (answered frames) the median is taken over
+
+
+def parabola_vertex(ts, ss):
+    """Temperature of the vertex of the parabola through three (T, score) points; None when the fit is not a clear maximum
+    (not concave, a NaN / inf score, equal temperatures)."""
+    ts, ss = np.asarray(ts, float), np.asarray(ss, float)
+    if ts.shape != (3,) or ss.shape != (3,) or not (np.all(np.isfinite(ts)) and np.all(np.isfinite(ss))):
+        return None
+    if len(set(ts.tolist())) < 3:
+        return None
+    a, b, _ = np.polyfit(ts, ss, 2)
+    if not (np.isfinite(a) and np.isfinite(b)) or a >= -1e-12:
+        return None
+    return float(-b / (2.0 * a))
+
+
+def plan_sweep(order, run, start=None, side=1, ref_score=None, parabola=False, guard=CARRY_GUARD, base_T=20.0):
+    """Visit the temperature ladder `order` (ascending, deg C) with `run(T) -> precise score` (cached by the caller; NaN =
+    no match). Returns dict(visited=[T...], reopened=bool); the caller takes the best-scoring visited T.
+
+    Default hill-climb (the `sweep_hill` walk): base_T, the next lower step, then up the ladder while each step beats the one
+    below it. `parabola` (sweep_parabola): before a step is run, the parabola through the last three adjacent visited
+    points is fitted; when its vertex lies before the midpoint to that step the step is skipped (a ladder temperature is
+    still chosen by its measured score, only the probe beyond the peak is saved).
+    `start` (sweep_carry_temp): start the walk at this ladder temperature instead of base_T, evaluate it and ONE neighbour
+    (on `side`, +1 = warmer; the other side if it falls off the ladder) and climb on only while the neighbour beats it.
+    That is 2 evaluations when the start is right. Guard: if the start scores below `guard` x `ref_score` (the recent
+    median winning score) the prior is not trusted and the default hill-climb from base_T runs (visited values are reused).
+    """
+    n = len(order)
+    ev, visited = {}, []
+
+    def at(i):
+        if i not in ev:
+            visited.append(order[i])
+            ev[i] = run(order[i])
+        return ev[i]
+
+    def gate_skips(i, step):
+        """sweep_parabola: skip the step from i to i+step when three adjacent visited points put the peak before it."""
+        pts = [i - 2 * step, i - step, i]
+        if not parabola or not all(0 <= j < n and j in ev for j in pts):
+            return False
+        v = parabola_vertex([order[j] for j in pts], [ev[j] for j in pts])
+        if v is None:
+            return False
+        mid = 0.5 * (order[i] + order[i + step])
+        return v < mid if step > 0 else v > mid
+
+    def climb(i, step):
+        while 0 <= i + step < n:
+            if gate_skips(i, step):
+                break
+            at(i + step)
+            if not ev[i + step] > ev[i]:
+                break
+            i += step
+
+    def hill(i0):
+        at(i0)
+        if i0 - 1 >= 0:
+            at(i0 - 1)
+        climb(i0, 1)
+
+    i_base = int(np.argmin(np.abs(np.asarray(order, float) - float(base_T))))
+    reopened = False
+    if start is None:
+        hill(i_base)
+    else:
+        i0 = int(np.argmin(np.abs(np.asarray(order, float) - float(start))))
+        at(i0)
+        if ref_score is not None and not (ev[i0] >= float(guard) * float(ref_score)):
+            reopened = True
+            hill(i_base)
+        else:
+            nb = i0 + (1 if side >= 0 else -1)
+            if not 0 <= nb < n:
+                nb = i0 - (nb - i0)
+            if 0 <= nb < n:
+                at(nb)
+                if ev[nb] > ev[i0]:
+                    climb(nb, nb - i0)
+    return dict(visited=visited, reopened=reopened)
+
+
 class Locator:
     def __init__(self, map_paths, dem_dir=None, area_radius_m: float = 0.0, topk: int = 4, area_pool: int = 2,
                  edge_ksize: int = 3, reject_rule: str = _reject.DEFAULT_RULE, reject_thr: float | None = None,
@@ -171,6 +259,20 @@ class Locator:
         self.frame_time_limit_s = float(frame_time_limit_s) if frame_time_limit_s else None
         self._deadline = None
         self._warned = set()
+        # sweep_carry_temp: winning temperature / precise score of recent ANSWERED frames (one flight ~ one air temperature)
+        from collections import deque
+        self._T_hist, self._S_hist = deque(maxlen=CARRY_KEEP), deque(maxlen=CARRY_KEEP)
+        self._sweep_best = (np.nan, np.nan)
+
+    def _note_temp(self, rej, res):
+        """sweep_carry_temp: remember the winning temperature and precise score of a frame that was ANSWERED (not refused,
+        not a failed match), the prior for the next frames' sweeps. No-op without the flag or the sweep."""
+        if not (_fast.ON.get("sweep_carry_temp") and self.sweep and not rej.get("refused") and res.get("success")):
+            return
+        bT, bS = self._sweep_best
+        if np.isfinite(bT) and np.isfinite(bS):
+            self._T_hist.append(float(bT))
+            self._S_hist.append(float(bS))
 
     def _warn(self, key, msg):
         if key not in self._warned:
@@ -311,7 +413,19 @@ class Locator:
             return s
 
         temps = self.height_temps
-        if _fast.ON.get("sweep_hill") and 20.0 in temps:
+        carry, para = bool(_fast.ON.get("sweep_carry_temp")), bool(_fast.ON.get("sweep_parabola"))
+        plan = None
+        if (carry or para) and 20.0 in temps:
+            kw = {}
+            if carry and len(self._T_hist) >= CARRY_MIN_FRAMES:
+                order = sorted(temps)
+                mean_T = float(np.mean(self._T_hist))
+                start = order[int(np.argmin(np.abs(np.asarray(order) - float(np.median(self._T_hist)))))]
+                nxt = [t for t in order if t != start]
+                side = 1 if not nxt else (1 if min(nxt, key=lambda t: (abs(t - mean_T), -t)) > start else -1)
+                kw = dict(start=start, side=side, ref_score=float(np.median(self._S_hist)))
+            plan = plan_sweep(sorted(temps), run, parabola=para, **kw)
+        elif _fast.ON.get("sweep_hill") and 20.0 in temps:
             order = sorted(temps)
             i0 = order.index(20.0)
             # 20, then 10 and 30; up the ladder only while the next temperature beats the one below it
@@ -339,6 +453,9 @@ class Locator:
             if np.isfinite(s) and d is not None and d.get("success") and (best is None or s > best[0]):
                 best = (s, T, f, d, ffn)
         hs = dict(height_T=np.nan, height_f=1.0, height_scores=json.dumps(scores), height_nevals=len(got))
+        if plan is not None:                                        # sweep_carry_temp / sweep_parabola: what was visited
+            hs.update(height_order=json.dumps(plan["visited"]), height_reopened=bool(plan["reopened"]))
+        self._sweep_best = (best[1], best[0]) if best is not None else (np.nan, np.nan)
         anchor = None
         if best is not None:
             s, T, f, d, ffn = best
@@ -515,6 +632,7 @@ class Locator:
                     answer_rank = k + 1
                     break
             t_fb = time.perf_counter() - tf0
+        self._note_temp(rej, res)
         out = dict(status="no_match", lat=np.nan, lon=np.nan, lat_answer=np.nan, lon_answer=np.nan, **rej,
                    score=res.get("dense_score", np.nan), stage="area", decided_by=res.get("decided_by", ""),
                    crop_m=res.get("crop_max_m", np.nan),

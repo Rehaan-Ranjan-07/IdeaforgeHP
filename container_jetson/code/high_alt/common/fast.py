@@ -13,6 +13,11 @@ may move answers (checked on the full Rajasthan 290 run):
   sweep_narrow          height sweep: only the turns next to the one the fine stage found
   tile_reanchor         tile consensus reuses the sweep winner's position and turn instead of a new precise check
 opt-in by name only, never in 'all' or 'exact':
+  sweep_carry_temp      height sweep starts at the median winning temperature of the last answered frames (3 needed, else the
+                        20 C default) and evaluates it plus one neighbour; if the start scores < 0.8 x the recent median
+                        winning score the default hill-climb from 20 C runs instead
+  sweep_parabola        height sweep: before probing the next ladder step a parabola through the last three visited points
+                        is fitted; the step is skipped when its vertex lies before the midpoint to that step
   cand_fallback         when coarse rank 1 is REFUSED, ranks 2..topk get the same chain in coarse order; first pass wins
   fallback_quick_vote   with cand_fallback: a candidate first gets a quick tile vote (no height sweep); only reaching
                         --fallback-gate (default 2/9) earns the sweep and the real vote
@@ -28,9 +33,9 @@ from __future__ import annotations
 
 FLAGS = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "sweep_hill", "sweep_narrow", "tile_reanchor",
          "batch_tiles", "prefetch", "tmpl_cache", "cand_fallback", "fallback_quick_vote",
-         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile")
+         "batch_turns", "batch_blocks", "gpu_warp", "gpu_quantile", "sweep_carry_temp", "sweep_parabola")
 EXACT = ("reuse_refine", "sweep_refine_winner", "coarse_gpu", "batch_tiles", "prefetch", "tmpl_cache")
-OPT_IN = ("cand_fallback", "fallback_quick_vote")
+OPT_IN = ("cand_fallback", "fallback_quick_vote", "sweep_carry_temp", "sweep_parabola")
 
 ON: dict = {k: False for k in FLAGS}
 
