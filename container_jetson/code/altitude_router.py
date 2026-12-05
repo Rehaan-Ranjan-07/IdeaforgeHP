@@ -4,7 +4,7 @@
 Rule: alt >= ALT_SPLIT_M -> high, else low. `alt` is the metadata column "UAV altitude above the take-off point,
 meters" (interface/metadata.schema.json); a missing or non-numeric alt goes to FALLBACK.
 
-Env: GEOLOC_ALT_SPLIT_M (default 300.0, placeholder: tune on the dev set), GEOLOC_ALT_FALLBACK ("high" or "low").
+Env: GEOLOC_ALT_SPLIT_M (default 500.0: lowest altitude the high pipeline supports on the Jetson; tuned on the 500-frame dev set), GEOLOC_ALT_FALLBACK ("high" or "low").
 
 Each pipeline module (`pipeline_high`, `pipeline_low`) exposes load() -> state and
 localize_one(image_path, meta, state) -> (lat, lon, confidence) or None. A missing module becomes a no_match stub.
@@ -21,7 +21,7 @@ import time
 __version__ = "1.0.0"
 
 HIGH, LOW = "high", "low"
-ALT_SPLIT_M = float(os.environ.get("GEOLOC_ALT_SPLIT_M", "300.0"))
+ALT_SPLIT_M = float(os.environ.get("GEOLOC_ALT_SPLIT_M", "500.0"))
 FALLBACK = os.environ.get("GEOLOC_ALT_FALLBACK", HIGH)
 if FALLBACK not in (HIGH, LOW):
     sys.exit(f"GEOLOC_ALT_FALLBACK must be '{HIGH}' or '{LOW}', got {FALLBACK!r}")

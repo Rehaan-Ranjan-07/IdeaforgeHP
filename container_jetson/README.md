@@ -13,7 +13,7 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
 
 ## Code status
 - `code/run` (run 1.2.0): serve protocol; every metadata row goes through `code/altitude_router.py` (1.0.0):
-  `alt >= GEOLOC_ALT_SPLIT_M` (default **300 m, placeholder**) -> high-altitude pipeline, else low-altitude pipeline.
+  `alt >= GEOLOC_ALT_SPLIT_M` (default **500 m**, the lowest altitude the high pipeline supports on the Jetson; best split on the 500-frame dev set) -> high-altitude pipeline, else low-altitude pipeline.
 - High-altitude pipeline: `code/high_alt/` **7.0.0** = `code_v7_fast` ported to the Jetson stack (same settings as its
   `run_tile.sh`). Versions, module moves, every change and its check: `code/high_alt/CHANGELOG.md`.
 - Low-altitude pipeline: `code/low_alt/` **1.0.0** = p1_pipeline (`aquibvishesh` @ 4f7a57d, `geoloc/`) ported unchanged in
@@ -99,7 +99,7 @@ aside first). Test the frozen files: on x86 + GPU `evaluate.py --submission <tea
 After 6 Dec keep the overall approach; list every later change in the report.
 
 ## To do
-- Measure on the Jetson (above); set the real altitude split (placeholder 300 m).
+- Measure on the Jetson (above); altitude split is set to 500 m (dev-set analysis); re-check after Jetson measurements.
 - Add `models/low_alt/` weights and `models/dem/` tiles (the preprocessing runs offline on the GPU server, so the DEM
   must be in `models/` before the freeze).
 - Build and test `../container_gpu` on an x86 + GPU machine (Blackwell if available); run
