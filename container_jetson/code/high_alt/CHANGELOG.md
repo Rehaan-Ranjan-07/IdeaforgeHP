@@ -3,6 +3,90 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 8.0.0 (2026-12-05): altitude-switched preprocessing order (code_v9_prepalt), on by default
+
+MAJOR: answers change on purpose for every frame with `alt >= 500 m` (the versioning rule in `high_alt/__init__.py`). Below 500 m, or
+with no usable `alt`, the order is the old one and the result is identical. Ported from `code_v9_prepalt` (`ppt/preprocess/`), whose
+`Preprocessor.__call__` and `thermal_prep.py` the port matches line for line apart from the import paths; `serve.py` is unchanged.
+
+- `image_proc.Preprocessor(steps, weights_dir, alt_threshold=500.0, high_sensor_fix=True)`:
+  - alt < 500 m: sensor fix -> Restormer -> MaDCoW -> Wallis (7.x order);
+  - alt >= 500 m: sensor fix (devignette + destripe on the raw grid) -> MaDCoW -> Restormer on the warped frame, with the warp's
+    validity mask -> Wallis. The MaDCoW implementation switch (7.1.0) applies in both orders.
+  - `alt_threshold=0` / `None` restores the old order for every frame.
+- `image_proc/thermal_prep.py`: devignette / destripe raise on input that is not the raw grid, `restore(valid=, keep=)`, `day_night`
+  returns `(label, range)`, torch is imported lazily.
+- Test `test_altitude_switched_order` (the old order below the threshold is bit-identical to `alt_threshold=None`).
+
+Checked on the Jetson (Orin Nano, 2026-12-05, 50 dev frames >= 500 m with 5 km offsets, current main vs this change, same preprocess
+and flags; logs in docs/bench_results/nano_2026-12-05/): `tests/high_alt` 119 passed, 1 skipped, 1 xfailed. All 50 frames: accuracy
+0.818 -> 0.798 (one new false accept: a 2009 m frame main refused, tile_cons 0.429, is answered 3.6 km off because a different
+height hypothesis reaches tile_cons 0.625 >= the 0.556 refusal threshold, -20 points). **Frames below 2000 m (46; the metadata of the
+frames above 2000 m is considered unreliable): accuracy 0.854 -> 0.876 (+0.022, +10 points), carried by two frames (+4, +6); paired
+bootstrap 95 % interval of the difference 0.000 .. +0.057**. 46 of 46 comparable answers move by a median of 1.55 m (p90 4.4, max 6.2 m),
+median error against the truth unchanged (12.88 vs 12.51 m; 8 frames closer, 9 farther by more than 1 m). Cost: `prep` 2.67 -> 2.81 s
+(+0.14 s), wall 11.56 -> 11.66 s per image.
+Not checked: a larger dev set (the benefit is small and rests on 2 frames), the Orin NX, whether the 0.556 refusal threshold (tuned for
+the old preprocessing) still suits the new order.
+
+## 7.2.0 (2026-12-05): precomputed coarse map features (on by default), uncompressed map cache, per-frame time split
+
+The uncompressed cache holds the same pixels (answers identical). The precomputed coarse features are **on by default**
+(`SETTINGS["coarse_precomputed"] = True`; off with `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'`) and move the
+coarse scores a little: Orin Nano, 50 dev frames >= 500 m with 5 km offsets, off vs on: answers shift by a median of 0.5 m
+(p90 2.5 m, max 5.9 m), median error against the truth 12.79 vs 12.80 m, one frame crosses the 0.556 tile refusal threshold
+(refused -> answered), wall time 12.45 -> 11.56 s per image (-0.89 s: map features 0.89 s -> 0, precomputed window reads
++0.88 s), serve start-up +112 s (SHA-256 check of the 6.6 GB features), peak memory 6.1 -> 4.9 GB.
+`map_prep.FORMAT_VERSION` 1 -> 2: re-run `code/preprocess` (Nano: 847 s, coarse_feat 6.62 GB in 606 s).
+
+- `map_prep/coarse_feat.py` (new): the coarse search's map features (CFOG, 9 channels) computed ONCE for the whole map on a
+  ladder of pixel sizes (2.0 ... 22.6 m, 4 steps per octave), stored as uint8 `.npy` under
+  `<preprocess>/high_alt/coarse_feat/` with `coarse_feat.json` (grid, stretch, SHA-256). Built by `prepare.run` after the map
+  cache; a failure there is a WARNING (partial files removed) and serve computes the features on the fly. The serve-time
+  fallback build into `/tmp` (RAM) never builds them. Disk: ~0.8 GB per 100 km2 of map (measured 74 MB for 9 km2).
+- `runner/area.py`: `coarse_search` / `_coarse_search_bands` / `area_coarse` take `coarse_feat` (a `Bound` of the frame).
+  When a ladder level is at most one step (+19 %) coarser than the coarse pixel, the coarse pixel becomes that level and the
+  map window is cropped + warped from it (with the orientation channels turned by the grid-north angle) instead of read
+  from the GeoTIFF and run through `cfog_torch`. Frames that use the pooled fingerprint (K > 1) keep the original path
+  exactly. `info["coarse_src"]` / the `coarse_src` column say which path ran. `cfog_torch` gained `lohi` / `fill` (fixed
+  stretch for the tile-by-tile build; default None = unchanged).
+- `runner/locate.py`: `Locator(coarse_feat=...)` binds the features to each frame's search centre.
+- `runner/serve.py`: setting `coarse_precomputed` (default True; off: `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed":
+  false}'`), features loaded and SHA-256 verified in `load()` (memory-mapped: nothing is read into RAM up front); the frame
+  log line now also prints `split s: map / feat / coarse / fine / sweep / tile` and the coarse source.
+- `map_prep/cache.py`: the x2/x4/x8 copies are written uncompressed (`COPY_COMPRESS = None`; was deflate). Same pixels.
+  Measured on x86 (cold GDAL cache): a 4400 px coarse window from the x2 copy 1.09 s -> 0.36 s; 2400 px from x4 0.31 -> 0.07 s.
+
+Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10.0.84, torch 2.8.0 CPU, rasterio 1.4.4; `tests/high_alt`: 82 passed,
+7 skipped (CUDA)):
+- `test_coarse_feat.py`: precomputed window vs `cfog_torch(sample_window)` on a map whose grid is ~6 deg off true north:
+  correlation 0.999 (without the orientation correction 0.975, with the wrong sign 0.900); `coarse_search` finds the drone
+  with either path; `prepare.run` -> `load_manifest` -> `CoarseFeatures.load` -> `Locator` answers within 2 m of the
+  on-the-fly Locator on the synthetic scene.
+- One 5000 x 5000 px coarse window (13 km map, CPU torch): on the fly 17.9 s, peak RSS +5.7 GB; precomputed 3.0 s,
+  +1.7 GB (0.86 GB of it is the returned float32 window, which the on-the-fly path returns too). On the Orin the feature
+  part runs on the GPU in both paths; there GPU memory is system memory, so the lower peak matters as much as the time.
+
+Checked on the Jetson (Orin Nano, 2026-12-05, 50 dev frames >= 500 m): see above; the logs are in docs/bench_results/nano_2026-12-05/.
+Not yet checked: a larger dev set, the Orin NX, and the coarse rank of the truth.
+
+## 7.1.0 (2026-12-04): MaDCoW without torch, same answers
+
+`image_proc.Preprocessor` runs MaDCoW on the new `image_proc/tirpp/madcow_np.py` by default (`$HIGH_ALT_MADCOW=numpy`;
+`torch` selects `tirpp/madcow.py`, the 7.0.0 code, which is unchanged). New modules: `tirpp/madcow_np.py` (warper),
+`tirpp/lbfgs_np.py` (torch.optim.LBFGS strong-Wolfe port), `tirpp/torch_numerics.py` (torch 2.8.0 CPU kernel replicas).
+
+Answers unchanged on the Jetson: with its default numerics on aarch64, madcow_np reproduces the Jetson torch wheel's float64
+arithmetic (cascade sums with 2 lanes, the BLAS ddot_/daxpy_ torch links, autograd formulas and accumulation order,
+CrossKernel's FMA contraction, torch's 0-d tensor semantics in L-BFGS), so mesh, map_x, map_y and mask are bit-identical
+to madcow.py. Checked: `tests/jetson/madcow_bit_identical.py` in the Jetson base image under qemu cortex-a78ae with the
+Dockerfile's torch wheel and system OpenBLAS (12/12 synthetic frames bit-identical); `tests/jetson/probe_torch_kernels.py`
+records the kernel behaviour the defaults assume. On x86 (development only) the default is NumPy's own rounding: the
+same algorithm within the torch warp's 1-ulp sensitivity, not bit-identical (`tests/high_alt/test_madcow_np.py`).
+
+Speed (single thread): x86 413 -> 186 ms per frame for the warp; Jetson under emulation 5.5-9.9 s -> 2.5-3.3 s. To be
+timed on the device.
+
 ## 7.0.0 (2026-12-04): code_v7_fast ported to the Jetson
 
 Source: `code_v7_fast` (Python 3.11, numpy 2.4.6, opencv-python 5.0.0.93, torch 2.14.1, scipy 1.17.1, pyproj 3.7.2,

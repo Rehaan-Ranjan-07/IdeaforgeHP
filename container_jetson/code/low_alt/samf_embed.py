@@ -138,3 +138,19 @@ class SamfEmbedder:
     def tiles01(self, greys):
         """float32 [0, 1] grey tiles, 256 x 256 -> (n, 8192). No contrast boost: training applies it to thermal only."""
         return self.tiles([(np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8) for g in greys])
+
+
+# low_alt 2.0.0: SAMF-D1 (DINOv2-B/14 backbone, 252 px) replaces the paper's Swin SAMF when GEOLOC_SAMF_IMPL=d1 (F'').
+# Same interface (.dim, .queries, .tiles, .tiles01). A replacement, not an addition: both networks use the python package
+# names `model` and `parser`, so only one can be imported in a process. The tile banks and whitening must be built with the
+# same implementation (preprocess does, from the same setting).
+if os.environ.get("GEOLOC_SAMF_IMPL") == "d1":
+    D1_DIR = os.environ.get("GEOLOC_D1_DIR") or os.path.join(os.path.dirname(SAMF_DIR), "samf_d1")
+    D1_CKPT = os.environ.get("GEOLOC_D1_CKPT") or os.path.join(config.MODELS, "samf_d1", "D1bestmodel.pth")
+    if D1_DIR not in sys.path:
+        sys.path.insert(0, D1_DIR)
+    from samf_d1_embed import SamfD1Embedder as _D1
+
+    class SamfEmbedder(_D1):                                       # noqa: F811  (deliberate replacement)
+        def __init__(self, models_dir=None, device=None, contrast=3.0):
+            super().__init__(ckpt=D1_CKPT, d1_dir=D1_DIR, device=device, contrast=contrast)

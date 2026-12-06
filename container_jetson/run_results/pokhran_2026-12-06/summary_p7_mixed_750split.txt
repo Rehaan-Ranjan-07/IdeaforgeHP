@@ -1,0 +1,38 @@
+EVAL MONITOR  03:50:15   frames 186/500   mean   13.2 s/frame   ETA 1.1 h   (monitor up 0 min)
+
+MEMORY  (1111 samples, last 01:00:33  !! logger stopped?)
+  now   used 12461 / 15655 MB   avail  3194 MB   swap 1025 MB   container 6.971GiB   serve 4304 MB   B worker 1873 MB  gpu 0%
+  peak  used 14735 MB at 00:07:34 (serve 3136, B worker 1075)   lowest avail   920 MB at 00:07:34   serve peak 4831   B worker peak 1930
+  used  ▁▁▁▂▆▆▅▁▁▁▃▃▁▁▃▃▃▂▁▁▁▁▁▁▁▁▁▁▂▆▁▁▁▁▁▁▃▃▁▁▄▄▁▁▂▂▁▁▁▁▂▂▂▂▂▂█▇▁▁   (last 60 samples, 12371-13536 MB)
+
+PER ALTITUDE BAND                       |  accuracy            |   error (m)       |   latency (s / frame)        
+band (m)      pipe       done  |  score  answ% wrong  |    p50     p90 e/sig  |  mean    p50    p90    max >30s
+100-250       low       26/70  |  0.615     92     1  |    7.9    17.6  0.96  |  12.2   12.0   14.6   17.7    0
+250-500       low      40/108  |  0.848     98     0  |    7.8    15.4  0.82  |  13.4   13.4   15.3   15.9    0
+500-750       low       29/80  |  0.914     97     0  |    8.1    11.3  0.64  |  12.8   12.8   14.3   16.4    0
+750-1000      high      20/51  |  0.870     95     0  |   11.5    19.8  0.76  |  17.6   17.9   19.1   20.7    0
+1000-1500     high     39/104  |  0.908    100     0  |   13.6    29.1  0.65  |  13.1   13.1   14.7   15.9    0
+1500-2000     high      20/55  |  0.780     95     0  |   22.8    58.4  0.90  |  11.2   11.1   12.2   13.7    0
+2000-inf      high      12/32  |  0.250     75     1  |   59.2   915.4  1.92  |  11.4   11.4   12.4   13.0    0
+ALL                   186/500  |  0.795     95     2
+
+E0 (D + B) per band:   B=2   B+D=2   D=5   agree=82   none=2   refuse=2
+  agree: D and B within 2 sigma | D: D only | B, B+D: D had no fit | refuse: they disagree | none: neither
+  100-250     B=2  B+D=2  D=2  agree=18  none=1  refuse=1
+  250-500     D=2  agree=37  none=1
+  500-750     D=1  agree=27  refuse=1
+
+LOW-ALT stages (s)  frames 95  match 91  no_match 4    HIGH-ALT stages (s)  frames 91  match 86  no_match 5
+stage       n   mean    p50    p90    max  share       stage       n   mean    p50    p90    max  share
+wall       95  12.91  12.80  14.92  17.70              wall       91  13.45  12.70  18.00  20.70
+prep       95   3.32   3.32   3.52   3.63    26%       prep       91   3.77   3.80   3.90   4.00    28%
+embed      95   0.53   0.54   0.55   0.63     4%       locate     91   9.68   9.00  14.20  17.10    72%
+search     95   0.12   0.08   0.25   0.45     1%       map        91   0.40   0.36   0.44   4.31     3%
+vote       95   2.71   2.75   4.97   6.50    21%       feat       91   0.80   0.65   1.54   1.85     6%
+cfog       95   4.81   4.80   5.97   7.88    37%       coarse     91   6.51   5.60  10.49  14.28    48%
+refine     95   0.05   0.05   0.07   0.32     0%       fine       91   1.51   1.50   1.82   2.18    11%
+x3         95   0.93   0.53   1.38   5.62     7%       sweep      91   1.19   1.14   1.47   2.00     9%
+x4         89   0.03   0.03   0.04   0.11     0%       tile       91   0.40   0.40   0.48   0.55     3%
+b_wait     95   0.34   0.00   1.02   4.88     3%       no_match: refused x5
+total      95  12.90  12.84  14.90  17.70
+no_match: e0 refuse x2, e0 none x2

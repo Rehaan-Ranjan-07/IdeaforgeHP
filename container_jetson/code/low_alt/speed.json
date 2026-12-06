@@ -1,0 +1,5 @@
+{
+  "_note": "low_alt 1.2.0 speed settings, kept apart from constants.json (the frozen, validated constants stay byte-identical). pyramid_compress: 'none' = uncompressed pyramid copies (same pixels as 'deflate', no decode per window read; ~1.5-2x the disk). ladder: the CFOG rerank's precomputed map ladder (ladder.py). build = what map preprocessing writes ([] = nothing); use = what serve uses: 'off' (default until checked on the dev set), 'grey' (map reads replaced) or 'cfog' (map reads and map-side CFOG replaced); env GEOLOC_LOW_LADDER overrides use. Disk per 100 km2 of map at 4 steps per octave: grey 1-32 m ~0.7 GB, cfog 2-32 m ~0.8 GB. Serve memory-maps the levels (nothing is loaded into RAM up front).",
+  "pyramid_compress": "none",
+  "ladder": {"use": "off", "build": ["grey", "cfog"], "min_m": 1.0, "max_m": 32.0, "steps_per_octave": 4, "cfog_min_m": 2.0, "tile": 2048}
+}

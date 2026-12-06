@@ -9,6 +9,9 @@ unreadable or CRS-less files skipped with a warning):
      (relative path, size, SHA-256), maps to open and cache root as paths relative to {"base": "preprocess" | "map"} (so it
      survives preprocessing on another machine with the same /data layout), base_res, timings.
 
+(7.2.0) also <out>/high_alt/coarse_feat/: precomputed coarse CFOG features of the whole map (coarse_feat.py), optional: a failure
+there is a WARNING and serve computes the coarse features on the fly; manifest key coarse_feat.
+
 API used by runner/serve.py:
   run(map_dir, out_dir, log) -> manifest dict
   load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "versions", "manifest"}
@@ -134,8 +137,9 @@ def _versions():
     return out, err
 
 
-def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BASE_RES) -> dict:
-    """Prepare every map in map_dir into <out_dir>/high_alt/; returns the manifest. RuntimeError / cache.CacheError on failure."""
+def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BASE_RES, build_coarse=False) -> dict:
+    """Prepare every map in map_dir into <out_dir>/high_alt/ (coarse_feat/ only when build_coarse=True; default False); returns the manifest.
+    RuntimeError / cache.CacheError on failure; a failure of the coarse features alone is a WARNING (manifest coarse_feat None)."""
     t_all = time.perf_counter()
     map_dir, out_dir = Path(map_dir), Path(out_dir)
     root = out_dir / SUBDIR
@@ -192,6 +196,23 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
             t = time.perf_counter()
             cache.verify(use, log=log)
             tm["verify_s"] = round(time.perf_counter() - t, 2)
+        coarse = None
+        if build_coarse:                       # 7.2.0: needs the cache root set (it reads the cached copies)
+            from high_alt.map_prep import coarse_feat
+            t = time.perf_counter()
+            log(f"building precomputed coarse features (ladder {coarse_feat.LADDER[0]}-{coarse_feat.LADDER[-1]} m) ...")
+            try:
+                opened = [Path(out_dir) / m["path"] if m["base"] == "preprocess" else Path(map_dir) / m["path"]
+                          for m in to_open]
+                cman = coarse_feat.build(opened, root / coarse_feat.SUBDIR, log=log)
+                coarse = dict(base="preprocess", path=_rel(root / coarse_feat.SUBDIR, out_dir),
+                              levels=len(cman["levels"]), bytes=cman["total_bytes"])
+            except Exception as e:  # noqa: BLE001  (optional speed-up: never fails the map preparation)
+                import shutil
+                shutil.rmtree(root / coarse_feat.SUBDIR, ignore_errors=True)    # no half-built levels left on disk
+                log(f"WARNING: precomputed coarse features failed ({type(e).__name__}: {e}); serve will compute "
+                    "the coarse features on the fly")
+            timings["coarse_feat_s"] = round(time.perf_counter() - t, 2)
     finally:
         cache.set_cache_root(prev_root)
 
@@ -202,7 +223,7 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
                          opencv=cv2.__version__, rasterio=_mod_version("rasterio")),
                base_res=base_res, cache_version=cache.CACHE_VERSION, cache_levels=list(cache.LEVELS),
                sources=sources, maps=to_open, cache_root=dict(base="preprocess", path=_rel(cache_dir, out_dir)),
-               timings=timings)
+               coarse_feat=coarse, timings=timings)
     tmp = man_path.with_name(MANIFEST + ".tmp")
     tmp.write_text(json.dumps(man, indent=1), encoding="utf-8")
     os.replace(tmp, man_path)
@@ -256,7 +277,10 @@ def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dic
     root = _resolve(man.get("cache_root"), preprocess_dir, map_dir, "cache_root")
     if not root.is_dir():
         raise RuntimeError(f"{man_path}: cache folder missing: {root}")
+    cf = man.get("coarse_feat")
+    cf_dir = _resolve(cf, preprocess_dir, map_dir, "coarse_feat") if cf else None
     return {"maps": [str(p.absolute()) for p in maps], "cache_root": str(root.absolute()),
+            "coarse_feat": str(cf_dir.absolute()) if cf_dir is not None and cf_dir.is_dir() else None,
             "versions": man.get("versions"), "manifest": man}
 
 
@@ -308,7 +332,7 @@ def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scra
         return res
     log(f"WARNING: high_alt: preparing the map now into {scratch_dir} (base copy + hashed cache; about 1 min per map "
         "on a CPU, more on the Jetson); /data/preprocess should have held it (run code/preprocess)")
-    run(map_dir, scratch_dir, log=log)
+    run(map_dir, scratch_dir, log=log, build_coarse=False)   # /tmp is RAM: no precomputed coarse features here
     res = load_manifest(scratch_dir, map_dir)
     _check_sources(res["manifest"], map_dir, found)
     cache.set_cache_root(res["cache_root"])                  # run() already verified every cache

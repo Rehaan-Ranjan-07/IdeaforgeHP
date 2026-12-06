@@ -1,0 +1,413 @@
+[high_alt] versions: {"common": "7.0.0", "high_alt": "8.0.0", "image_proc": "8.0.0", "map_prep": "7.2.0", "map_prep.FORMAT_VERSION": 2, "runner": "7.2.0"} | serve 7.2.0
+[high_alt] settings: {"fast": "all,-prefetch", "area_radius_m": 5000.0, "topk": 4, "area_pool": 2, "edge_ksize": 3, "reject_rule": "tile", "reject_thr": null, "skip_fine_if_refused": false, "search_m": 70.0, "map_offset_ne": null, "height_temps_c": [10.0, 20.0, 30.0, 40.0, 50.0], "coarse_only": false, "no_fine": false, "fine_stage": "rank1", "map_cache": true, "preprocess": "restormer,madcow,demgate", "fallback_thr": null, "fallback_min_score": 0.1, "fallback_gate": 0.5555555555555556, "coarse_temp_max": 25.0, "coarse_centre_temp": null, "frame_time_limit_s": 25.0, "trace": false, "coarse_precomputed": true}
+[high_alt] folders: map /data/map | preprocess /data/preprocess | models /data/models | scratch /tmp/high_alt_prep
+[high_alt] map cache OK: BAND.base.tif -> BAND.base.x2.tif (1.12 m), BAND.base.x4.tif (2.24 m), BAND.base.x8.tif (4.48 m) [source sha256 77023e1e9cac]
+[high_alt] map cache OK: BAND.base.relief.tif -> BAND.base.relief.x2.tif (1.12 m), BAND.base.relief.x4.tif (2.24 m), BAND.base.relief.x8.tif (4.48 m) [source sha256 61a5bc74e024]
+[high_alt] high_alt maps from the preprocess output in /data/preprocess (2 map(s), cache /data/preprocess/high_alt/map_cache, 42 s)
+[high_alt] maps: ['/data/map/tile_2684532111/BAND.base.tif', '/data/map/tile_2684532121/BAND.base.relief.tif'] | map cache: /data/preprocess/high_alt/map_cache
+[high_alt] WARNING: coarse_precomputed is on but the preprocess output has no coarse features; on the fly
+map cache OK: BAND.base.tif -> BAND.base.x2.tif (1.12 m), BAND.base.x4.tif (2.24 m), BAND.base.x8.tif (4.48 m) [source sha256 77023e1e9cac]
+map cache OK: BAND.base.relief.tif -> BAND.base.relief.x2.tif (1.12 m), BAND.base.relief.x4.tif (2.24 m), BAND.base.relief.x8.tif (4.48 m) [source sha256 61a5bc74e024]
+[high_alt] Locator: whole-area +-5000 m, top 4 | fine stage rank1 | height sweep on | refusal tile consensus >= 0.556 | map cache on (verified) | DEM /data/models/dem | coarse features on the fly | preprocessing restormer,madcow,demgate | fast reuse_refine,sweep_refine_winner,coarse_gpu,sweep_hill,sweep_narrow,tile_reanchor,batch_tiles,tmpl_cache,batch_turns,batch_blocks,gpu_warp,gpu_quantile | device Orin
+[high_alt] warm-up: 16.0 s (status refused, )
+[high_alt] load: 68.2 s
+[altitude_router] high: loaded pipeline_high in 68.2 s
+[low_alt] versions {'low_alt': '2.1.1', 'source': "p1_pipeline (aquibvishesh @ 4f7a57d) + F'' (final_low_jet, 5 Dec 2026): D, B back-end, E0"}
+NOTE: GEOLOC_TAD=off -- no TAD model; images are area-average pooled straight to 256 px instead of TAD x2 encoder passes.
+/usr/local/lib/python3.10/dist-packages/timm/models/registry.py:4: FutureWarning: Importing from timm.models.registry is deprecated, please import via timm.models
+  warnings.warn(f"Importing from {__name__} is deprecated, please import via timm.models", FutureWarning)
+INFO:root:Loading DINOv2 backbone: /data/code/low_alt/third_party/samf_d1/dinov2-base
+INFO:root:DINOv2: depth=12, dim=768, patch=14, registers=0, trainable blocks=4
+/data/models/low_alt/torch/hub/facebookresearch_dinov2_main/dinov2/layers/swiglu_ffn.py:51: UserWarning: xFormers is not available (SwiGLU)
+  warnings.warn("xFormers is not available (SwiGLU)")
+/data/models/low_alt/torch/hub/facebookresearch_dinov2_main/dinov2/layers/attention.py:33: UserWarning: xFormers is not available (Attention)
+  warnings.warn("xFormers is not available (Attention)")
+/data/models/low_alt/torch/hub/facebookresearch_dinov2_main/dinov2/layers/block.py:40: UserWarning: xFormers is not available (Block)
+  warnings.warn("xFormers is not available (Block)")
+INFO:dinov2:using MLP layer as FFN
+bank 'primary': 10 levels, 6 whitened, rest raw
+bank 'second': 10 levels, 6 whitened, rest raw
+Localizer ready on cuda: 2 map file(s), DEM on, 10 tile levels (160-3620 m)
+preloaded final prep, 4 reader threads in 1.3 s
+warm-up 2.4 s
+index: 211532 tiles in 10 sizes loaded in 17 s (3.5 GB on the GPU)
+index whitened to 1024 dims in 13 s (0.7 GB on the GPU)
+index: 211533 tiles in 10 sizes loaded in 3 s (1.7 GB on the GPU)
+index whitened to 1024 dims in 3 s (1.2 GB on the GPU)
+[b_worker] ready in 38 s: 2 map file(s), indexes ['d1', 'configa']
+B back-end ready in 41 s (overlap on)
+[altitude_router] low: loaded pipeline_low in 121.3 s
+[altitude_router] split at alt >= 750 m -> high, else low; bad alt -> high
+[altitude_router] 64017cb36f1b4463a9f410f961afd3af.png: alt=100.900002 -> low
+[low_alt] 64017cb36f1b4463a9f410f961afd3af.png: match p=0.000 in 13.5 s | s: prep 3.49 embed 0.63 search 0.30 vote 0.00 cfog 3.96 refine 0.32 x3 4.70 b_wait 0.00 total 13.45 | e0 B+D | cfog windows 196 read 1.77 s gpu 2.40 s [read 1.250 m]
+[altitude_router] 111f483275d74ebfa7cb4e2c83a25abb.png: alt=291.200012 -> low
+[low_alt] 111f483275d74ebfa7cb4e2c83a25abb.png: match p=0.740 in 15.9 s | s: prep 3.36 embed 0.53 search 0.10 vote 4.97 cfog 6.19 refine 0.05 x3 0.56 x4 0.05 b_wait 0.00 total 15.86 | e0 agree | cfog windows 364 read 2.03 s gpu 3.89 s [read 3.536 m]
+[altitude_router] 0785a1c008e645d2b1d375a15dd14d46.png: alt=1405.199951 -> high
+[high_alt] 0785a1c008e645d2b1d375a15dd14d46.png: ok 27.1558550 71.4659968 conf 1.000 | tile_cons 1.000 (n 9), score 0.171, height_T 20.0 | 12.9 s (prep 3.9 s, locate 9.0 s, gpu peak 2053 MB) | split s: map 0.32 feat 0.62 coarse 5.33 fine 2.10 sweep 1.09 tile 0.43 [coarse on_the_fly]
+[altitude_router] fcac7208b029445f9d815570286fcd72.png: alt=1086.800049 -> high
+[high_alt] fcac7208b029445f9d815570286fcd72.png: ok 27.0654501 71.4797024 conf 1.000 | tile_cons 1.000 (n 9), score 0.386, height_T 20.0 | 13.9 s (prep 3.7 s, locate 10.2 s, gpu peak 2151 MB) | split s: map 0.40 feat 0.84 coarse 6.45 fine 2.07 sweep 1.11 tile 0.49 [coarse on_the_fly]
+[altitude_router] ed42c39e2d2a44c4917e5f793964a61f.png: alt=1377.300049 -> high
+[high_alt] ed42c39e2d2a44c4917e5f793964a61f.png: ok 27.1162500 71.4749268 conf 1.000 | tile_cons 1.000 (n 6), score 0.194, height_T 20.0 | 14.0 s (prep 3.8 s, locate 10.2 s, gpu peak 2332 MB) | split s: map 0.31 feat 0.65 coarse 6.08 fine 2.18 sweep 1.50 tile 0.38 [coarse on_the_fly]
+[altitude_router] ef958c528aff403f8f529025126c2061.png: alt=682.900024 -> low
+[low_alt] ef958c528aff403f8f529025126c2061.png: match p=0.892 in 11.3 s | s: prep 3.40 embed 0.50 search 0.05 vote 1.92 cfog 3.69 refine 0.05 x3 0.84 x4 0.03 b_wait 0.71 total 11.25 | e0 agree | cfog windows 167 read 0.95 s gpu 2.69 s [read 10.000 m]
+[altitude_router] e6051b3e81b94a02b01ff41f8f8ce371.png: alt=393.700012 -> low
+[low_alt] e6051b3e81b94a02b01ff41f8f8ce371.png: match p=0.869 in 12.1 s | s: prep 3.31 embed 0.54 search 0.08 vote 3.06 cfog 4.47 refine 0.03 x3 0.49 x4 0.05 b_wait 0.00 total 12.08 | e0 agree | cfog windows 330 read 1.75 s gpu 2.48 s [read 5.000 m]
+[altitude_router] 63175ab8004b48adb0b6d0621d2ea967.png: alt=462.600006 -> low
+[low_alt] 63175ab8004b48adb0b6d0621d2ea967.png: match p=0.610 in 13.9 s | s: prep 3.30 embed 0.55 search 0.08 vote 3.28 cfog 6.07 refine 0.04 x3 0.53 x4 0.03 b_wait 0.00 total 13.94 | e0 agree | cfog windows 361 read 1.75 s gpu 4.04 s [read 5.000 m]
+[altitude_router] abe75d13f64b489e84f0ac1b8c04be0f.png: alt=791.5 -> high
+[high_alt] abe75d13f64b489e84f0ac1b8c04be0f.png: ok 27.0785205 71.4741197 conf 1.000 | tile_cons 1.000 (n 7), score 0.310, height_T 20.0 | 19.1 s (prep 3.7 s, locate 15.3 s, gpu peak 2772 MB) | split s: map 0.56 feat 1.53 coarse 11.57 fine 1.92 sweep 1.33 tile 0.45 [coarse on_the_fly]
+[altitude_router] faa046b135f1451e8cf4129a160be4af.png: alt=341.100006 -> low
+[low_alt] faa046b135f1451e8cf4129a160be4af.png: match p=0.934 in 12.5 s | s: prep 3.18 embed 0.56 search 0.14 vote 2.95 cfog 5.03 refine 0.04 x3 0.55 x4 0.03 b_wait 0.00 total 12.54 | e0 agree | cfog windows 319 read 2.18 s gpu 2.63 s [read 5.000 m]
+[altitude_router] f0a8264f97de4805a7d48bf3627054c3.png: alt=1499.800049 -> high
+[high_alt] f0a8264f97de4805a7d48bf3627054c3.png: ok 27.0803694 71.4848179 conf 1.000 | tile_cons 1.000 (n 8), score 0.215, height_T 10.0 | 12.6 s (prep 3.9 s, locate 8.7 s, gpu peak 2124 MB) | split s: map 0.36 feat 0.61 coarse 5.51 fine 1.50 sweep 1.28 tile 0.40 [coarse on_the_fly]
+[altitude_router] aeb89f59ba024de1a9e139a7902fb47a.png: alt=133.899994 -> low
+[low_alt] aeb89f59ba024de1a9e139a7902fb47a.png: match p=0.764 in 10.0 s | s: prep 3.02 embed 0.54 search 0.19 vote 0.84 cfog 4.79 refine 0.05 x3 0.46 x4 0.04 b_wait 0.00 total 9.98 | e0 agree | cfog windows 234 read 1.55 s gpu 3.14 s [read 1.768 m]
+[altitude_router] 1a7721b88aeb4ec5bb7b6909fbc8383b.png: alt=1972.099976 -> high
+[high_alt] 1a7721b88aeb4ec5bb7b6909fbc8383b.png: ok 27.0982053 71.4698153 conf 1.000 | tile_cons 1.000 (n 7), score 0.184, height_T 30.0 | 12.4 s (prep 3.7 s, locate 8.6 s, gpu peak 2295 MB) | split s: map 0.41 feat 0.45 coarse 4.94 fine 1.67 sweep 1.53 tile 0.43 [coarse on_the_fly]
+[altitude_router] 5eb8defe6d3745ad905946302484bc52.png: alt=104.5 -> low
+[low_alt] 5eb8defe6d3745ad905946302484bc52.png: match p=0.560 in 9.8 s | s: prep 3.08 embed 0.54 search 0.26 vote 0.00 cfog 4.67 refine 0.05 x3 0.78 x4 0.03 b_wait 0.33 total 9.79 | e0 agree | cfog windows 203 read 1.48 s gpu 3.10 s [read 1.250 m]
+[altitude_router] 72a3ffa47209447b965458088339e534.png: alt=781.700012 -> high
+[high_alt] 72a3ffa47209447b965458088339e534.png: ok 27.1162645 71.4681677 conf 1.000 | tile_cons 1.000 (n 9), score 0.159, height_T 30.0 | 16.8 s (prep 3.7 s, locate 13.0 s, gpu peak 2667 MB) | split s: map 0.38 feat 1.51 coarse 10.47 fine 1.16 sweep 0.99 tile 0.36 [coarse on_the_fly]
+[altitude_router] c45c6938345146cbb563897be5aeb774.png: alt=582 -> low
+[low_alt] c45c6938345146cbb563897be5aeb774.png: match p=0.895 in 13.8 s | s: prep 3.32 embed 0.50 search 0.07 vote 4.51 cfog 4.76 refine 0.05 x3 0.47 x4 0.04 b_wait 0.00 total 13.76 | e0 agree | cfog windows 305 read 1.55 s gpu 3.02 s [read 7.071 m]
+[altitude_router] 1bdf7be823434827b99ca0aa4532b070.png: alt=1607 -> high
+[high_alt] 1bdf7be823434827b99ca0aa4532b070.png: ok 27.1012960 71.4614316 conf 1.000 | tile_cons 1.000 (n 9), score 0.161, height_T 30.0 | 11.6 s (prep 3.9 s, locate 7.7 s, gpu peak 1923 MB) | split s: map 0.32 feat 0.44 coarse 4.13 fine 1.84 sweep 1.38 tile 0.33 [coarse on_the_fly]
+[altitude_router] 85c44079376c4fbda91c63733b1c760f.png: alt=290.399994 -> low
+[low_alt] 85c44079376c4fbda91c63733b1c760f.png: match p=0.830 in 15.4 s | s: prep 3.36 embed 0.54 search 0.11 vote 5.13 cfog 5.59 refine 0.06 x3 0.50 x4 0.03 b_wait 0.00 total 15.39 | e0 agree | cfog windows 370 read 1.84 s gpu 3.47 s [read 3.536 m]
+[altitude_router] 70b8d56058734344b5c029ac0e156fe4.png: alt=1168.099976 -> high
+[high_alt] 70b8d56058734344b5c029ac0e156fe4.png: ok 27.0942361 71.4849342 conf 1.000 | tile_cons 1.000 (n 7), score 0.267, height_T 20.0 | 14.3 s (prep 3.8 s, locate 10.6 s, gpu peak 2279 MB) | split s: map 0.28 feat 0.89 coarse 6.89 fine 1.84 sweep 1.35 tile 0.41 [coarse on_the_fly]
+[altitude_router] ff094e5dba414d658ddb54cf8f980dba.png: alt=679.400024 -> low
+[low_alt] ff094e5dba414d658ddb54cf8f980dba.png: match p=0.327 in 16.4 s | s: prep 3.54 embed 0.50 search 0.06 vote 2.84 cfog 4.90 refine 0.06 x3 4.37 x4 0.03 b_wait 0.00 total 16.36 | e0 agree | cfog windows 292 read 1.77 s gpu 2.96 s [read 7.071 m]
+[altitude_router] 8ad135e9c795448aa8c9fb8624554965.png: alt=1878.300049 -> high
+[high_alt] 8ad135e9c795448aa8c9fb8624554965.png: ok 27.1170662 71.4602418 conf 1.000 | tile_cons 1.000 (n 8), score 0.146, height_T 30.0 | 11.4 s (prep 3.7 s, locate 7.7 s, gpu peak 2120 MB) | split s: map 0.37 feat 0.37 coarse 4.05 fine 1.78 sweep 1.40 tile 0.37 [coarse on_the_fly]
+[altitude_router] ede2f84d0e944720bf74b22f80949f23.png: alt=704 -> low
+[low_alt] ede2f84d0e944720bf74b22f80949f23.png: match p=0.851 in 12.4 s | s: prep 3.46 embed 0.50 search 0.05 vote 1.99 cfog 3.49 refine 0.04 x3 0.75 x4 0.03 b_wait 2.00 total 12.36 | e0 agree | cfog windows 173 read 1.25 s gpu 2.19 s [read 10.000 m]
+[altitude_router] 5198eb560d564b999017a98cee6e673b.png: alt=267.200012 -> low
+[low_alt] 5198eb560d564b999017a98cee6e673b.png: match p=0.657 in 11.5 s | s: prep 3.41 embed 0.54 search 0.13 vote 1.33 cfog 5.51 refine 0.04 x3 0.48 x4 0.03 b_wait 0.00 total 11.53 | e0 agree | cfog windows 287 read 1.32 s gpu 4.00 s [read 3.536 m]
+[altitude_router] 01cfb9d675e942cb8015822ae11ba90c.png: alt=1535.099976 -> high
+[high_alt] 01cfb9d675e942cb8015822ae11ba90c.png: ok 27.1121791 71.4611347 conf 1.000 | tile_cons 1.000 (n 9), score 0.171, height_T 20.0 | 11.3 s (prep 3.8 s, locate 7.5 s, gpu peak 1913 MB) | split s: map 0.33 feat 0.46 coarse 4.91 fine 1.21 sweep 0.97 tile 0.33 [coarse on_the_fly]
+[altitude_router] 1865e78e7bce437cb3ffe0e013a89704.png: alt=666.5 -> low
+[low_alt] 1865e78e7bce437cb3ffe0e013a89704.png: match p=0.879 in 14.3 s | s: prep 3.56 embed 0.50 search 0.14 vote 3.09 cfog 6.09 refine 0.07 x3 0.67 x4 0.04 b_wait 0.13 total 14.34 | e0 agree | cfog windows 292 read 1.82 s gpu 4.15 s [read 7.071 m]
+[altitude_router] 770044752b764008ae0454d00fc40bda.png: alt=406.5 -> low
+[low_alt] 770044752b764008ae0454d00fc40bda.png: match p=0.830 in 13.8 s | s: prep 3.31 embed 0.54 search 0.08 vote 4.61 cfog 4.53 refine 0.04 x3 0.56 x4 0.03 b_wait 0.00 total 13.75 | e0 agree | cfog windows 360 read 1.60 s gpu 2.66 s [read 5.000 m]
+[altitude_router] b05f6faa1d264c9f8690d5b1c7c25d78.png: alt=2015.199951 -> high
+[high_alt] b05f6faa1d264c9f8690d5b1c7c25d78.png: ok 27.1259569 71.4679617 conf 0.750 | tile_cons 0.750 (n 8), score 0.155, height_T 40.0 | 11.3 s (prep 3.6 s, locate 7.7 s, gpu peak 2040 MB) | split s: map 0.34 feat 0.36 coarse 4.22 fine 1.51 sweep 1.53 tile 0.36 [coarse on_the_fly]
+[altitude_router] fd1a8d83b3d943af9379083b035fca1e.png: alt=1046.699951 -> high
+[high_alt] fd1a8d83b3d943af9379083b035fca1e.png: ok 27.0604552 71.4715831 conf 1.000 | tile_cons 1.000 (n 7), score 0.310, height_T 20.0 | 15.9 s (prep 3.8 s, locate 12.1 s, gpu peak 2412 MB) | split s: map 0.49 feat 1.14 coarse 8.33 fine 1.94 sweep 1.33 tile 0.46 [coarse on_the_fly]
+[altitude_router] 9f0d8af39bda4d708c6a1c46c88e9812.png: alt=1175.300049 -> high
+[high_alt] 9f0d8af39bda4d708c6a1c46c88e9812.png: ok 27.1608173 71.4674096 conf 1.000 | tile_cons 1.000 (n 9), score 0.165, height_T 30.0 | 12.7 s (prep 3.6 s, locate 9.0 s, gpu peak 2049 MB) | split s: map 0.21 feat 0.68 coarse 5.88 fine 1.34 sweep 1.34 tile 0.38 [coarse on_the_fly]
+[altitude_router] 797a732ff18045b996cabaf57655847a.png: alt=222.600006 -> low
+[low_alt] 797a732ff18045b996cabaf57655847a.png: match p=0.585 in 14.3 s | s: prep 3.13 embed 0.54 search 0.13 vote 4.91 cfog 4.97 refine 0.05 x3 0.50 x4 0.03 b_wait 0.00 total 14.32 | e0 agree | cfog windows 367 read 1.45 s gpu 3.23 s [read 2.500 m]
+[altitude_router] ef4359054d43494ebd67582c3c197917.png: alt=1280.199951 -> high
+[high_alt] ef4359054d43494ebd67582c3c197917.png: ok 27.1152399 71.4778321 conf 1.000 | tile_cons 1.000 (n 7), score 0.163, height_T 20.0 | 14.2 s (prep 3.7 s, locate 10.5 s, gpu peak 2443 MB) | split s: map 0.25 feat 0.78 coarse 7.26 fine 1.63 sweep 1.12 tile 0.41 [coarse on_the_fly]
+[altitude_router] 0519946daa6a486286a764dc91e2e32f.png: alt=1259.699951 -> high
+[high_alt] 0519946daa6a486286a764dc91e2e32f.png: ok 27.0654452 71.4797840 conf 1.000 | tile_cons 1.000 (n 9), score 0.342, height_T 20.0 | 12.1 s (prep 3.8 s, locate 8.3 s, gpu peak 2017 MB) | split s: map 0.21 feat 0.59 coarse 5.30 fine 1.47 sweep 1.10 tile 0.41 [coarse on_the_fly]
+[altitude_router] d3ef3d0a697547deb2ca0dfd444211c6.png: alt=1875.099976 -> high
+[high_alt] d3ef3d0a697547deb2ca0dfd444211c6.png: ok 27.1163454 71.4652257 conf 1.000 | tile_cons 1.000 (n 9), score 0.175, height_T 30.0 | 10.4 s (prep 3.7 s, locate 6.7 s, gpu peak 1951 MB) | split s: map 0.36 feat 0.42 coarse 3.92 fine 1.25 sweep 1.16 tile 0.31 [coarse on_the_fly]
+[altitude_router] da65c98f978d4461a135a36d87c936a2.png: alt=619.599976 -> low
+[low_alt] da65c98f978d4461a135a36d87c936a2.png: match p=0.810 in 12.8 s | s: prep 3.48 embed 0.50 search 0.03 vote 2.75 cfog 5.47 refine 0.05 x3 0.47 x4 0.04 b_wait 0.00 total 12.85 | e0 agree | cfog windows 294 read 2.32 s gpu 2.98 s [read 7.071 m]
+[altitude_router] f343a0365f25496fb9c73c71a05401b0.png: alt=287.200012 -> low
+[low_alt] f343a0365f25496fb9c73c71a05401b0.png: match p=0.897 in 14.2 s | s: prep 3.34 embed 0.55 search 0.13 vote 5.19 cfog 4.39 refine 0.04 x3 0.52 x4 0.03 b_wait 0.00 total 14.25 | e0 agree | cfog windows 369 read 1.62 s gpu 2.47 s [read 3.536 m]
+[altitude_router] 615dcef51ecc4b199243243e138d3c13.png: alt=156.600006 -> low
+[low_alt] 615dcef51ecc4b199243243e138d3c13.png: no_match (e0 refuse) in 16.2 s | s: prep 3.30 embed 0.54 search 0.16 vote 3.73 cfog 7.88 refine 0.05 x3 0.50 x4 0.02 b_wait 0.00 total 16.23 | e0 refuse | cfog windows 355 read 2.89 s gpu 4.74 s [read 1.768 m]
+[altitude_router] a885f65c4be24474bb1642d80673113f.png: alt=265.899994 -> low
+[low_alt] a885f65c4be24474bb1642d80673113f.png: match p=0.713 in 13.2 s | s: prep 3.33 embed 0.54 search 0.11 vote 3.61 cfog 4.95 refine 0.04 x3 0.49 x4 0.04 b_wait 0.00 total 13.15 | e0 agree | cfog windows 334 read 1.70 s gpu 3.02 s [read 3.536 m]
+[altitude_router] 49d4b434eca4434da32606e184857351.png: alt=100.599998 -> low
+[low_alt] 49d4b434eca4434da32606e184857351.png: match p=0.474 in 9.9 s | s: prep 3.34 embed 0.55 search 0.29 vote 0.00 cfog 3.65 refine 0.04 x3 1.41 x4 0.04 b_wait 0.50 total 9.86 | e0 agree | cfog windows 187 read 1.32 s gpu 2.27 s [read 1.250 m]
+[altitude_router] 1f9d451c6ab8405eb7f009a95ac8c3e6.png: alt=755.700012 -> high
+[high_alt] 1f9d451c6ab8405eb7f009a95ac8c3e6.png: ok 27.0777070 71.4753532 conf 1.000 | tile_cons 1.000 (n 8), score 0.365, height_T 20.0 | 18.7 s (prep 3.9 s, locate 14.8 s, gpu peak 2865 MB) | split s: map 0.41 feat 1.85 coarse 11.51 fine 1.65 sweep 1.11 tile 0.45 [coarse on_the_fly]
+[altitude_router] 8abae0bb76814e338699933114f4e4e2.png: alt=769.5 -> high
+[high_alt] 8abae0bb76814e338699933114f4e4e2.png: ok 27.1029380 71.4707766 conf 0.857 | tile_cons 0.857 (n 7), score 0.201, height_T 20.0 | 18.8 s (prep 3.8 s, locate 14.9 s, gpu peak 2867 MB) | split s: map 0.40 feat 1.69 coarse 11.64 fine 1.63 sweep 1.15 tile 0.44 [coarse on_the_fly]
+[altitude_router] 9a067872a7a7415bafcf2c267c04cf1b.png: alt=796.400024 -> high
+[high_alt] 9a067872a7a7415bafcf2c267c04cf1b.png: ok 27.0641445 71.4820789 conf 1.000 | tile_cons 1.000 (n 8), score 0.360, height_T 30.0 | 18.5 s (prep 3.8 s, locate 14.7 s, gpu peak 2762 MB) | split s: map 0.42 feat 1.74 coarse 11.01 fine 1.66 sweep 1.47 tile 0.46 [coarse on_the_fly]
+[altitude_router] 1b7881ea116044a99ae501897e5b72ff.png: alt=1420.300049 -> high
+[high_alt] 1b7881ea116044a99ae501897e5b72ff.png: ok 27.1341277 71.4662482 conf 1.000 | tile_cons 1.000 (n 7), score 0.164, height_T 30.0 | 13.2 s (prep 3.8 s, locate 9.4 s, gpu peak 2240 MB) | split s: map 0.30 feat 0.67 coarse 5.81 fine 1.52 sweep 1.41 tile 0.55 [coarse on_the_fly]
+[altitude_router] 3afe2d12dd784963b0ebb7f92c602474.png: alt=1523.400024 -> high
+[high_alt] 3afe2d12dd784963b0ebb7f92c602474.png: ok 27.0781745 71.4808121 conf 1.000 | tile_cons 1.000 (n 7), score 0.240, height_T 20.0 | 13.7 s (prep 3.7 s, locate 10.0 s, gpu peak 2341 MB) | split s: map 0.39 feat 0.61 coarse 6.23 fine 1.83 sweep 1.42 tile 0.42 [coarse on_the_fly]
+[altitude_router] bbe6cf4413af417e9d717f5f21584381.png: alt=445.299988 -> low
+[low_alt] bbe6cf4413af417e9d717f5f21584381.png: match p=0.898 in 13.7 s | s: prep 3.00 embed 0.54 search 0.08 vote 4.43 cfog 4.95 refine 0.05 x3 0.53 x4 0.03 b_wait 0.00 total 13.66 | e0 agree | cfog windows 356 read 1.69 s gpu 3.00 s [read 5.000 m]
+[altitude_router] fcffffc7051c49ce81c8b9faa99da1b7.png: alt=292.399994 -> low
+[low_alt] fcffffc7051c49ce81c8b9faa99da1b7.png: match p=0.696 in 15.3 s | s: prep 3.25 embed 0.55 search 0.09 vote 4.96 cfog 5.84 refine 0.04 x3 0.51 x4 0.03 b_wait 0.00 total 15.33 | e0 D | cfog windows 364 read 2.09 s gpu 3.46 s [read 3.536 m]
+[altitude_router] 2408072d5a174ae187f1caa516ffe64f.png: alt=2008.900024 -> high
+[high_alt] 2408072d5a174ae187f1caa516ffe64f.png: refused -> no_match | would-be answer 27.0547982 71.4644881 | tile_cons 0.429 (n 7), score 0.100, height_T 20.0 | 12.1 s (prep 3.9 s, locate 8.3 s, gpu peak 2245 MB) | split s: map 0.38 feat 0.44 coarse 4.96 fine 1.77 sweep 1.07 tile 0.40 [coarse on_the_fly]
+[altitude_router] 06a819fe866f4a1397f383358a801f15.png: alt=419 -> low
+[low_alt] 06a819fe866f4a1397f383358a801f15.png: match p=0.837 in 14.7 s | s: prep 3.10 embed 0.53 search 0.07 vote 4.85 cfog 5.42 refine 0.05 x3 0.56 x4 0.03 b_wait 0.00 total 14.68 | e0 agree | cfog windows 357 read 1.64 s gpu 3.52 s [read 5.000 m]
+[altitude_router] d99f04b5ef054d6f84b9023c4fc68699.png: alt=127.099998 -> low
+[low_alt] d99f04b5ef054d6f84b9023c4fc68699.png: match p=0.618 in 9.7 s | s: prep 3.33 embed 0.54 search 0.21 vote 0.94 cfog 4.07 refine 0.04 x3 0.46 x4 0.03 b_wait 0.00 total 9.65 | e0 agree | cfog windows 226 read 1.63 s gpu 2.33 s [read 1.768 m]
+[altitude_router] 865dd5a55bc5438696a5b8121fa05e5d.png: alt=1082.099976 -> high
+[high_alt] 865dd5a55bc5438696a5b8121fa05e5d.png: ok 27.0564001 71.4729542 conf 0.875 | tile_cons 0.875 (n 8), score 0.206, height_T 20.0 | 13.8 s (prep 3.8 s, locate 10.0 s, gpu peak 2222 MB) | split s: map 0.38 feat 0.99 coarse 7.00 fine 1.41 sweep 1.11 tile 0.44 [coarse on_the_fly]
+[altitude_router] 221a200819e644eba72e1b359ba320b0.png: alt=687 -> low
+[low_alt] 221a200819e644eba72e1b359ba320b0.png: match p=0.806 in 12.0 s | s: prep 3.34 embed 0.50 search 0.05 vote 2.12 cfog 4.84 refine 0.06 x3 0.78 x4 0.03 b_wait 0.20 total 11.97 | e0 agree | cfog windows 170 read 1.28 s gpu 3.50 s [read 10.000 m]
+[altitude_router] b631c8037e0d41768db7bb42513c07b5.png: alt=1402.199951 -> high
+[high_alt] b631c8037e0d41768db7bb42513c07b5.png: ok 27.1215513 71.4700786 conf 1.000 | tile_cons 1.000 (n 7), score 0.165, height_T 20.0 | 13.7 s (prep 3.9 s, locate 9.9 s, gpu peak 2435 MB) | split s: map 0.30 feat 0.71 coarse 6.39 fine 1.78 sweep 1.22 tile 0.42 [coarse on_the_fly]
+[altitude_router] 5a87cfc807d14fb6894cee80cce3e543.png: alt=876.5 -> high
+[high_alt] 5a87cfc807d14fb6894cee80cce3e543.png: ok 27.0640803 71.4776466 conf 0.875 | tile_cons 0.875 (n 8), score 0.339, height_T 20.0 | 16.5 s (prep 3.8 s, locate 12.8 s, gpu peak 2519 MB) | split s: map 0.48 feat 1.27 coarse 9.62 fine 1.50 sweep 1.12 tile 0.46 [coarse on_the_fly]
+[altitude_router] 8ffad6c186874f6da06143ce5772010e.png: alt=2011.199951 -> high
+[high_alt] 8ffad6c186874f6da06143ce5772010e.png: ok 27.1258515 71.4677000 conf 0.875 | tile_cons 0.875 (n 8), score 0.167, height_T 40.0 | 11.0 s (prep 3.8 s, locate 7.2 s, gpu peak 2027 MB) | split s: map 0.35 feat 0.42 coarse 3.99 fine 1.34 sweep 1.47 tile 0.34 [coarse on_the_fly]
+[altitude_router] bab33a5c86a0417798b5a8b1c4c2150b.png: alt=442.299988 -> low
+[low_alt] bab33a5c86a0417798b5a8b1c4c2150b.png: match p=0.915 in 13.9 s | s: prep 3.28 embed 0.54 search 0.08 vote 4.08 cfog 5.19 refine 0.04 x3 0.56 x4 0.04 b_wait 0.00 total 13.86 | e0 agree | cfog windows 358 read 1.54 s gpu 3.41 s [read 5.000 m]
+[altitude_router] 4933cf8709a247b9a657b22e1c28f872.png: alt=374 -> low
+[low_alt] 4933cf8709a247b9a657b22e1c28f872.png: match p=0.924 in 11.3 s | s: prep 3.31 embed 0.54 search 0.07 vote 1.17 cfog 5.56 refine 0.04 x3 0.54 x4 0.04 b_wait 0.00 total 11.34 | e0 agree | cfog windows 291 read 1.90 s gpu 3.45 s [read 5.000 m]
+[altitude_router] 0563725c83d04b0fb3b50d8c78821d57.png: alt=791.700012 -> high
+[high_alt] 0563725c83d04b0fb3b50d8c78821d57.png: ok 27.0800455 71.4729632 conf 1.000 | tile_cons 1.000 (n 7), score 0.292, height_T 20.0 | 17.9 s (prep 3.5 s, locate 14.3 s, gpu peak 2812 MB) | split s: map 0.39 feat 1.77 coarse 11.09 fine 1.60 sweep 1.14 tile 0.43 [coarse on_the_fly]
+[altitude_router] 8565a960a55b4baebcf4d31fad1b5f0d.png: alt=150.399994 -> low
+[low_alt] 8565a960a55b4baebcf4d31fad1b5f0d.png: no_match (e0 none) in 14.4 s | s: prep 3.15 embed 0.55 search 0.15 vote 0.87 cfog 4.48 refine 0.07 x3 5.10 b_wait 0.00 total 14.43 | e0 none | cfog windows 251 read 1.36 s gpu 2.98 s [read 1.768 m]
+[altitude_router] 1f2341b13a194cec875540476cf9a5ba.png: alt=898.700012 -> high
+[high_alt] 1f2341b13a194cec875540476cf9a5ba.png: ok 27.1421424 71.4736028 conf 1.000 | tile_cons 1.000 (n 7), score 0.163, height_T 30.0 | 16.7 s (prep 4.0 s, locate 12.7 s, gpu peak 2540 MB) | split s: map 0.41 feat 1.15 coarse 9.14 fine 1.52 sweep 1.51 tile 0.47 [coarse on_the_fly]
+[altitude_router] 0961c272f6534c21a9a2caa2198d35d7.png: alt=1438.599976 -> high
+[high_alt] 0961c272f6534c21a9a2caa2198d35d7.png: ok 27.0713550 71.4828874 conf 1.000 | tile_cons 1.000 (n 7), score 0.381, height_T 20.0 | 12.4 s (prep 3.9 s, locate 8.5 s, gpu peak 2211 MB) | split s: map 0.39 feat 0.56 coarse 5.18 fine 1.69 sweep 1.19 tile 0.40 [coarse on_the_fly]
+[altitude_router] 2ee5104f2b4045e49ebf5001914b2098.png: alt=1212.300049 -> high
+[high_alt] 2ee5104f2b4045e49ebf5001914b2098.png: ok 27.1028759 71.4826807 conf 1.000 | tile_cons 1.000 (n 7), score 0.190, height_T 20.0 | 14.1 s (prep 3.9 s, locate 10.2 s, gpu peak 2338 MB) | split s: map 0.27 feat 0.84 coarse 7.05 fine 1.54 sweep 1.15 tile 0.43 [coarse on_the_fly]
+[altitude_router] 402f8da2208744a6be88f3dc04dbf50c.png: alt=580.900024 -> low
+[low_alt] 402f8da2208744a6be88f3dc04dbf50c.png: match p=0.771 in 13.2 s | s: prep 3.51 embed 0.50 search 0.08 vote 2.89 cfog 5.61 refine 0.05 x3 0.48 x4 0.04 b_wait 0.00 total 13.22 | e0 agree | cfog windows 292 read 1.47 s gpu 4.00 s [read 7.071 m]
+[altitude_router] ee5f354e89e94783af9f13507d5aced8.png: alt=1300.800049 -> high
+[high_alt] ee5f354e89e94783af9f13507d5aced8.png: ok 27.0930827 71.4727363 conf 1.000 | tile_cons 1.000 (n 9), score 0.233, height_T 20.0 | 11.6 s (prep 3.7 s, locate 7.9 s, gpu peak 1995 MB) | split s: map 0.22 feat 0.64 coarse 5.03 fine 1.45 sweep 0.98 tile 0.36 [coarse on_the_fly]
+[altitude_router] d140126685b04f7381b021c5a73be45e.png: alt=155.699997 -> low
+[low_alt] d140126685b04f7381b021c5a73be45e.png: match p=0.448 in 12.8 s | s: prep 3.36 embed 0.54 search 0.16 vote 4.16 cfog 3.90 refine 0.05 x3 0.49 x4 0.03 b_wait 0.00 total 12.75 | e0 agree | cfog windows 257 read 1.99 s gpu 1.75 s [read 1.768 m]
+[altitude_router] fd35016a44bb4c44ad07e3f92943690c.png: alt=284.100006 -> low
+[low_alt] fd35016a44bb4c44ad07e3f92943690c.png: match p=0.904 in 11.3 s | s: prep 3.22 embed 0.55 search 0.08 vote 1.32 cfog 5.55 refine 0.05 x3 0.50 x4 0.02 b_wait 0.00 total 11.34 | e0 agree | cfog windows 305 read 1.44 s gpu 3.89 s [read 3.536 m]
+[altitude_router] 242cbdc3e4584351a813734b5b3d6475.png: alt=1858.199951 -> high
+[high_alt] 242cbdc3e4584351a813734b5b3d6475.png: ok 27.1296838 71.4632919 conf 1.000 | tile_cons 1.000 (n 9), score 0.156, height_T 20.0 | 10.3 s (prep 3.9 s, locate 6.5 s, gpu peak 1964 MB) | split s: map 0.35 feat 0.35 coarse 3.83 fine 1.34 sweep 0.90 tile 0.32 [coarse on_the_fly]
+[altitude_router] 66dfe6cbce1e49f79f526e1360e692a0.png: alt=378.600006 -> low
+[low_alt] 66dfe6cbce1e49f79f526e1360e692a0.png: match p=0.693 in 12.0 s | s: prep 3.20 embed 0.54 search 0.08 vote 0.67 cfog 6.23 refine 0.06 x3 0.80 x4 0.03 b_wait 0.31 total 11.97 | e0 agree | cfog windows 239 read 1.81 s gpu 4.29 s [read 5.000 m]
+[altitude_router] 6cd640e760b143d9b89d271f342319eb.png: alt=710.099976 -> low
+[low_alt] 6cd640e760b143d9b89d271f342319eb.png: match p=0.781 in 12.8 s | s: prep 3.58 embed 0.50 search 0.05 vote 1.98 cfog 3.36 refine 0.08 x3 0.88 x4 0.04 b_wait 2.24 total 12.75 | e0 agree | cfog windows 178 read 1.33 s gpu 1.98 s [read 10.000 m]
+[altitude_router] d572fa0533e446929910516acc14a027.png: alt=188.199997 -> low
+[low_alt] d572fa0533e446929910516acc14a027.png: match p=0.800 in 11.9 s | s: prep 3.27 embed 0.55 search 0.14 vote 1.81 cfog 5.46 refine 0.05 x3 0.50 x4 0.05 b_wait 0.00 total 11.88 | e0 agree | cfog windows 277 read 2.64 s gpu 2.66 s [read 2.500 m]
+[altitude_router] 5a4435ed1b9b4ae0b2d330c19d2550d5.png: alt=1512.5 -> high
+[high_alt] 5a4435ed1b9b4ae0b2d330c19d2550d5.png: refused -> no_match | would-be answer 27.0467467 71.4700353 | tile_cons 0.125 (n 8), score 0.081, height_T 10.0 | 10.8 s (prep 3.7 s, locate 7.1 s, gpu peak 1976 MB) | split s: map 0.39 feat 0.56 coarse 4.70 fine 1.16 sweep 0.85 tile 0.32 [coarse on_the_fly]
+[altitude_router] 9da5def8be9c4611a7723614d08e7827.png: alt=695.099976 -> low
+[low_alt] 9da5def8be9c4611a7723614d08e7827.png: match p=0.852 in 10.2 s | s: prep 3.63 embed 0.50 search 0.05 vote 1.08 cfog 3.70 refine 0.09 x3 0.76 x4 0.04 b_wait 0.33 total 10.23 | e0 agree | cfog windows 126 read 0.93 s gpu 2.75 s [read 10.000 m]
+[altitude_router] 1f511698f7b34745be207c9e8acfd724.png: alt=414.200012 -> low
+[low_alt] 1f511698f7b34745be207c9e8acfd724.png: match p=0.926 in 12.8 s | s: prep 3.29 embed 0.55 search 0.09 vote 2.99 cfog 5.14 refine 0.04 x3 0.59 x4 0.03 b_wait 0.00 total 12.76 | e0 agree | cfog windows 360 read 1.45 s gpu 3.41 s [read 5.000 m]
+[altitude_router] fa0ec906b18a411e803ed5f15aebefd3.png: alt=2016.199951 -> high
+[high_alt] fa0ec906b18a411e803ed5f15aebefd3.png: refused -> no_match | would-be answer 27.0647733 71.4188756 | tile_cons 0.143 (n 7), score 0.111, height_T 10.0 | 12.4 s (prep 3.8 s, locate 8.6 s, gpu peak 2258 MB) | split s: map 0.39 feat 0.44 coarse 4.47 fine 1.76 sweep 1.90 tile 0.43 [coarse on_the_fly]
+[altitude_router] 58a55eeafaf04593b0fbf223446e5026.png: alt=1071.599976 -> high
+[high_alt] 58a55eeafaf04593b0fbf223446e5026.png: ok 27.0505098 71.4777247 conf 1.000 | tile_cons 1.000 (n 9), score 0.223, height_T 20.0 | 13.5 s (prep 3.8 s, locate 9.6 s, gpu peak 2097 MB) | split s: map 0.36 feat 0.91 coarse 6.48 fine 1.47 sweep 1.13 tile 0.49 [coarse on_the_fly]
+[altitude_router] 204e5eecb5334c75942e096189be4d80.png: alt=268.200012 -> low
+[low_alt] 204e5eecb5334c75942e096189be4d80.png: no_match (e0 none) in 15.9 s | s: prep 3.35 embed 0.54 search 0.10 vote 1.28 cfog 5.30 refine 0.08 x3 5.16 b_wait 0.00 total 15.88 | e0 none | cfog windows 298 read 1.39 s gpu 3.73 s [read 3.536 m]
+[altitude_router] 392509c15bf14a96bf8044c0b4820cb8.png: alt=1362.5 -> high
+[high_alt] 392509c15bf14a96bf8044c0b4820cb8.png: ok 27.1651622 71.4757215 conf 1.000 | tile_cons 1.000 (n 9), score 0.172, height_T 30.0 | 11.5 s (prep 3.8 s, locate 7.6 s, gpu peak 2100 MB) | split s: map 0.23 feat 0.66 coarse 4.89 fine 1.20 sweep 1.14 tile 0.33 [coarse on_the_fly]
+[altitude_router] 03312949a839496e94956d7f682a6cd9.png: alt=1184.800049 -> high
+[high_alt] 03312949a839496e94956d7f682a6cd9.png: ok 27.0611754 71.4791102 conf 0.875 | tile_cons 0.875 (n 8), score 0.221, height_T 20.0 | 13.2 s (prep 3.8 s, locate 9.3 s, gpu peak 2192 MB) | split s: map 0.25 feat 0.83 coarse 6.25 fine 1.48 sweep 1.14 tile 0.39 [coarse on_the_fly]
+[altitude_router] 9f4fbfe18e47463593626298301578cf.png: alt=1370.300049 -> high
+[high_alt] 9f4fbfe18e47463593626298301578cf.png: ok 27.1140725 71.4767539 conf 1.000 | tile_cons 1.000 (n 6), score 0.177, height_T 20.0 | 12.5 s (prep 3.6 s, locate 8.9 s, gpu peak 2277 MB) | split s: map 0.30 feat 0.61 coarse 5.70 fine 1.66 sweep 1.10 tile 0.34 [coarse on_the_fly]
+[altitude_router] 6d678cc683b74f9e885f4cead99bb659.png: alt=679.799988 -> low
+[low_alt] 6d678cc683b74f9e885f4cead99bb659.png: match p=0.899 in 11.9 s | s: prep 3.53 embed 0.50 search 0.03 vote 3.83 cfog 3.36 refine 0.05 x3 0.49 x4 0.11 b_wait 0.00 total 11.94 | e0 agree | cfog windows 298 read 1.33 s gpu 1.88 s [read 7.071 m]
+[altitude_router] f178818da6a84c9ea9a21c5f6d14d630.png: alt=1973.800049 -> high
+[high_alt] f178818da6a84c9ea9a21c5f6d14d630.png: ok 27.1011737 71.4707808 conf 0.875 | tile_cons 0.875 (n 8), score 0.115, height_T 20.0 | 10.5 s (prep 3.7 s, locate 6.9 s, gpu peak 2053 MB) | split s: map 0.35 feat 0.37 coarse 4.07 fine 1.38 sweep 0.99 tile 0.36 [coarse on_the_fly]
+[altitude_router] fce7eff3a2144adb913842a5475e1666.png: alt=659.900024 -> low
+[low_alt] fce7eff3a2144adb913842a5475e1666.png: match p=0.847 in 13.4 s | s: prep 3.58 embed 0.50 search 0.08 vote 4.33 cfog 4.24 refine 0.06 x3 0.48 x4 0.04 b_wait 0.00 total 13.37 | e0 agree | cfog windows 300 read 1.50 s gpu 2.59 s [read 7.071 m]
+[altitude_router] 2b12c8c4789b4cc6ac63fb6e26064eb6.png: alt=369 -> low
+[low_alt] 2b12c8c4789b4cc6ac63fb6e26064eb6.png: match p=0.655 in 14.5 s | s: prep 3.33 embed 0.54 search 0.05 vote 2.27 cfog 7.69 refine 0.04 x3 0.50 x4 0.03 b_wait 0.00 total 14.50 | e0 D | cfog windows 314 read 1.94 s gpu 5.54 s [read 5.000 m]
+[altitude_router] 0d37fa22322e491bb809a276a5894a2b.png: alt=337.700012 -> low
+[low_alt] 0d37fa22322e491bb809a276a5894a2b.png: match p=0.899 in 14.5 s | s: prep 3.38 embed 0.55 search 0.14 vote 5.56 cfog 4.19 refine 0.04 x3 0.53 x4 0.03 b_wait 0.00 total 14.48 | e0 agree | cfog windows 372 read 1.61 s gpu 2.31 s [read 3.536 m]
+[altitude_router] eb57d4bcd0d6487588fa2aa5db9936a9.png: alt=780.200012 -> high
+[high_alt] eb57d4bcd0d6487588fa2aa5db9936a9.png: ok 27.0831292 71.4825819 conf 1.000 | tile_cons 1.000 (n 8), score 0.327, height_T 20.0 | 16.7 s (prep 3.7 s, locate 13.0 s, gpu peak 2760 MB) | split s: map 0.40 feat 1.66 coarse 10.12 fine 1.34 sweep 1.01 tile 0.42 [coarse on_the_fly]
+[altitude_router] 7332d21a773f4518aa02629c67203e68.png: alt=106.5 -> low
+[low_alt] 7332d21a773f4518aa02629c67203e68.png: match p=0.629 in 9.0 s | s: prep 3.13 embed 0.54 search 0.34 vote 0.00 cfog 4.28 refine 0.05 x3 0.53 x4 0.03 b_wait 0.00 total 8.95 | e0 agree | cfog windows 200 read 1.64 s gpu 2.57 s [read 1.250 m]
+[altitude_router] a71fd6e54f5b43a394265a54dde9b940.png: alt=116.099998 -> low
+[low_alt] a71fd6e54f5b43a394265a54dde9b940.png: match p=0.564 in 9.2 s | s: prep 3.31 embed 0.55 search 0.39 vote 0.00 cfog 3.48 refine 0.06 x3 0.73 x4 0.05 b_wait 0.55 total 9.17 | e0 agree | cfog windows 202 read 1.02 s gpu 2.38 s [read 1.250 m]
+[altitude_router] c7ce8584698742e3a8aaf3d805030a84.png: alt=1512.699951 -> high
+[high_alt] c7ce8584698742e3a8aaf3d805030a84.png: ok 27.0807963 71.4832419 conf 1.000 | tile_cons 1.000 (n 8), score 0.237, height_T 20.0 | 12.2 s (prep 3.7 s, locate 8.6 s, gpu peak 2190 MB) | split s: map 0.36 feat 0.59 coarse 5.53 fine 1.42 sweep 1.11 tile 0.43 [coarse on_the_fly]
+[altitude_router] 430aaef4efdd4d299975575d527011e1.png: alt=546.900024 -> low
+[low_alt] 430aaef4efdd4d299975575d527011e1.png: match p=0.835 in 11.5 s | s: prep 3.25 embed 0.50 search 0.08 vote 1.18 cfog 3.27 refine 0.10 x3 0.55 x4 0.03 b_wait 2.45 total 11.46 | e0 agree | cfog windows 210 read 1.14 s gpu 2.07 s [read 7.071 m]
+[altitude_router] 8d2ba9d1502241119eb90b3f6389d5ea.png: alt=772 -> high
+[high_alt] 8d2ba9d1502241119eb90b3f6389d5ea.png: ok 27.1065780 71.4696787 conf 1.000 | tile_cons 1.000 (n 7), score 0.182, height_T 30.0 | 18.7 s (prep 3.8 s, locate 14.9 s, gpu peak 2848 MB) | split s: map 0.45 feat 1.61 coarse 11.42 fine 1.52 sweep 1.46 tile 0.41 [coarse on_the_fly]
+[altitude_router] 2f8c969bb2494e9293b74d18d43449e3.png: alt=1136.800049 -> high
+[high_alt] 2f8c969bb2494e9293b74d18d43449e3.png: ok 27.0867182 71.4804925 conf 1.000 | tile_cons 1.000 (n 8), score 0.261, height_T 20.0 | 13.0 s (prep 3.8 s, locate 9.2 s, gpu peak 2066 MB) | split s: map 0.25 feat 0.74 coarse 6.41 fine 1.32 sweep 0.97 tile 0.40 [coarse on_the_fly]
+[altitude_router] e24d91115f8b4eb2ba6100ce1587d7ff.png: alt=112.300003 -> low
+[low_alt] e24d91115f8b4eb2ba6100ce1587d7ff.png: match p=0.715 in 8.7 s | s: prep 2.97 embed 0.53 search 0.36 vote 0.00 cfog 4.20 refine 0.06 x3 0.49 x4 0.04 b_wait 0.00 total 8.70 | e0 agree | cfog windows 200 read 1.43 s gpu 2.68 s [read 1.250 m]
+[altitude_router] 5005c7241b0d4efda5a451507de94b63.png: alt=2006.699951 -> high
+[high_alt] 5005c7241b0d4efda5a451507de94b63.png: ok 27.0986483 71.4698990 conf 0.857 | tile_cons 0.857 (n 7), score 0.111, height_T 30.0 | 12.0 s (prep 3.8 s, locate 8.1 s, gpu peak 2258 MB) | split s: map 0.37 feat 0.43 coarse 4.45 fine 1.59 sweep 1.60 tile 0.42 [coarse on_the_fly]
+[altitude_router] 7e6ef63da2be49519b8811ccb2298d91.png: alt=301.399994 -> low
+[low_alt] 7e6ef63da2be49519b8811ccb2298d91.png: match p=0.840 in 14.4 s | s: prep 3.31 embed 0.54 search 0.14 vote 4.88 cfog 4.82 refine 0.05 x3 0.52 x4 0.04 b_wait 0.00 total 14.35 | e0 agree | cfog windows 364 read 1.40 s gpu 3.15 s [read 3.536 m]
+[altitude_router] e62217783438405796e0d28745a6f3c7.png: alt=1815.199951 -> high
+[high_alt] e62217783438405796e0d28745a6f3c7.png: ok 27.0979977 71.4626704 conf 1.000 | tile_cons 1.000 (n 8), score 0.108, height_T 20.0 | 10.8 s (prep 3.8 s, locate 7.0 s, gpu peak 2032 MB) | split s: map 0.38 feat 0.40 coarse 4.14 fine 1.36 sweep 1.08 tile 0.33 [coarse on_the_fly]
+[altitude_router] c0eea10d01594ffb81e38161f72c441c.png: alt=843.200012 -> high
+[high_alt] c0eea10d01594ffb81e38161f72c441c.png: ok 27.0617571 71.4781569 conf 1.000 | tile_cons 1.000 (n 8), score 0.274, height_T 20.0 | 17.2 s (prep 3.8 s, locate 13.4 s, gpu peak 2622 MB) | split s: map 0.43 feat 1.28 coarse 9.89 fine 1.66 sweep 1.22 tile 0.50 [coarse on_the_fly]
+[altitude_router] d5adfc1312684b5e91a01f71c489dd34.png: alt=690.700012 -> low
+[low_alt] d5adfc1312684b5e91a01f71c489dd34.png: match p=0.648 in 12.3 s | s: prep 3.55 embed 0.50 search 0.05 vote 2.09 cfog 4.15 refine 0.05 x3 0.61 x4 0.02 b_wait 1.23 total 12.30 | e0 agree | cfog windows 161 read 1.27 s gpu 2.84 s [read 10.000 m]
+[altitude_router] 56a1084b432744aa99dc2a6135e48543.png: alt=287.799988 -> low
+[low_alt] 56a1084b432744aa99dc2a6135e48543.png: match p=0.838 in 15.6 s | s: prep 3.31 embed 0.55 search 0.07 vote 6.50 cfog 4.51 refine 0.04 x3 0.50 x4 0.04 b_wait 0.00 total 15.58 | e0 agree | cfog windows 367 read 1.75 s gpu 2.48 s [read 3.536 m]
+[altitude_router] 72397328243145f382baa5d5e0e66d4c.png: alt=1524.5 -> high
+[high_alt] 72397328243145f382baa5d5e0e66d4c.png: ok 27.1179550 71.4698852 conf 1.000 | tile_cons 1.000 (n 9), score 0.128, height_T 20.0 | 10.7 s (prep 3.8 s, locate 6.9 s, gpu peak 1897 MB) | split s: map 0.34 feat 0.49 coarse 4.47 fine 1.16 sweep 0.89 tile 0.32 [coarse on_the_fly]
+[altitude_router] 8b436b10ce2a4e60829ae4ea9e1c8eca.png: alt=617.299988 -> low
+[low_alt] 8b436b10ce2a4e60829ae4ea9e1c8eca.png: match p=0.710 in 13.6 s | s: prep 3.59 embed 0.50 search 0.07 vote 4.37 cfog 4.44 refine 0.06 x3 0.47 x4 0.04 b_wait 0.00 total 13.59 | e0 agree | cfog windows 301 read 1.78 s gpu 2.50 s [read 7.071 m]
+[altitude_router] 0259c8723d3f49f9a012e31a5690cf56.png: alt=401.600006 -> low
+[low_alt] 0259c8723d3f49f9a012e31a5690cf56.png: match p=0.812 in 12.7 s | s: prep 3.30 embed 0.54 search 0.07 vote 2.14 cfog 5.97 refine 0.04 x3 0.55 x4 0.03 b_wait 0.00 total 12.70 | e0 agree | cfog windows 323 read 1.30 s gpu 4.48 s [read 5.000 m]
+[altitude_router] 319b4c9b29d4498f9ff1c9462ec0b225.png: alt=2015.199951 -> high
+[high_alt] 319b4c9b29d4498f9ff1c9462ec0b225.png: refused -> no_match | would-be answer 27.0787377 71.4840912 | tile_cons 0.125 (n 8), score 0.099, height_T 30.0 | 11.4 s (prep 3.7 s, locate 7.7 s, gpu peak 2109 MB) | split s: map 0.36 feat 0.44 coarse 4.24 fine 1.58 sweep 1.44 tile 0.40 [coarse on_the_fly]
+[altitude_router] e9646a11e3c04be6b6241c387c9faccb.png: alt=1002.400024 -> high
+[high_alt] e9646a11e3c04be6b6241c387c9faccb.png: ok 27.0776553 71.4748197 conf 1.000 | tile_cons 1.000 (n 8), score 0.318, height_T 20.0 | 15.1 s (prep 3.9 s, locate 11.2 s, gpu peak 2348 MB) | split s: map 0.41 feat 1.13 coarse 7.89 fine 1.51 sweep 1.25 tile 0.45 [coarse on_the_fly]
+[altitude_router] a5a6df721c0543acb71e376d257dfc7a.png: alt=978.200012 -> high
+[high_alt] a5a6df721c0543acb71e376d257dfc7a.png: ok 27.1564446 71.4741529 conf 0.857 | tile_cons 0.857 (n 7), score 0.155, height_T 30.0 | 16.2 s (prep 3.8 s, locate 12.3 s, gpu peak 2419 MB) | split s: map 0.39 feat 1.18 coarse 9.09 fine 1.42 sweep 1.36 tile 0.41 [coarse on_the_fly]
+[altitude_router] 71ba8d02099b4897a800022d5ee037b0.png: alt=201.399994 -> low
+[low_alt] 71ba8d02099b4897a800022d5ee037b0.png: match p=0.742 in 11.0 s | s: prep 3.35 embed 0.55 search 0.23 vote 1.93 cfog 4.26 refine 0.05 x3 0.53 x4 0.04 b_wait 0.00 total 10.98 | e0 agree | cfog windows 270 read 1.27 s gpu 2.83 s [read 2.500 m]
+[altitude_router] 1d8eccb7063f46109da0bd059db84806.png: alt=1268.300049 -> high
+[high_alt] 1d8eccb7063f46109da0bd059db84806.png: ok 27.1134114 71.4796963 conf 1.000 | tile_cons 1.000 (n 7), score 0.174, height_T 20.0 | 13.7 s (prep 3.8 s, locate 9.9 s, gpu peak 2432 MB) | split s: map 0.24 feat 0.79 coarse 6.70 fine 1.60 sweep 1.12 tile 0.39 [coarse on_the_fly]
+[altitude_router] bcc2849e615d431e942e2f98e0bc4250.png: alt=1372.800049 -> high
+[high_alt] bcc2849e615d431e942e2f98e0bc4250.png: ok 27.0617669 71.4782886 conf 0.714 | tile_cons 0.714 (n 7), score 0.230, height_T 20.0 | 12.2 s (prep 3.8 s, locate 8.4 s, gpu peak 2208 MB) | split s: map 0.28 feat 0.63 coarse 5.35 fine 1.51 sweep 1.09 tile 0.38 [coarse on_the_fly]
+[altitude_router] 09622b5cfcc941f2b9dcd91dd2cfcab3.png: alt=1861.800049 -> high
+[high_alt] 09622b5cfcc941f2b9dcd91dd2cfcab3.png: ok 27.1195269 71.4651323 conf 1.000 | tile_cons 1.000 (n 9), score 0.161, height_T 30.0 | 10.3 s (prep 3.6 s, locate 6.6 s, gpu peak 1961 MB) | split s: map 0.35 feat 0.37 coarse 3.82 fine 1.29 sweep 1.14 tile 0.33 [coarse on_the_fly]
+[altitude_router] be6321ebd98e4dd1a31de5ffa909d7a5.png: alt=608.700012 -> low
+[low_alt] be6321ebd98e4dd1a31de5ffa909d7a5.png: match p=0.866 in 13.0 s | s: prep 3.33 embed 0.50 search 0.04 vote 4.10 cfog 4.37 refine 0.06 x3 0.47 x4 0.04 b_wait 0.00 total 12.98 | e0 agree | cfog windows 291 read 1.47 s gpu 2.74 s [read 7.071 m]
+[altitude_router] 17c2b3b2043d41f8b937964736b15158.png: alt=285.100006 -> low
+[low_alt] 17c2b3b2043d41f8b937964736b15158.png: match p=0.889 in 11.3 s | s: prep 3.11 embed 0.54 search 0.10 vote 2.34 cfog 4.62 refine 0.04 x3 0.49 x4 0.03 b_wait 0.00 total 11.34 | e0 agree | cfog windows 332 read 1.36 s gpu 3.04 s [read 3.536 m]
+[altitude_router] 607b2dd1c47041ab8ac20e19c6545f65.png: alt=271.5 -> low
+[low_alt] 607b2dd1c47041ab8ac20e19c6545f65.png: match p=0.770 in 11.6 s | s: prep 3.35 embed 0.54 search 0.11 vote 1.29 cfog 5.57 refine 0.04 x3 0.56 x4 0.04 b_wait 0.00 total 11.56 | e0 agree | cfog windows 302 read 1.35 s gpu 4.01 s [read 3.536 m]
+[altitude_router] a9ea1a9d3db9413686cd5df92463d861.png: alt=743.299988 -> low
+[low_alt] a9ea1a9d3db9413686cd5df92463d861.png: match p=0.777 in 14.0 s | s: prep 3.35 embed 0.50 search 0.05 vote 1.90 cfog 3.22 refine 0.04 x3 0.48 x4 0.02 b_wait 4.43 total 14.04 | e0 agree | cfog windows 182 read 1.45 s gpu 1.72 s [read 10.000 m]
+[altitude_router] ee9caebd30964e5c9bea641a88384f3c.png: alt=179.899994 -> low
+[low_alt] ee9caebd30964e5c9bea641a88384f3c.png: match p=0.444 in 17.7 s | s: prep 3.22 embed 0.55 search 0.10 vote 3.91 cfog 6.61 refine 0.04 x3 3.19 x4 0.03 b_wait 0.00 total 17.70 | e0 D | cfog windows 294 read 2.50 s gpu 3.92 s [read 2.500 m]
+[altitude_router] ec92b0c410c84864820c844ed815ed94.png: alt=121.900002 -> low
+[low_alt] ec92b0c410c84864820c844ed815ed94.png: match p=0.596 in 10.5 s | s: prep 3.39 embed 0.54 search 0.19 vote 0.87 cfog 4.94 refine 0.04 x3 0.47 x4 0.03 b_wait 0.00 total 10.51 | e0 agree | cfog windows 221 read 1.18 s gpu 3.66 s [read 1.768 m]
+[altitude_router] 8586044121d543efbfc24998e1ac6340.png: alt=1509.300049 -> high
+[high_alt] 8586044121d543efbfc24998e1ac6340.png: ok 27.0858102 71.4698788 conf 1.000 | tile_cons 1.000 (n 9), score 0.258, height_T 20.0 | 11.2 s (prep 3.9 s, locate 7.3 s, gpu peak 2022 MB) | split s: map 0.35 feat 0.56 coarse 4.71 fine 1.28 sweep 0.94 tile 0.34 [coarse on_the_fly]
+[altitude_router] 1467fc192d7440a48927bf8b14bb7207.png: alt=439.200012 -> low
+[low_alt] 1467fc192d7440a48927bf8b14bb7207.png: match p=0.941 in 12.5 s | s: prep 3.30 embed 0.54 search 0.05 vote 3.33 cfog 4.57 refine 0.04 x3 0.58 x4 0.04 b_wait 0.00 total 12.50 | e0 agree | cfog windows 364 read 1.66 s gpu 2.64 s [read 5.000 m]
+[altitude_router] 01b027b7cb0e402088b6111edb1c1def.png: alt=617.599976 -> low
+[low_alt] 01b027b7cb0e402088b6111edb1c1def.png: no_match (e0 refuse) in 12.2 s | s: prep 3.41 embed 0.50 search 0.08 vote 4.20 cfog 3.42 refine 0.04 x3 0.45 x4 0.04 b_wait 0.00 total 12.19 | e0 refuse | cfog windows 294 read 1.27 s gpu 1.97 s [read 7.071 m]
+[altitude_router] 2ffef11b7cf64860b4f89626aea990a5.png: alt=831.400024 -> high
+[high_alt] 2ffef11b7cf64860b4f89626aea990a5.png: ok 27.0644443 71.4780042 conf 1.000 | tile_cons 1.000 (n 8), score 0.453, height_T 30.0 | 18.0 s (prep 3.7 s, locate 14.2 s, gpu peak 2657 MB) | split s: map 0.46 feat 1.54 coarse 10.49 fine 1.54 sweep 1.58 tile 0.55 [coarse on_the_fly]
+[altitude_router] 02750fb1dd1b4413aa24f7e208ec5404.png: alt=2009 -> high
+[high_alt] 02750fb1dd1b4413aa24f7e208ec5404.png: ok 27.1086279 71.4679717 conf 1.000 | tile_cons 1.000 (n 7), score 0.171, height_T 40.0 | 13.0 s (prep 3.7 s, locate 9.2 s, gpu peak 2330 MB) | split s: map 0.38 feat 0.42 coarse 4.76 fine 2.00 sweep 2.00 tile 0.40 [coarse on_the_fly]
+[altitude_router] dc88dc1ffc6843759ea2f510884fe828.png: alt=1070.400024 -> high
+[high_alt] dc88dc1ffc6843759ea2f510884fe828.png: ok 27.0467789 71.4731929 conf 0.667 | tile_cons 0.667 (n 9), score 0.177, height_T 20.0 | 13.6 s (prep 3.8 s, locate 9.7 s, gpu peak 2185 MB) | split s: map 0.43 feat 0.84 coarse 6.96 fine 1.32 sweep 1.00 tile 0.39 [coarse on_the_fly]
+[altitude_router] 8be0abba70a54ea08f6a94a4ddb500c8.png: alt=119.599998 -> low
+[low_alt] 8be0abba70a54ea08f6a94a4ddb500c8.png: match p=0.500 in 12.1 s | s: prep 3.33 embed 0.54 search 0.28 vote 0.00 cfog 3.56 refine 0.08 x3 4.26 b_wait 0.00 total 12.09 | e0 B | cfog windows 203 read 1.35 s gpu 2.15 s [read 1.250 m]
+[altitude_router] d50158d8b7844773a92f608b6eba10f7.png: alt=289.899994 -> low
+[low_alt] d50158d8b7844773a92f608b6eba10f7.png: match p=0.675 in 14.5 s | s: prep 3.29 embed 0.53 search 0.13 vote 4.74 cfog 5.15 refine 0.05 x3 0.50 x4 0.03 b_wait 0.00 total 14.48 | e0 agree | cfog windows 365 read 1.70 s gpu 3.17 s [read 3.536 m]
+[altitude_router] 8686f16b6f9845318ee8db6852cb8405.png: alt=1397.5 -> high
+[high_alt] 8686f16b6f9845318ee8db6852cb8405.png: ok 27.1471192 71.4650661 conf 1.000 | tile_cons 1.000 (n 9), score 0.179, height_T 20.0 | 11.1 s (prep 3.7 s, locate 7.3 s, gpu peak 2015 MB) | split s: map 0.40 feat 0.56 coarse 4.82 fine 1.24 sweep 0.91 tile 0.31 [coarse on_the_fly]
+[altitude_router] e04f5403ff0049aa847a0135f19fba0a.png: alt=1067.900024 -> high
+[high_alt] e04f5403ff0049aa847a0135f19fba0a.png: ok 27.0649097 71.4782549 conf 1.000 | tile_cons 1.000 (n 7), score 0.366, height_T 20.0 | 14.8 s (prep 3.7 s, locate 11.1 s, gpu peak 2429 MB) | split s: map 0.40 feat 1.02 coarse 7.63 fine 1.65 sweep 1.33 tile 0.46 [coarse on_the_fly]
+[altitude_router] 6bd503c35f6f4d42b641aa93dc84c095.png: alt=1386.400024 -> high
+[high_alt] 6bd503c35f6f4d42b641aa93dc84c095.png: ok 27.1188105 71.4729485 conf 1.000 | tile_cons 1.000 (n 7), score 0.186, height_T 20.0 | 12.5 s (prep 3.8 s, locate 8.7 s, gpu peak 2273 MB) | split s: map 0.25 feat 0.60 coarse 5.60 fine 1.50 sweep 1.10 tile 0.40 [coarse on_the_fly]
+[altitude_router] 98302939f02c40e186eece9bee3d5f67.png: alt=684.900024 -> low
+[low_alt] 98302939f02c40e186eece9bee3d5f67.png: match p=0.889 in 12.8 s | s: prep 3.30 embed 0.50 search 0.05 vote 1.93 cfog 3.00 refine 0.05 x3 0.74 x4 0.03 b_wait 3.19 total 12.84 | e0 agree | cfog windows 175 read 1.29 s gpu 1.67 s [read 10.000 m]
+[altitude_router] 9125c138a1774acfb2b387795799ae3d.png: alt=442.600006 -> low
+[low_alt] 9125c138a1774acfb2b387795799ae3d.png: match p=0.471 in 14.2 s | s: prep 3.34 embed 0.56 search 0.08 vote 4.38 cfog 5.17 refine 0.04 x3 0.59 x4 0.03 b_wait 0.00 total 14.24 | e0 agree | cfog windows 362 read 1.59 s gpu 3.32 s [read 5.000 m]
+[altitude_router] ad67bae8adca45fdb52db295f46f5547.png: alt=407.700012 -> low
+[low_alt] ad67bae8adca45fdb52db295f46f5547.png: match p=0.862 in 15.1 s | s: prep 3.30 embed 0.54 search 0.14 vote 5.19 cfog 5.24 refine 0.04 x3 0.52 x4 0.04 b_wait 0.00 total 15.05 | e0 agree | cfog windows 367 read 1.54 s gpu 3.42 s [read 5.000 m]
+[altitude_router] 6e47190f0ff541609ca087c021f2f3b8.png: alt=347.5 -> low
+[low_alt] 6e47190f0ff541609ca087c021f2f3b8.png: match p=0.778 in 12.6 s | s: prep 3.22 embed 0.55 search 0.05 vote 2.18 cfog 5.96 refine 0.04 x3 0.53 x4 0.02 b_wait 0.00 total 12.61 | e0 agree | cfog windows 328 read 1.91 s gpu 3.81 s [read 5.000 m]
+[altitude_router] d01fa8b20fdb43eabb89dd6e3b4c79e2.png: alt=2000.099976 -> high
+[high_alt] d01fa8b20fdb43eabb89dd6e3b4c79e2.png: ok 27.0980985 71.4627249 conf 0.875 | tile_cons 0.875 (n 8), score 0.113, height_T 20.0 | 10.6 s (prep 3.7 s, locate 6.8 s, gpu peak 2013 MB) | split s: map 0.35 feat 0.33 coarse 3.90 fine 1.47 sweep 1.03 tile 0.36 [coarse on_the_fly]
+[altitude_router] d4a053d805df451fa9b04fec055561ae.png: alt=140.600006 -> low
+[low_alt] d4a053d805df451fa9b04fec055561ae.png: match p=0.817 in 10.7 s | s: prep 3.10 embed 0.54 search 0.19 vote 0.98 cfog 5.23 refine 0.09 x3 0.50 x4 0.04 b_wait 0.00 total 10.73 | e0 agree | cfog windows 236 read 1.85 s gpu 3.30 s [read 1.768 m]
+[altitude_router] f49ac956858a4da392c8960f427c16b0.png: alt=792.700012 -> high
+[high_alt] f49ac956858a4da392c8960f427c16b0.png: ok 27.0826824 71.4827588 conf 1.000 | tile_cons 1.000 (n 9), score 0.312, height_T 20.0 | 20.7 s (prep 3.7 s, locate 17.1 s, gpu peak 2689 MB) | split s: map 4.31 feat 1.41 coarse 14.28 fine 1.30 sweep 1.00 tile 0.43 [coarse on_the_fly]
+[altitude_router] 6425a0a2a6bc48be91d2bbb9f6429761.png: alt=899.200012 -> high
+[high_alt] 6425a0a2a6bc48be91d2bbb9f6429761.png: refused -> no_match | would-be answer 27.0611842 71.4449248 | tile_cons 0.000 (n 9), score 0.110, height_T 20.0 | 13.8 s (prep 3.9 s, locate 9.9 s, gpu peak 2363 MB) | split s: map 0.30 feat 1.01 coarse 7.47 fine 1.13 sweep 0.88 tile 0.37 [coarse on_the_fly]
+[altitude_router] 1ffe50a80dfe466187cf9e73f11d77e5.png: alt=1451.099976 -> high
+[high_alt] 1ffe50a80dfe466187cf9e73f11d77e5.png: ok 27.0739356 71.4838472 conf 1.000 | tile_cons 1.000 (n 7), score 0.343, height_T 20.0 | 12.4 s (prep 3.8 s, locate 8.6 s, gpu peak 2201 MB) | split s: map 0.38 feat 0.58 coarse 5.57 fine 1.44 sweep 1.13 tile 0.40 [coarse on_the_fly]
+[altitude_router] 1caef0cadc454c18937ff4f88269f227.png: alt=105.400002 -> low
+[low_alt] 1caef0cadc454c18937ff4f88269f227.png: match p=0.500 in 14.7 s | s: prep 3.32 embed 0.54 search 0.34 vote 0.00 cfog 4.76 refine 0.10 x3 5.62 b_wait 0.00 total 14.74 | e0 B | cfog windows 201 read 1.56 s gpu 3.15 s [read 1.250 m]
+[altitude_router] c2a97eeff6ae4032b40a17204360658f.png: alt=1324.900024 -> high
+[high_alt] c2a97eeff6ae4032b40a17204360658f.png: ok 27.0954169 71.4721245 conf 1.000 | tile_cons 1.000 (n 9), score 0.200, height_T 20.0 | 10.6 s (prep 3.7 s, locate 6.8 s, gpu peak 1921 MB) | split s: map 0.35 feat 0.58 coarse 4.57 fine 1.13 sweep 0.81 tile 0.28 [coarse on_the_fly]
+[altitude_router] 38e36ec2e0044c11b778d3562c977f4e.png: alt=581.5 -> low
+[low_alt] 38e36ec2e0044c11b778d3562c977f4e.png: match p=0.838 in 13.6 s | s: prep 3.32 embed 0.50 search 0.07 vote 4.08 cfog 5.04 refine 0.05 x3 0.49 x4 0.04 b_wait 0.00 total 13.62 | e0 agree | cfog windows 292 read 1.55 s gpu 3.33 s [read 7.071 m]
+[altitude_router] 992c11a8dbde4669bd0199cc21d981d7.png: alt=1173.099976 -> high
+[high_alt] 992c11a8dbde4669bd0199cc21d981d7.png: ok 27.0953875 71.4854681 conf 1.000 | tile_cons 1.000 (n 9), score 0.253, height_T 20.0 | 12.1 s (prep 3.8 s, locate 8.3 s, gpu peak 2088 MB) | split s: map 0.25 feat 0.74 coarse 5.50 fine 1.34 sweep 1.05 tile 0.38 [coarse on_the_fly]
+[altitude_router] 0efe5b4ae1594db4bfa54d7901cef087.png: alt=286.600006 -> low
+[low_alt] 0efe5b4ae1594db4bfa54d7901cef087.png: match p=0.829 in 12.0 s | s: prep 3.20 embed 0.54 search 0.17 vote 2.91 cfog 4.54 refine 0.05 x3 0.51 x4 0.03 b_wait 0.00 total 12.01 | e0 agree | cfog windows 335 read 1.57 s gpu 2.73 s [read 3.536 m]
+[altitude_router] 797da2c6f6c54496a7b409b926ca44b6.png: alt=1875 -> high
+[high_alt] 797da2c6f6c54496a7b409b926ca44b6.png: ok 27.1218853 71.4578130 conf 1.000 | tile_cons 1.000 (n 9), score 0.183, height_T 20.0 | 9.9 s (prep 3.8 s, locate 6.2 s, gpu peak 1964 MB) | split s: map 0.36 feat 0.36 coarse 3.67 fine 1.20 sweep 0.92 tile 0.31 [coarse on_the_fly]
+[altitude_router] fb8d63de985041d9b438a529b3e8ba62.png: alt=414.299988 -> low
+[low_alt] fb8d63de985041d9b438a529b3e8ba62.png: match p=0.505 in 13.1 s | s: prep 3.29 embed 0.53 search 0.05 vote 4.04 cfog 4.55 refine 0.04 x3 0.54 x4 0.04 b_wait 0.00 total 13.14 | e0 agree | cfog windows 364 read 1.46 s gpu 2.82 s [read 5.000 m]
+[altitude_router] 8edfa63e73ac4ba1b8b7c34e101e1e85.png: alt=706.099976 -> low
+[low_alt] 8edfa63e73ac4ba1b8b7c34e101e1e85.png: match p=0.860 in 11.5 s | s: prep 3.52 embed 0.50 search 0.07 vote 2.05 cfog 4.59 refine 0.05 x3 0.59 x4 0.02 b_wait 0.07 total 11.50 | e0 agree | cfog windows 171 read 1.18 s gpu 3.34 s [read 10.000 m]
+[altitude_router] 44c43dbcf91c4efb8aa0cd94399bac15.png: alt=200.800003 -> low
+[low_alt] 44c43dbcf91c4efb8aa0cd94399bac15.png: match p=0.743 in 11.7 s | s: prep 3.29 embed 0.55 search 0.14 vote 1.52 cfog 5.58 refine 0.04 x3 0.51 x4 0.04 b_wait 0.00 total 11.73 | e0 agree | cfog windows 297 read 1.31 s gpu 4.07 s [read 2.500 m]
+[altitude_router] 1626d2c5d10a4bc68ea277fc94da22fc.png: alt=1531.699951 -> high
+[high_alt] 1626d2c5d10a4bc68ea277fc94da22fc.png: ok 27.1071180 71.4604425 conf 0.778 | tile_cons 0.778 (n 9), score 0.132, height_T 20.0 | 11.4 s (prep 3.8 s, locate 7.5 s, gpu peak 2055 MB) | split s: map 0.36 feat 0.50 coarse 4.68 fine 1.31 sweep 1.06 tile 0.41 [coarse on_the_fly]
+[altitude_router] c05406229cb14660a3577209d5918c38.png: alt=657.599976 -> low
+[low_alt] c05406229cb14660a3577209d5918c38.png: match p=0.838 in 12.7 s | s: prep 3.42 embed 0.50 search 0.07 vote 4.57 cfog 3.50 refine 0.05 x3 0.47 x4 0.04 b_wait 0.00 total 12.67 | e0 agree | cfog windows 301 read 1.26 s gpu 2.07 s [read 7.071 m]
+[altitude_router] b15d2adbb2cb496b907fab843080076f.png: alt=409.5 -> low
+[low_alt] b15d2adbb2cb496b907fab843080076f.png: match p=0.886 in 14.4 s | s: prep 3.33 embed 0.54 search 0.08 vote 4.43 cfog 5.30 refine 0.04 x3 0.56 x4 0.03 b_wait 0.00 total 14.36 | e0 agree | cfog windows 363 read 1.81 s gpu 3.22 s [read 5.000 m]
+[altitude_router] ede694f9e27b4cdaae88c2c243af383b.png: alt=2015.400024 -> high
+[high_alt] ede694f9e27b4cdaae88c2c243af383b.png: ok 27.1247587 71.4677434 conf 1.000 | tile_cons 1.000 (n 9), score 0.159, height_T 40.0 | 10.6 s (prep 3.7 s, locate 6.9 s, gpu peak 1945 MB) | split s: map 0.34 feat 0.37 coarse 3.88 fine 1.22 sweep 1.40 tile 0.36 [coarse on_the_fly]
+[altitude_router] fe8a7e58b1bc49c49dc3065b8d81f0c9.png: alt=1057 -> high
+[high_alt] fe8a7e58b1bc49c49dc3065b8d81f0c9.png: ok 27.0530631 71.4668444 conf 0.750 | tile_cons 0.750 (n 8), score 0.144, height_T 20.0 | 13.9 s (prep 3.6 s, locate 10.2 s, gpu peak 2256 MB) | split s: map 0.37 feat 0.89 coarse 7.24 fine 1.44 sweep 1.07 tile 0.42 [coarse on_the_fly]
+[altitude_router] f19e2579312c480fb81c65e0c838da1a.png: alt=1224.5 -> high
+[high_alt] f19e2579312c480fb81c65e0c838da1a.png: ok 27.1692402 71.4735468 conf 1.000 | tile_cons 1.000 (n 8), score 0.159, height_T 30.0 | 13.1 s (prep 3.7 s, locate 9.4 s, gpu peak 2185 MB) | split s: map 0.21 feat 0.67 coarse 6.15 fine 1.40 sweep 1.39 tile 0.41 [coarse on_the_fly]
+[altitude_router] b67542921df14c6ca7ca0c1d0ebd97d7.png: alt=228.199997 -> low
+[low_alt] b67542921df14c6ca7ca0c1d0ebd97d7.png: match p=0.644 in 14.5 s | s: prep 3.14 embed 0.54 search 0.12 vote 5.47 cfog 4.64 refine 0.05 x3 0.50 x4 0.04 b_wait 0.00 total 14.53 | e0 agree | cfog windows 364 read 1.55 s gpu 2.79 s [read 2.500 m]
+[altitude_router] 4b3738fe13cc4355860357fcfd944d01.png: alt=1367.300049 -> high
+[high_alt] 4b3738fe13cc4355860357fcfd944d01.png: ok 27.1129069 71.4776488 conf 1.000 | tile_cons 1.000 (n 6), score 0.159, height_T 20.0 | 13.2 s (prep 3.7 s, locate 9.5 s, gpu peak 2380 MB) | split s: map 0.30 feat 0.63 coarse 6.16 fine 1.74 sweep 1.10 tile 0.39 [coarse on_the_fly]
+[altitude_router] dfecde00c39b4f7682c48b848cfc5f76.png: alt=1244.699951 -> high
+[high_alt] dfecde00c39b4f7682c48b848cfc5f76.png: ok 27.0651193 71.4785523 conf 1.000 | tile_cons 1.000 (n 8), score 0.340, height_T 20.0 | 12.7 s (prep 3.7 s, locate 9.1 s, gpu peak 2275 MB) | split s: map 0.23 feat 0.69 coarse 5.94 fine 1.47 sweep 1.15 tile 0.43 [coarse on_the_fly]
+[altitude_router] ebda9a66d3f6470d8113ea72ed28d4dc.png: alt=1886.199951 -> high
+[high_alt] ebda9a66d3f6470d8113ea72ed28d4dc.png: ok 27.1137935 71.4655203 conf 1.000 | tile_cons 1.000 (n 8), score 0.183, height_T 30.0 | 11.4 s (prep 3.7 s, locate 7.7 s, gpu peak 2167 MB) | split s: map 0.40 feat 0.39 coarse 4.37 fine 1.47 sweep 1.41 tile 0.40 [coarse on_the_fly]
+[altitude_router] f237ec7267274a86b7d4a1a6fc4bf65b.png: alt=674.900024 -> low
+[low_alt] f237ec7267274a86b7d4a1a6fc4bf65b.png: match p=0.797 in 11.8 s | s: prep 3.50 embed 0.50 search 0.08 vote 3.00 cfog 4.09 refine 0.06 x3 0.50 x4 0.03 b_wait 0.00 total 11.81 | e0 agree | cfog windows 291 read 1.69 s gpu 2.23 s [read 7.071 m]
+[altitude_router] ffcce045cc8b405290d6484bb2f2ca23.png: alt=774.299988 -> high
+[high_alt] ffcce045cc8b405290d6484bb2f2ca23.png: ok 27.0787791 71.4815906 conf 1.000 | tile_cons 1.000 (n 7), score 0.217, height_T 20.0 | 19.3 s (prep 3.9 s, locate 15.4 s, gpu peak 2880 MB) | split s: map 0.43 feat 1.68 coarse 11.88 fine 1.65 sweep 1.28 tile 0.48 [coarse on_the_fly]
+[altitude_router] c65f65bb2cbc460ea836511d32a4454b.png: alt=732.5 -> low
+[low_alt] c65f65bb2cbc460ea836511d32a4454b.png: match p=0.798 in 12.4 s | s: prep 3.27 embed 0.50 search 0.04 vote 0.99 cfog 3.55 refine 0.06 x3 0.84 x4 0.02 b_wait 3.06 total 12.38 | e0 agree | cfog windows 149 read 1.15 s gpu 2.39 s [read 10.000 m]
+[altitude_router] cc7b69009281471ca872e8672b70355e.png: alt=1520.199951 -> high
+[high_alt] cc7b69009281471ca872e8672b70355e.png: ok 27.0789251 71.4812457 conf 0.667 | tile_cons 0.667 (n 9), score 0.187, height_T 20.0 | 11.0 s (prep 3.9 s, locate 7.1 s, gpu peak 1954 MB) | split s: map 0.34 feat 0.50 coarse 4.47 fine 1.22 sweep 0.99 tile 0.36 [coarse on_the_fly]
+[altitude_router] 4a97233ca596460eb7553520c7f45818.png: alt=342.700012 -> low
+[low_alt] 4a97233ca596460eb7553520c7f45818.png: match p=0.773 in 13.1 s | s: prep 3.32 embed 0.54 search 0.09 vote 1.16 cfog 6.55 refine 0.05 x3 1.33 x4 0.03 b_wait 0.00 total 13.12 | e0 agree | cfog windows 300 read 1.80 s gpu 4.55 s [read 5.000 m]
+[altitude_router] 0f588e4ffbdf4e978a7b831ecb093472.png: alt=306.399994 -> low
+[low_alt] 0f588e4ffbdf4e978a7b831ecb093472.png: match p=0.773 in 14.8 s | s: prep 3.34 embed 0.54 search 0.12 vote 4.98 cfog 5.13 refine 0.04 x3 0.53 x4 0.04 b_wait 0.00 total 14.77 | e0 agree | cfog windows 357 read 1.84 s gpu 3.01 s [read 3.536 m]
+[altitude_router] d8a359ea206a4247ae59b830c6feab0e.png: alt=139.899994 -> low
+[low_alt] d8a359ea206a4247ae59b830c6feab0e.png: match p=0.000 in 13.8 s | s: prep 3.27 embed 0.54 search 0.15 vote 0.86 cfog 4.96 refine 0.06 x3 3.93 b_wait 0.00 total 13.83 | e0 B+D | cfog windows 249 read 1.80 s gpu 3.05 s [read 1.768 m]
+[altitude_router] 99fedf79d4a74b198bd82cae2fe07e1f.png: alt=765.700012 -> high
+[high_alt] 99fedf79d4a74b198bd82cae2fe07e1f.png: ok 27.1044179 71.4703022 conf 1.000 | tile_cons 1.000 (n 7), score 0.192, height_T 20.0 | 18.4 s (prep 3.7 s, locate 14.7 s, gpu peak 2848 MB) | split s: map 0.44 feat 1.81 coarse 11.53 fine 1.54 sweep 1.08 tile 0.43 [coarse on_the_fly]
+[altitude_router] 0a0672ad1dd94d21b1eefdda20626fbb.png: alt=106 -> low
+[low_alt] 0a0672ad1dd94d21b1eefdda20626fbb.png: match p=0.471 in 10.4 s | s: prep 3.24 embed 0.54 search 0.31 vote 0.00 cfog 4.90 refine 0.06 x3 0.76 x4 0.04 b_wait 0.46 total 10.35 | e0 agree | cfog windows 201 read 1.57 s gpu 3.24 s [read 1.250 m]
+[altitude_router] 8c3315206ddf472d983fe16ef4787662.png: alt=540.799988 -> low
+[low_alt] 8c3315206ddf472d983fe16ef4787662.png: match p=0.938 in 11.6 s | s: prep 3.41 embed 0.50 search 0.07 vote 2.03 cfog 5.01 refine 0.05 x3 0.48 x4 0.04 b_wait 0.00 total 11.63 | e0 agree | cfog windows 250 read 1.14 s gpu 3.75 s [read 7.071 m]
+[altitude_router] b72a8101780b471089aae3a43ac81f57.png: alt=2007.5 -> high
+[high_alt] b72a8101780b471089aae3a43ac81f57.png: ok 27.1002811 71.4705665 conf 1.000 | tile_cons 1.000 (n 9), score 0.133, height_T 30.0 | 10.4 s (prep 3.8 s, locate 6.6 s, gpu peak 1918 MB) | split s: map 0.36 feat 0.39 coarse 3.64 fine 1.34 sweep 1.19 tile 0.37 [coarse on_the_fly]
+[altitude_router] fd2dc77711844e749048140d38a43696.png: alt=115.900002 -> low
+[low_alt] fd2dc77711844e749048140d38a43696.png: match p=0.723 in 13.5 s | s: prep 3.01 embed 0.54 search 0.45 vote 0.00 cfog 4.33 refine 0.08 x3 2.96 x4 0.03 b_wait 2.03 total 13.48 | e0 D | cfog windows 198 read 1.30 s gpu 2.99 s [read 1.250 m]
+[altitude_router] 8ed35987897243209740ce97dfaa4665.png: alt=294.799988 -> low
+[low_alt] 8ed35987897243209740ce97dfaa4665.png: match p=0.625 in 15.0 s | s: prep 3.33 embed 0.55 search 0.11 vote 5.52 cfog 4.84 refine 0.05 x3 0.52 x4 0.02 b_wait 0.00 total 14.98 | e0 agree | cfog windows 371 read 1.87 s gpu 2.66 s [read 3.536 m]
+[altitude_router] 0023e3b1c5cd464d83618cbcbd880881.png: alt=1634.699951 -> high
+[high_alt] 0023e3b1c5cd464d83618cbcbd880881.png: ok 27.1276426 71.4591482 conf 1.000 | tile_cons 1.000 (n 6), score 0.152, height_T 20.0 | 12.0 s (prep 3.7 s, locate 8.3 s, gpu peak 2265 MB) | split s: map 0.26 feat 0.47 coarse 5.20 fine 1.57 sweep 1.13 tile 0.36 [coarse on_the_fly]
+[altitude_router] 325c1536e465401cb28a41b3e6850474.png: alt=1085.099976 -> high
+[high_alt] 325c1536e465401cb28a41b3e6850474.png: ok 27.0710372 71.4772424 conf 1.000 | tile_cons 1.000 (n 7), score 0.366, height_T 20.0 | 14.9 s (prep 3.8 s, locate 11.1 s, gpu peak 2350 MB) | split s: map 0.41 feat 0.98 coarse 7.69 fine 1.65 sweep 1.19 tile 0.52 [coarse on_the_fly]
+[altitude_router] f599fe75f0cb49c2b35cc6d673cd059f.png: alt=1434.400024 -> high
+[high_alt] f599fe75f0cb49c2b35cc6d673cd059f.png: ok 27.1133851 71.4641891 conf 1.000 | tile_cons 1.000 (n 9), score 0.183, height_T 20.0 | 11.9 s (prep 3.8 s, locate 8.1 s, gpu peak 1969 MB) | split s: map 0.37 feat 0.51 coarse 5.13 fine 1.44 sweep 0.98 tile 0.52 [coarse on_the_fly]
+[altitude_router] 05d91ea5dc8d483895c66091d9eadb58.png: alt=864.700012 -> high
+[high_alt] 05d91ea5dc8d483895c66091d9eadb58.png: ok 27.0632701 71.4774460 conf 1.000 | tile_cons 1.000 (n 9), score 0.293, height_T 20.0 | 15.2 s (prep 3.7 s, locate 11.4 s, gpu peak 2505 MB) | split s: map 0.44 feat 1.19 coarse 8.62 fine 1.30 sweep 1.02 tile 0.41 [coarse on_the_fly]
+[altitude_router] e40cf415c77a4c20954cf4c82455dc84.png: alt=613.900024 -> low
+[low_alt] e40cf415c77a4c20954cf4c82455dc84.png: match p=0.777 in 13.3 s | s: prep 3.56 embed 0.50 search 0.07 vote 3.77 cfog 4.80 refine 0.06 x3 0.48 x4 0.03 b_wait 0.00 total 13.33 | e0 agree | cfog windows 306 read 1.57 s gpu 3.07 s [read 7.071 m]
+[altitude_router] ebb32946803f4374b2b8a0fee0ddd032.png: alt=343.399994 -> low
+[low_alt] ebb32946803f4374b2b8a0fee0ddd032.png: match p=0.780 in 12.9 s | s: prep 3.38 embed 0.54 search 0.08 vote 1.24 cfog 7.03 refine 0.04 x3 0.51 x4 0.05 b_wait 0.00 total 12.93 | e0 agree | cfog windows 277 read 1.78 s gpu 5.09 s [read 5.000 m]
+[altitude_router] ce4dd98101194512953d990c83dabcd5.png: alt=394.200012 -> low
+[low_alt] ce4dd98101194512953d990c83dabcd5.png: match p=0.832 in 11.1 s | s: prep 3.26 embed 0.54 search 0.08 vote 1.23 cfog 5.37 refine 0.04 x3 0.53 x4 0.03 b_wait 0.00 total 11.13 | e0 agree | cfog windows 300 read 2.00 s gpu 3.19 s [read 5.000 m]
+[altitude_router] 96d5c4ebebe64e929f9cd269a19088bd.png: alt=688.799988 -> low
+[low_alt] 96d5c4ebebe64e929f9cd269a19088bd.png: match p=0.819 in 14.4 s | s: prep 3.47 embed 0.50 search 0.04 vote 1.98 cfog 2.94 refine 0.04 x3 0.50 x4 0.02 b_wait 4.88 total 14.43 | e0 agree | cfog windows 174 read 1.24 s gpu 1.66 s [read 10.000 m]
+[altitude_router] 0afb752307c34b50b3cd79be7c1268f3.png: alt=2011.599976 -> high
+[high_alt] 0afb752307c34b50b3cd79be7c1268f3.png: ok 27.1247758 71.4676346 conf 1.000 | tile_cons 1.000 (n 9), score 0.159, height_T 40.0 | 10.5 s (prep 3.8 s, locate 6.6 s, gpu peak 1961 MB) | split s: map 0.34 feat 0.38 coarse 3.58 fine 1.30 sweep 1.38 tile 0.32 [coarse on_the_fly]
+[altitude_router] a8eed0aa326b4f4dbdca092676442bbe.png: alt=847.599976 -> high
+[high_alt] a8eed0aa326b4f4dbdca092676442bbe.png: ok 27.0793601 71.4733660 conf 1.000 | tile_cons 1.000 (n 7), score 0.309, height_T 20.0 | 17.6 s (prep 3.5 s, locate 14.1 s, gpu peak 2637 MB) | split s: map 0.63 feat 1.65 coarse 10.36 fine 1.82 sweep 1.32 tile 0.50 [coarse on_the_fly]
+[altitude_router] 063480c6bd254d109af79bb1ec7fde64.png: alt=194.100006 -> low
+[low_alt] 063480c6bd254d109af79bb1ec7fde64.png: match p=0.636 in 14.5 s | s: prep 3.32 embed 0.55 search 0.13 vote 3.98 cfog 5.87 refine 0.06 x3 0.51 x4 0.03 b_wait 0.00 total 14.50 | e0 agree | cfog windows 318 read 2.95 s gpu 2.70 s [read 2.500 m]
+[altitude_router] 369d9724620a445caf5bb39c96a57d2a.png: alt=911.900024 -> high
+[high_alt] 369d9724620a445caf5bb39c96a57d2a.png: ok 27.1506110 71.4750647 conf 1.000 | tile_cons 1.000 (n 7), score 0.125, height_T 30.0 | 18.0 s (prep 3.8 s, locate 14.2 s, gpu peak 2704 MB) | split s: map 0.46 feat 1.42 coarse 10.49 fine 1.62 sweep 1.51 tile 0.49 [coarse on_the_fly]
+[altitude_router] d6ea9647c2004220b3b09e3fe539ed43.png: alt=1393.199951 -> high
+[high_alt] d6ea9647c2004220b3b09e3fe539ed43.png: ok 27.0636163 71.4775355 conf 1.000 | tile_cons 1.000 (n 8), score 0.274, height_T 20.0 | 11.9 s (prep 3.8 s, locate 8.1 s, gpu peak 2025 MB) | split s: map 0.38 feat 0.65 coarse 5.30 fine 1.29 sweep 1.04 tile 0.40 [coarse on_the_fly]
+[altitude_router] d5a19c9f1c9642a58ab54ca6db908e40.png: alt=1231.099976 -> high
+[high_alt] d5a19c9f1c9642a58ab54ca6db908e40.png: ok 27.1060008 71.4808557 conf 1.000 | tile_cons 1.000 (n 9), score 0.203, height_T 20.0 | 11.1 s (prep 3.8 s, locate 7.4 s, gpu peak 1955 MB) | split s: map 0.24 feat 0.74 coarse 4.81 fine 1.18 sweep 0.95 tile 0.36 [coarse on_the_fly]
+[altitude_router] b9a4fab32e5c46e4be6a31fc6fdcaf45.png: alt=602.900024 -> low
+[low_alt] b9a4fab32e5c46e4be6a31fc6fdcaf45.png: match p=0.908 in 14.3 s | s: prep 3.26 embed 0.50 search 0.09 vote 5.20 cfog 4.62 refine 0.06 x3 0.49 x4 0.04 b_wait 0.00 total 14.30 | e0 agree | cfog windows 296 read 1.65 s gpu 2.81 s [read 7.071 m]
+[altitude_router] acb9c4b3ab354207997c91b309b1ac54.png: alt=1855.900024 -> high
+[high_alt] acb9c4b3ab354207997c91b309b1ac54.png: ok 27.1287727 71.4643853 conf 1.000 | tile_cons 1.000 (n 8), score 0.182, height_T 20.0 | 10.8 s (prep 3.6 s, locate 7.2 s, gpu peak 2085 MB) | split s: map 0.37 feat 0.40 coarse 4.24 fine 1.41 sweep 1.05 tile 0.41 [coarse on_the_fly]
+[altitude_router] a919824832f44814beed10dd22905571.png: alt=1015.200012 -> high
+[high_alt] a919824832f44814beed10dd22905571.png: ok 27.0648560 71.4783731 conf 1.000 | tile_cons 1.000 (n 7), score 0.411, height_T 20.0 | 14.7 s (prep 3.7 s, locate 11.1 s, gpu peak 2424 MB) | split s: map 0.38 feat 1.09 coarse 7.74 fine 1.57 sweep 1.22 tile 0.46 [coarse on_the_fly]
+[altitude_router] 8656a9ee77964de185708e7d7bec8e31.png: alt=2015.900024 -> high
+[high_alt] 8656a9ee77964de185708e7d7bec8e31.png: ok 27.1015776 71.5031967 conf 0.625 | tile_cons 0.625 (n 8), score 0.085, height_T 10.0 | 11.5 s (prep 3.9 s, locate 7.7 s, gpu peak 2263 MB) | split s: map 0.37 feat 0.42 coarse 4.50 fine 1.57 sweep 1.14 tile 0.39 [coarse on_the_fly]
+[altitude_router] ebb38f56d9f6455bba8972cd389fb029.png: alt=160.300003 -> low
+[low_alt] ebb38f56d9f6455bba8972cd389fb029.png: match p=0.573 in 12.8 s | s: prep 3.37 embed 0.54 search 0.19 vote 4.17 cfog 3.91 refine 0.07 x3 0.52 x4 0.03 b_wait 0.00 total 12.84 | e0 agree | cfog windows 285 read 1.87 s gpu 1.89 s [read 1.768 m]
+[altitude_router] 4a24ab2c7f924b4caa8959ba74c14497.png: alt=738.5 -> low
+[low_alt] 4a24ab2c7f924b4caa8959ba74c14497.png: match p=0.556 in 12.6 s | s: prep 3.44 embed 0.50 search 0.04 vote 1.96 cfog 2.66 refine 0.04 x3 0.47 x4 0.02 b_wait 3.43 total 12.61 | e0 D | cfog windows 171 read 1.28 s gpu 1.34 s [read 10.000 m]
+[altitude_router] b41eea09b53f452eba3794e9aa9c339c.png: alt=278.799988 -> low
+[low_alt] b41eea09b53f452eba3794e9aa9c339c.png: match p=0.893 in 12.2 s | s: prep 3.33 embed 0.54 search 0.08 vote 2.80 cfog 4.77 refine 0.04 x3 0.53 x4 0.04 b_wait 0.00 total 12.16 | e0 agree | cfog windows 342 read 1.99 s gpu 2.50 s [read 3.536 m]
+[altitude_router] ef52dace4b8049ae972dae4eb9a996a1.png: alt=348.899994 -> low
+[low_alt] ef52dace4b8049ae972dae4eb9a996a1.png: match p=0.726 in 11.2 s | s: prep 3.13 embed 0.54 search 0.06 vote 1.21 cfog 5.62 refine 0.04 x3 0.51 x4 0.03 b_wait 0.00 total 11.20 | e0 agree | cfog windows 286 read 1.53 s gpu 3.90 s [read 5.000 m]
+[altitude_router] d775bcae67c945cd8d666bab0e52829a.png: alt=1514.5 -> high

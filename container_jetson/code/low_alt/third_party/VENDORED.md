@@ -47,7 +47,7 @@ Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files
 | File | From | Role |
 |---|---|---|
 | `nadir.py` | `madcow_saved_maps/code/nadir.py` | Flat-ground orthorectifier with the full calibrated lens model; `to_nadir`, `invert_map` are imported (loaded as module `newprep_nadir`; its CLI and pandas are not used) |
-| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (needs torch; imported only with `GEOLOC_PREP_MADCOW=1`) |
+| `tirpp/madcow.py`, `geometry.py` | `madcow_saved_maps/code/tirpp/` | MaDCoW content-aware warp (needs torch; `madcow.py` is imported only with `GEOLOC_PREP_MADCOW=1` and, since low_alt 1.1.0, `GEOLOC_PREP_MADCOW_IMPL=torch`; the default is the non-vendored `low_alt/madcow_np.py`, which uses this `geometry.py`) |
 | `tirpp/enhance.py` | same | `robust_normalize`, `adaptive_wallis`. `clahe` there imports a `denoise` module that is not vendored and is never called |
 | `tirpp/__init__.py` | same | package marker |
 | `thermal/thermal_prep.py`, `restormer_arch.py`, `camera_maps.npz`, `README.txt` | `restormer_deploy/` | ThermalPrep (devignette, destripe, Restormer). **`restormer_thermal_merged.pth` (100 MB) is NOT vendored**: set `GEOLOC_PREP_THERMAL_CKPT` |
@@ -56,3 +56,9 @@ Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files
 
 The DEM tile itself is data, not code: `data/dem/` (Copernicus GLO-30, N27 E071).
 `nadir.py` sha256 starts `5e1d9bf0a3e884b2`, identical to the source copy.
+
+## final_prep/ and samf_d1/ (low_alt 2.0.0, from the Drive folder `final_low_jet`)
+
+`final_prep/` = `code/preprocess/` (finalised UAV preprocessing, `PATCHES.md` there) without weights, caches and the example CSV. One file differs:
+`tirpp/madcow.py` is a shim onto `low_alt/madcow_np.py` (torch-free, Jetson-bit-exact) instead of the delivered torch implementation.
+`samf_d1/` = `kit/ours/d1/` inference files only: `samf_d1_embed.py`, `samf_dinov2/{model,parser.py}`, `dinov2-base/config.json` (training, test and dataset scripts left out).
