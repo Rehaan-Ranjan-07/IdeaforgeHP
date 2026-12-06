@@ -105,9 +105,9 @@ Cross-check of `models/README.md` against the code (fixed in the same commit as 
   same `requirements.txt` versions.
 - Same code: without `x86/`, both platforms run the one `solution.tar` (evaluate.py `--submission`), so the code cannot drift;
   only the environment can. Same models, thresholds and decision logic (SPEC 1, GL p2 1.2).
-- **At 2cfd6fe `container_gpu/` holds only `.gitkeep`.** The README's `../container_gpu/scripts/sync_code.sh` and
-  `../container_gpu/README.md` exist only untracked in the main working tree (not reviewed, not copied here). GL p3 also expects
-  `container_gpu/` and `preprocessing/` (empty at 2cfd6fe) in the hand-over.
+- `container_gpu/` holds the x86 Dockerfile (FROM the twin, torch / torchvision by the kit's cu128 wheel URL + sha256), README,
+  `gpu_check.py`, the same `requirements.txt` and a synced `code/`: `scripts/sync_code.sh --check` must print `sync OK`
+  before `team5624-gpu:<tag>` is built. GL p3 also expects `preprocessing/` (still empty) in the hand-over.
 - Build it on an x86_64 machine (native; the Jetson cannot build or run amd64 without emulation). freeze.py must see both images in
   one Docker image store: load the x86 image's `docker save` tar on the Jetson, or move this Jetson image to the x86 machine and
   freeze there (freeze only saves images, it runs none). The Jetson image is the smaller transfer.

@@ -29,7 +29,7 @@
 #   build_on_jetson.sh, base_kit/) has other layers: freeze.py refuses every image built FROM it (step 1 stops).
 # - The GPU-server image team5624-gpu:$TAG, built FROM uav-geoloc-base:x86-twin on an x86_64 machine (no emulation),
 #   either already loaded here or as a `docker save` tar in $X86_IMAGE_TAR (it holds the x86 base layers too: many GB).
-#   It is not in this repo yet (container_gpu/ holds only .gitkeep at 2cfd6fe). Alternative with less transfer: run
+#   Build it from container_gpu/ (README there; scripts/sync_code.sh --check first). Alternative with less transfer: run
 #   steps 4-6 on the x86 machine with this Jetson image loaded there (freeze only saves images, it runs none).
 # - $MODELS: the models folder (stage_submission.py --check-only passes), with dem/ tiles for the RELEASED map region.
 # - $TEAM_DIR on ext4 (keeps the exec bits; exFAT does not), ideally on the same file system as $MODELS (hard links).
