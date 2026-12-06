@@ -7,10 +7,9 @@ with the same stem raise CacheError). Built once on CPU by prepare.py:
 Use (geo.open_map(paths, cache=True)): verify() re-hashes source and copies and raises CacheError on any mismatch (no silent
 fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (same anti-alias
 rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double averaging, dtype rounding).
-7.2.0: the copies are written UNCOMPRESSED (same pixels, so the same answers; a window read skips the deflate decode, files are
-~1.3-1.5x larger). A 7.0.0 deflate cache still verifies and reads the same pixels.
-8.0.0 (CACHE_VERSION 2): levels x10 / x12 / x14 / x16 added (5.6 / 6.7 / 7.8 / 9.0 m at 0.56 m) for flights up to 3000 m, as
-code_v11_prepalt_maplevels. A version 1 cache (x2 / x4 / x8) no longer verifies: rebuild it with code/preprocess.
+The copies are written UNCOMPRESSED (a window read skips the deflate decode; files ~1.3-1.5x larger than deflate).
+Levels x10 / x12 / x14 / x16 (5.6 / 6.7 / 7.8 / 9.0 m at 0.56 m) cover the map windows of flights up to 3000 m, as
+code_v11_prepalt_maplevels. verify() refuses a cache of another CACHE_VERSION: rebuild it with code/preprocess.
 """
 from __future__ import annotations
 

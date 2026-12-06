@@ -4,19 +4,22 @@ For every GeoTIFF in map_dir (*.tif / *.tiff in any sub-folder, sorted by path; 
 unreadable or CRS-less files skipped with a warning):
   1. base copy: a map finer than base_res (0.56 m; final map Cartosat-3 PAN 0.28 m) is mean-averaged down by
      k = round(base_res / pixel) -> <out>/high_alt/maps/<stem>.base.tif (uint16). Coarser maps are used from map_dir.
-  2. hashed cache of the map to open: <out>/high_alt/map_cache/<stem>.x2/.x4/.x8.tif + <stem>.cache.json (cache.py), verified.
+  2. hashed cache of the map to open: <out>/high_alt/map_cache/<stem>.x2 ... .x16.tif (cache.LEVELS) + <stem>.cache.json
+     (cache.py), verified.
   3. <out>/high_alt/manifest.json, written last (a failed run leaves none): format_version, component versions, source maps
      (relative path, size, SHA-256), maps to open and cache root as paths relative to {"base": "preprocess" | "map"} (so it
      survives preprocessing on another machine with the same /data layout), base_res, timings.
 
-(7.2.0) also <out>/high_alt/coarse_feat/: precomputed coarse CFOG features of the whole map (coarse_feat.py), optional: a failure
-there is a WARNING and serve computes the coarse features on the fly; manifest key coarse_feat.
+Only with run(build_coarse=True), which code/preprocess does not use: also <out>/high_alt/coarse_feat/, precomputed coarse
+CFOG features of the whole map (coarse_feat.py); a failure there is a WARNING; manifest key coarse_feat (None otherwise).
 
 API used by runner/serve.py:
   run(map_dir, out_dir, log) -> manifest dict
   load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "versions", "manifest"}
-  ensure_prepared(map_dir, preprocess_dir, scratch_dir, log) -> load_manifest result; falls back to run() into scratch_dir
-      (never writes preprocess_dir or map_dir) and leaves cache.set_cache_root(result["cache_root"]) set.
+  ensure_prepared(map_dir, preprocess_dir, scratch_dir, log) -> load_manifest result, and leaves
+      cache.set_cache_root(result["cache_root"]) set; RuntimeError when the preprocess output is missing or does not match
+      (only with GEOLOC_PREP_AT_SERVE=1, tests only, it falls back to run() into scratch_dir). Never writes preprocess_dir
+      or map_dir.
 """
 from __future__ import annotations
 

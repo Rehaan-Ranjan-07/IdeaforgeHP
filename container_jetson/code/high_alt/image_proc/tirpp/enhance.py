@@ -1,9 +1,9 @@
 """Intensity normalisation and contrast enhancement (float32 [0,1] in and out).
 
 robust_normalize: percentile stretch on valid pixels. adaptive_wallis: content-adaptive Wallis filter plus final gamma;
-parameters follow scene contrast and gradient, so flat / hazy frames get more help. clahe: mask-aware CLAHE on 16-bit.
-Enhancement is the last stage: it amplifies residual noise, so it must follow denoising.
-clahe(valid=...) raises NotImplementedError (tirpp/denoise.py is not shipped).
+parameters follow scene contrast and gradient, so flat / hazy frames get more help. clahe: mask-aware CLAHE on 16-bit
+(outside the mask filled with the nearest valid value). CLAHE runs last, after the Restormer denoising, because it
+amplifies residual noise; where Wallis runs is set by image_proc.Preprocessor (with the MaDCoW step).
 """
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def adaptive_wallis(x: np.ndarray, valid: np.ndarray | None = None, radius: int 
 def clahe(x: np.ndarray, valid: np.ndarray | None = None, clip: float = 2.0, tiles: int = 8, blend: float = 1.0):
     v = np.ones(x.shape, bool) if valid is None else valid
     u = np.round(np.clip(x, 0, 1) * 65535).astype(np.uint16)
-    if valid is not None:   # fill outside with the nearest valid value so tiles are not dragged down (final_prep's clahe, 6 Dec)
+    if valid is not None:   # fill outside with the nearest valid value so tiles are not dragged down (as final_prep's clahe)
         from scipy.ndimage import distance_transform_edt
         idx = distance_transform_edt(~valid, return_distances=False, return_indices=True)
         u = np.round(np.clip(x[tuple(idx)], 0, 1) * 65535).astype(np.uint16)

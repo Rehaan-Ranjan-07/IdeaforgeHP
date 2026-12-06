@@ -1,20 +1,14 @@
 """Raw 16-bit thermal frame -> sensor corrections -> Restormer, BEFORE PPT rectification (raw sensor grid).
-Plug into the localisation pipeline (scripts/run_frame.py), just before loc.locate():
-
-    from thermal_prep import ThermalPrep
-    prep = ThermalPrep("camera_maps.npz", "restormer_thermal_merged.pth")      # once
-    img, info = prep(img)                                                      # every frame
-    o = loc.locate(img, r._asdict())
+Used by image_proc.Preprocessor (ThermalPrep(camera_maps.npz, restormer_thermal_merged.pth) once, then per frame).
 
 Every step is blind (one frame, no clean image). Output stays > 0 because the pipeline treats 0 as 'empty'.
 
-Fixes vs the previous version (same maths, same output for a normal raw frame):
   * devignette / destripe only run on the raw 256x320 sensor grid: the vignette maps and the column/row stripe model
     are tied to sensor pixels (stripes come from per-column readout amplifiers). Any other size (e.g. a MaDCoW or
-    ortho frame) now raises a clear error instead of crashing inside numpy or correcting the wrong pixels.
+    ortho frame) raises a clear error instead of correcting the wrong pixels.
   * restore() accepts a validity mask, so black canvas pixels of a warped frame do not skew the percentile scaling,
-    and works on [0, 1] frames too (the old floor of 1.0 on the scale broke that).
-  * restore(keep=a): puts back a share a of the removed noise (two-stage denoising, see README). keep=0 = old result.
+    and works on [0, 1] frames too (no floor of 1.0 on the scale for them).
+  * restore(keep=a): puts back a share a of the removed noise (two-stage denoising). keep=0 = plain Restormer output.
   * day_night can be forced (dn="day"/"night"); info also reports the p99-p1 range used for the decision.
   * torch is imported only when the network is used, so the sensor corrections run / can be tested without it.
 """

@@ -10,9 +10,10 @@ Steps (comma list; 'none' = original pipeline):
 Output: uint16 on the raw grid when `madcow` ran (0 = no data), float32 otherwise.
 
 Altitude-switched order (alt_threshold, default 500 m; code_v9_prepalt):
-  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW + Wallis -> [CLAHE]   (as in 7.0.0 plus CLAHE)
-  alt >= alt_threshold: sensor fix -> MaDCoW -> Restormer + Wallis -> Restormer (with the warp's validity mask) -> [CLAHE]
+  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW + Wallis -> [CLAHE]
+  alt >= alt_threshold: sensor fix -> MaDCoW + Wallis -> Restormer (with the warp's validity mask) -> [CLAHE]
 Wallis and CLAHE both run: Wallis with MaDCoW, CLAHE last (default, HIGH_ALT_CONTRAST=clahe; 10.0.0, as low_alt 3.0.0).
+This 500 m switch is separate from the router's split (altitude_router.py sends frames from 750 m up here).
 sensor fix = devignette + destripe, always on the raw 320 x 256 grid. alt_threshold=None/0: the old order for every frame.
 A frame whose meta has no usable `alt` takes the old order.
 
@@ -20,7 +21,7 @@ Weights dir: explicit arg, else $HIGH_ALT_WEIGHTS, else /data/models/high_alt/we
 Every bilinear / bicubic cv2.remap here goes through cv_compat.remap (OpenCV 5 coordinate exactness on 4.10; 4.10's 1/32 px
 rounding left invert_map only ~25 % of the frame valid instead of ~98 %).
 MaDCoW: $HIGH_ALT_MADCOW (read when the Preprocessor is built): "numpy" (default) = tirpp/madcow_np.py, torch-free, same
-bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code).
+bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code; not used in evaluation).
 """
 from __future__ import annotations
 

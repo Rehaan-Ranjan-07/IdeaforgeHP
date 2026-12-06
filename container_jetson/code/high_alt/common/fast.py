@@ -1,13 +1,13 @@
-"""Speed-optimization flags. All default to off (original behaviour).
+"""Speed-optimization flags. All default to off here (original behaviour); serve sets "all,-prefetch,cand_fallback".
 
-exact (same answers up to float rounding; scripts/equiv_check.py):
+exact (same answers up to float rounding):
   reuse_refine          area_fine tilt refinement + crop test reuse the precise check's map window and features
   sweep_refine_winner   height sweep: only the winning temperature gets tilt refinement
   coarse_gpu            coarse stage: template features stay on GPU, templates batched into one FFT pass
   batch_tiles           the 9 tile votes in one batched FFT
   prefetch              read + pre-process frame k+1 in a thread while the GPU matches frame k
   tmpl_cache            the frame flattened at gsd = h / fx is the same picture for every height h, so flattening, turned
-                        copies and CFOG features are computed once per frame (ppt.search.pipeline.FLAT_CACHE)
+                        copies and CFOG features are computed once per frame (runner.pipeline.FLAT_CACHE)
 may move answers (checked on the full Rajasthan 290 run):
   sweep_hill            height sweep hill-climbs from 20 C (10 and 30; 40 only if 30 beats 20; 50 only if 40 beats 30)
   sweep_narrow          height sweep: only the turns next to the one the fine stage found
@@ -15,7 +15,7 @@ may move answers (checked on the full Rajasthan 290 run):
 opt-in by name only, never in 'all' or 'exact':
   cand_fallback         when coarse rank 1 is REFUSED, ranks 2..topk get the same chain in coarse order; first pass wins
   fallback_quick_vote   with cand_fallback: a candidate first gets a quick tile vote (no height sweep); only reaching
-                        --fallback-gate (default 2/9) earns the sweep and the real vote
+                        fallback_gate (Locator default 5/9) earns the sweep and the real vote
 same answers as code_v6, fewer launches / transfers (in 'all'):
   batch_turns           the turn tries of one coarse-to-fine step go through one batched FFT pass (dense.match_stack),
                         same order and winner as the sequential walk

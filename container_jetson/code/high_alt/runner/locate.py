@@ -10,9 +10,8 @@ distortion) -> height above ground (altitude + take-off ground height - DEM grou
 DEM) -> flatten to a north-up nadir view (PPT, mounting R_BC_PS) -> CFOG (Sobel 3x3) matching.
 
 Whole-area mode (area_radius_m > 0, the start point may be kilometres off; tested with 5000):
-  1. coarse search over the square start +- R (ppt.search.area.area_coarse) -> peaks in coarse-score order
-  2. fine stage, the same for every refusal rule (ppt.search.area.area_fine, evidence:
-     design_decisions/fine_stage_settings.md): NO re-ranking. winner = coarse rank 1 -> its precise check only (+-60 m
+  1. coarse search over the square start +- R (runner.area.area_coarse) -> peaks in coarse-score order
+  2. fine stage, the same for every refusal rule (runner.area.area_fine): NO re-ranking. winner = coarse rank 1 -> its precise check only (+-60 m
      window, 11 turns -10..10 deg in 2 deg steps; no score bar / crop test to accept it) -> +-250 m re-check,
      always (moves only to a higher-scoring spot that passes the score bar 0.10 + crop test, no margin) -> tilt +
      position refinement (DEM terrain). tile_hscale: every 60 m / 250 m window x max(1, (h / fx) / 7.9 m), i.e. it grows
@@ -22,12 +21,12 @@ Whole-area mode (area_radius_m > 0, the start point may be kilometres off; teste
      (default 10, 20, 30, 40, 50 C); for each the precise check + tilt refinement is repeated at the answer (+-60 m,
      11 turns, DEM ground height). The T with the highest precise score gives the answer and the height the tile
      votes use. relgap / absgap / off: no sweep (height_temps_c ignored, a note is printed).
-  3. refusal rule (ppt.search.reject). Default `tile`: tile consensus of the answer (ppt.search.tiles; 3 x 3 tiles each
-     searched +-250 m on their own, answer iff the share of tiles that land within 2 sigma is >= 5/9 and at least 5 of the 9 tiles returned a match; code_v6 on, v0-v5 used 4/9). The older gap rules (relgap: (s1 - s2) / s1
+  3. refusal rule (runner.reject). Default `tile`: tile consensus of the answer (runner.tiles; 3 x 3 tiles each
+     searched +-250 m on their own, answer iff the share of tiles that land within 2 sigma is >= 5/9 and at least 5 of the 9 tiles returned a match). The older gap rules (relgap: (s1 - s2) / s1
      <= 0.227 of the two best coarse scores) are decided before step 2; their refused frames are still located (unless
      skip_fine_if_refused) so the log keeps the would-be answer.
 Near mode (area_radius_m = 0, the start point is close): one precise whole-picture search in +-search_m around the start
-(ppt.search.pipeline.localize_dense, 11 turn tries walked coarse-to-fine, two-resolution search below ~200 m, tilt
+(runner.pipeline.localize_dense, 11 turn tries walked coarse-to-fine, two-resolution search below ~200 m, tilt
 refinement from 300 m up). No coarse candidates there, so the refusal rule does not apply: every estimate is answered.
 """
 from __future__ import annotations
@@ -89,20 +88,20 @@ class Locator:
                  fallback_thr: float | None = None, fallback_min_score: float = 0.10, fallback_gate: float = 5 / 9,
                  coarse_temp_max: float | None = 25.0, coarse_centre_temp: float | None = None,
                  frame_time_limit_s: float | None = 25.0, coarse_feat=None):
-        """map_paths: map GeoTIFF(s), read as one map at full resolution (shrunk on the fly; no
-        pre-shrunk copies, file overviews ignored). dem_dir: Copernicus GLO-30 tiles -> height above the ground
+        """map_paths: map GeoTIFF(s), read as one map (shrunk on the fly, or from the pre-shrunk copies with
+        map_cache; file overviews ignored). dem_dir: Copernicus GLO-30 tiles -> height above the ground
         under the drone (altitude + take-off ground height - DEM ground height) and terrain in the tilt refinement;
         None = the metadata altitude as the height, flat ground. area_radius_m: whole-area mode (0 = near mode).
         topk: coarse candidates that get the precise check. area_pool: pooled coarse fingerprint K (2; only active for
         low frames). edge_ksize: CFOG derivative kernel (3 = sobel3, the default; 5 = sobel5). reject_rule / reject_thr: the
-        refusal rule (ppt.search.reject). map_offset_ne: known shift of THIS map vs GPS (m, north/east), default 0.
+        refusal rule (runner.reject). map_offset_ne: known shift of THIS map vs GPS (m, north/east), default 0.
         search_m: near mode, how far from the start point the drone may be. height_temps_c: air temperatures (deg C)
         of the whole-area height-scale sweep at the answer; () or None = off. coarse_only: whole-area diagnostic, stop after
         the coarse search (no precise check / sweep / refusal): logs the topk coarse peaks (`cands`) for recall@K studies.
         fine_stage: None / "rank1" = winner is coarse rank 1 (default, every rule); "checked" = the old top-K check with
         the score bar + crop test choosing the winner (comparison runs). trace: put a JSON trace of every stage of the frame
-        in out["trace"] (observability; scripts/run_frame.py --trace). map_cache: read windows from the hashed pre-shrunk
-        copies of each map (ppt.maps.cache; verified by SHA-256 at start, CacheError on any mismatch).
+        in out["trace"] (observability). map_cache: read windows from the hashed pre-shrunk
+        copies of each map (map_prep.cache; verified by SHA-256 at start, CacheError on any mismatch).
         coarse_feat (7.2.0, opt-in): a loaded map_prep.coarse_feat.CoarseFeatures; the coarse search then crops the
         precomputed map features of the ladder level that fits instead of reading the map window and computing them
         (frames outside the ladder or with the pooled fingerprint keep the original path). None = original behaviour."""
@@ -123,13 +122,13 @@ class Locator:
         self.reject_rule, self.reject_thr = reject_rule, reject_thr
         self.skip_fine_if_refused = bool(skip_fine_if_refused)
         self.map_cache = bool(map_cache)
-        # cand_fallback (opt-in): tile bar for a fallback candidate (coarse rank 2..topk; None = same as rank 1) and the
+        # cand_fallback (opt-in flag, on in serve): tile bar for a fallback candidate (coarse rank 2..topk; None = same as rank 1) and the
         # precise score it must reach (0.10 = the re-check score bar)
         self.fallback_thr = fallback_thr
         self.fallback_min_score = float(fallback_min_score)
         # fallback_quick_vote: tile consensus a fallback candidate needs in the no-sweep vote before it gets the sweep
         self.fallback_gate = float(fallback_gate)
-        self.dem_gate = bool(dem_gate)   # DEM 2 height gate (ppt/maps/dem_gate.py); False = the original height rule
+        self.dem_gate = bool(dem_gate)   # DEM 2 height gate (map_prep/dem_gate.py); False = the original height rule
         self.map = open_map(map_paths, cache=self.map_cache)
         self.coarse_feat = coarse_feat
         self.dem = None
@@ -142,7 +141,7 @@ class Locator:
         self.topk = int(topk)
         if self.topk < 1:
             raise ValueError("topk must be >= 1")
-        # whole-area settings; see ppt.search.area
+        # whole-area settings; see runner.area
         self.coarse_kw = dict(topk=self.topk, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS, max_off_nadir_deg=self.mo,
                               min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=int(area_pool),
                               pool_sigma=3.0)
@@ -152,7 +151,7 @@ class Locator:
                             # crop limit exactly 3 sigma
                             crop_sigma=3.0, crop_px=None, max_off_nadir_deg=self.mo, min_height_m=20.0, recheck_m=250.0,
                             refine=True, recheck_margin=RECHECK_MARGIN, winner=self.fine_stage,
-                            # windows x max(1, h / 1600)
+                            # windows x max(1, (h / fx) / (1600 / FX_REF))
                             h_scale_from=H_SCALE_FROM)
         # height sweep on the single winner: tile rule only
         self.sweep = bool(self.height_temps) and reject_rule == "tile"
@@ -162,7 +161,7 @@ class Locator:
         # near mode: turn search at 1 m ground pixel when the photo's own is finer, then the winning turn at full
         # resolution; tilt refinement only from 300 m up (below, a 0.5 deg tilt error is < 3 m)
         self.near_kw = dict(rotations=FINE_ROTATIONS, try_search="c2f", search_gsd=1.0, refine_min_h=300.0)
-        # Coarse height bands allow for the barometric (temperature) height error (ppt.search.area._coarse_search_bands):
+        # Coarse height bands allow for the barometric (temperature) height error (runner.area._coarse_search_bands):
         # coarse_temp_max T: bands up to h x f(T) above; coarse_centre_temp T: bands centred on h x f(T). None = off.
         self.coarse_temp_max, self.coarse_centre_temp = coarse_temp_max, coarse_centre_temp
         # Wall-clock cap per frame (hard device limit): checked between stages and in the precise check / sweep. Past it
@@ -276,7 +275,7 @@ class Locator:
         """Height-scale sweep at the answer (module docstring, step 2b). Returns (res, frame_fn, log columns): res with
         the position and precise score of the best temperature, frame_fn of that altitude scale (unchanged when no
         temperature could be matched).
-        FAST flags (ppt.fast): sweep_hill = temperatures visited as a hill-climb from 20 C; sweep_narrow = only the turns
+        FAST flags (common.fast): sweep_hill = temperatures visited as a hill-climb from 20 C; sweep_narrow = only the turns
         next to `turn` (the turn the fine stage found); sweep_refine_winner = the tilt refinement only for the winning
         temperature (the winner is picked by the precise score, which the refinement does not change)."""
         from high_alt.runner.area import features
@@ -330,7 +329,7 @@ class Locator:
             for T in temps:
                 run(T)
         scores, best = [], None
-        for T in temps:                                             # best = first maximum in temperature order (as before)
+        for T in temps:                                             # best = first maximum in temperature order
             if T not in got:
                 scores.append([T, round(height_factor(T, z0), 5), None])
                 continue
@@ -492,7 +491,7 @@ class Locator:
             tile["t_tile"] = time.perf_counter() - tt
             rej = _reject.decide(tile["tile_cons"], "tile", self.reject_thr)
             tile["tile_votes"] = json.dumps(tile["tile_votes"])
-        # FAST cand_fallback (opt-in): rank 1 refused by the tile vote -> ranks 2..topk, in coarse order, the same chain;
+        # FAST cand_fallback (opt-in flag, on in serve): rank 1 refused by the tile vote -> ranks 2..topk, in coarse order, the same chain;
         # the first that passes is answered. Frames that rank 1 answers are not touched.
         info_w, answer_rank, fb_log, t_fb = info, 1, [], np.nan
         tile_cons_r1 = tile.get("tile_cons", np.nan)

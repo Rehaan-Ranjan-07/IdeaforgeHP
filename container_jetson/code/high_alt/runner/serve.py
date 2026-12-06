@@ -1,20 +1,11 @@
 """Serve adapter of the high-altitude pipeline: load() once before READY, localize_one() once per metadata row.
 
-Version 7.3.0 (2026-12-06)
-7.3.0: setting `confidence` (OFF by default; HIGH_ALT_CONF=1 turns it on): the final_highalt v2 confidence of an answer,
-P(within 2 PS sigma) = clip(tile_cons, 0.02, 0.99), capped at 0.5 for a fallback candidate (runner/confidence.py,
-high_alt/CONFIDENCE.md). Off: the 7.2.0 value. Answers and refusals never change: only the number after `match`.
-7.4.0: frame_time_limit_s 30.0 (was 25.0); coarse_precomputed OFF by default (features computed per frame; serve loads no
-coarse_feat/ and logs no warning; HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}' for a dev run).
-7.2.0: setting coarse_precomputed (ON by default until 7.4.0) (precomputed coarse map features, loaded and SHA-256 verified in load();
-without them in the preprocess output serve logs a WARNING and computes the features on the fly);
-the per-frame log line also gives the time split of the Locator (map read, map features, coarse, fine, height sweep, tile
-vote) and where the coarse map features came from (coarse_src).
 Target: Jetson Orin NX 16 GB (15 W), JetPack 6.x / L4T R36.4, Python 3.10.12, torch 2.8.0 (Jetson build, CUDA 12.6),
-numpy 1.26.4, OpenCV 4.10.0.84, scipy 1.15.3, rasterio 1.4.4, pyproj 3.7.1. No pandas.
+numpy 1.26.4, OpenCV 4.10.0.84, scipy 1.15.3, rasterio 1.4.4, pyproj 3.7.1; the x86 GPU server runs the same code.
+No pandas.
 
-Replaces the batch loop of code_v7_fast/code/scripts/run_frame.py for the competition's `run serve` protocol
-(team_kit/interface/SPEC.md sections 2-3): one image at a time, one metadata row of STRINGS per image.
+Replaces the batch loop of code_v7_fast's scripts/run_frame.py for the competition's `run serve` protocol
+(interface/SPEC.md sections 2-3): one image at a time, one metadata row of STRINGS per image.
 
     state = load()                                     # before READY (untimed, <= 10 min)
     fix = localize_one(image_path, meta, state)        # per row: (lat, lon, confidence) or None (= no_match)
@@ -52,7 +43,7 @@ localize_one(image_path, meta, state)
     and every other column stay strings. Angles reach the code exactly as written: pitch / roll in [0, 360) are NOT
     wrapped (v7 got 352.0 for "352" too; the attitude code handles it). Then the per-frame body of run_frame.py:
     cv2.imread(IMREAD_UNCHANGED) -> Preprocessor(img, meta) -> Locator.locate(img, meta), any exception = this frame
-    only (torch.cuda.empty_cache() on CUDA, status "error"), the 25 s frame_time_limit inside the Locator (checked
+    only (torch.cuda.empty_cache() on CUDA, status "error"), the 30 s frame_time_limit inside the Locator (checked
     between stages; a frame past it is no_match or refused, never an unverified answer).
     status ok -> (lat, lon, confidence); refused / no_match / error (incl. a time-limit cut, column `timeout`) -> None,
     with the reason and the would-be answer (lat_answer / lon_answer) logged to stderr.
@@ -63,7 +54,7 @@ Confidence (setting `confidence` off, the default) = tile consensus (`tile_cons`
 3 x 3 tiles of the flattened photo that, each searched +-250 m on its own, land within 2 PS sigma of the answer. v7 computes it for every answered frame (it IS the
 refusal statistic of the tile rule, so an answered frame has >= 5/9), it is a calibrated agreement fraction rather than
 a raw correlation (the fine CFOG score is in [-1, 1] and not comparable across terrain), and on the dev sets right
-answers had a median of ~0.89 and wrong ones ~0.1-0.2 (code_v7_fast README_CACHE.md). The scoring does not use it.
+answers had a median of ~0.89 and wrong ones ~0.1-0.2 (code_v7_fast's dev sets). The scoring does not use it.
 With `confidence` on (7.3.0, HIGH_ALT_CONF=1): runner.confidence.of_values(tile_cons, answer_rank) = clip(tile_cons, 0.02,
 0.99), at most 0.5 when the answer came from coarse rank 2..topk (cand_fallback, on in SETTINGS); calibration audit in
 high_alt/CONFIDENCE.md.
@@ -94,15 +85,14 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
     fallback_thr / fallback_min_score / fallback_gate   None / 0.10 / 5/9   run_frame defaults (bars used by cand_fallback)
     coarse_temp_max      25.0             run_frame default (code_v7_fast: coarse bands allow +3.9 % barometric error)
     coarse_centre_temp   None             run_frame default (off)
-    frame_time_limit_s   30.0             9.1.0: 30 s, the protocol's limit per row (was 25.0, run_frame's default); checked between stages
+    frame_time_limit_s   30.0             the protocol's limit per row (run_frame's default was 25.0); checked between stages
     trace                False            run_tile.sh writes --trace; it only adds a JSON log column (never an answer),
                                           so serve leaves it off
-    coarse_precomputed   False            7.2.0 (OFF again since 7.4.0: the coarse map features are computed per frame): the coarse search crops the precomputed map features
-                                          (<preprocess>/high_alt/coarse_feat/, map_prep/coarse_feat.py) instead of reading
-                                          the +-5 km map window and computing its features every frame. Orin Nano, 50 dev
-                                          frames >= 500 m: -0.89 s per frame, answers move by a median of 0.5 m (max 5.9 m),
-                                          error vs the truth unchanged. Off for a dev run with
-                                          HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'.
+    coarse_precomputed   False            the coarse search reads the +-5 km map window and computes its features every
+                                          frame. True (dev runs only: HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}')
+                                          crops precomputed map features instead (<preprocess>/high_alt/coarse_feat/,
+                                          map_prep/coarse_feat.py), which only prepare.run(build_coarse=True) builds;
+                                          code/preprocess does not.
     confidence           False            7.3.0: the final_highalt v2 confidence (runner/confidence.py) instead of the
                                           plain tile consensus as the RESULT confidence. OFF by default; env
                                           HIGH_ALT_CONF=1 turns it on (0 forces it off). Never changes an answer.

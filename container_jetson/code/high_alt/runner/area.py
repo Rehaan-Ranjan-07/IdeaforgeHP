@@ -22,11 +22,11 @@ def _gauss1d(sigma):
 
 def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5,
                as_tensor: bool = False, lohi=None, fill=None):
-    """Same features as ppt.matching.dense.cfog, computed with torch (GPU if available). Returns numpy (H, W, C), or a
+    """Same features as runner.matching.dense.cfog, computed with torch (GPU if available). Returns numpy (H, W, C), or a
     torch tensor (H, W, C) left on the device when as_tensor=True (saves a big copy for whole-area searches).
     lohi / fill (7.2.0, used by map_prep.coarse_feat): a fixed contrast stretch (lo, hi) and a fixed value for the masked
     pixels, instead of this image's own 1 / 99 % limits and median, so features built tile by tile over the whole map do
-    not change from tile to tile. None (the default) = the original behaviour, unchanged."""
+    not change from tile to tile. None (the default) = this image's own limits and median."""
     import torch
     import torch.nn.functional as F
     from high_alt.common.device import device
@@ -146,7 +146,7 @@ def shrink(q, qm, uav_px, factor):
 # "Pooled" fingerprint for the coarse search: edge directions computed at a K-times finer pixel size, then averaged
 # into the coarse cells (like HOG cells). Shrinking the picture first blurs away roads, roof edges and field borders
 # that are only a few metres wide; pooling keeps their directions. Coarse-rank test on the 36 low-altitude dev frames
-# (scripts/a4_coarse_recall.py, 2 m cells): true spot in the top 16 for 94% (pool2s3) vs 83% (shrink first).
+# (2 m cells): true spot in the top 16 for 94% (pool2s3) vs 83% (shrink first).
 def pool_feat(F, K, renorm=True):
     """(h, w, C) torch features -> (h//K, w//K, C) cell averages, re-normalised per cell."""
     import torch.nn.functional as tF
@@ -558,7 +558,7 @@ def scale_bands(h, tol, unc, max_bands=6, h_ref=None, up=0.0, info=None):
     """Band heights on a log grid (spacing 2*tol, anchored at h_ref) that the places in the search disc need: a
     place with height h may be at any height in h*(1 +- unc), so it needs every grid band within unc + tol of h.
     Keeps the max_bands bands needed by most places.
-    up > 0 (opt-in, --coarse-temp-max): ASYMMETRIC allowance, a place may also use bands up to `up` (log units, = log f(T) of the
+    up > 0 (Locator's coarse_temp_max, 25 C in serve): ASYMMETRIC allowance, a place may also use bands up to `up` (log units, = log f(T) of the
     barometric height factor) ABOVE the usual range: band centres c with  log h - unc - tol <= c <= log h + up + unc + tol.
     info (optional dict) gets bands_wanted = how many grid bands at least 1% of the places need (before the max_bands cut)."""
     lh = np.log(np.asarray(h, float))
@@ -581,7 +581,7 @@ def scale_bands(h, tol, unc, max_bands=6, h_ref=None, up=0.0, info=None):
 
 def band_fit(lh, hb, unc, tol, up=0.0, shift=0.0):
     """Which places (log heights lh) may use the band of height hb. Default (up = shift = 0): |log h - log hb| <= unc + tol (the
-    original test). Opt-in: the place's expected height is h x exp(shift) and the band may lie up to `up` (log units) above it."""
+    original test). Otherwise: the place's expected height is h x exp(shift) and the band may lie up to `up` (log units) above it."""
     if up or shift:
         d = np.log(hb) - (lh + shift)            # band above (+) / below (-) the place's expected height
         return (d >= -(unc + tol) - 1e-9) & (d <= up + unc + tol + 1e-9)
@@ -601,7 +601,7 @@ def height_grid(height_fn, win, step_px):
 AREA_COARSE_ROTATIONS = (-12.0, -9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0, 12.0)
 ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # unused by the pipeline
 # Precise-check turns: -10..10 deg in 2 deg steps in a fixed +-60 m window (2 sigma at the highest frames, above the
-# coarse-peak-to-truth distance; right answers only used turns within -6..+4.5 deg). See design_decisions/fine_stage_settings.md.
+# coarse-peak-to-truth distance; right answers only used turns within -6..+4.5 deg).
 FINE_ROTATIONS = tuple(float(v) for v in range(-10, 11, 2))
 FINE_WINDOW_M = 60.0
 # The fixed windows were tuned for the Pokhran camera (fx 202.4 px, up to ~1600 m). They grow with the photo pixel
@@ -711,9 +711,9 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     """GPU coarse search with the frame scale following the ground height (see coarse_search).
     smooth_frac > 0: the height used for the frame SCALE is averaged over a box of smooth_frac x footprint size
     (the photo's scale follows the mean surface it sees); the below-ground check always uses the raw heights.
-    Opt-in barometric allowance (both default 0 = the old behaviour, bit-identical): temp_up = log f(T) widens the
-    allowed band range upward (--coarse-temp-max); temp_shift = log f(T) re-centres the bands around h x f(T)
-    (--coarse-centre-temp).
+    Barometric allowance (both 0 = no allowance, bit-identical to the code without it): temp_up = log f(T) widens the
+    allowed band range upward (Locator's coarse_temp_max, 25 C in serve); temp_shift = log f(T) re-centres the bands
+    around h x f(T) (coarse_centre_temp, off in serve).
     coarse_feat (7.2.0, opt-in): see coarse_search. Used only when the plain (K = 1) fingerprint is chosen; frames that
     use the pooled fingerprint (K > 1) keep exactly the original path."""
     import torch
@@ -724,7 +724,7 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     t0 = time.perf_counter()
 
     def plan(g_c):
-        """Window, height bands and pooling factor of the coarse pass at pixel size g_c (the original code, unchanged)."""
+        """Window, height bands and pooling factor of the coarse pass at pixel size g_c."""
         win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
         step = max(1, int(round(30.0 / g_c)))                    # ~ the DEM grid (30 m)
         hg, xs, ys = height_grid(height_fn, win, step)
@@ -917,15 +917,15 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
               window_formula=False, winner="checked", h_scale_from=None, deadline=None):
     """Steps 2-3: precise check of the first topk candidates (coarse order), winner by the COARSE score, re-check,
     refinement.
-    winner="rank1" (the pipeline, every refusal rule, 29 Nov 2026): NO re-ranking. The winner is coarse rank 1 (the first candidate in
+    winner="rank1" (the pipeline, every refusal rule): NO re-ranking. The winner is coarse rank 1 (the first candidate in
     coarse order that is not below ground); only it gets the precise check (+-fine_m), which is accepted without the score
     bar or crop test (failed match -> the coarse peak position, fine score -inf). The +-recheck_m re-check then ALWAYS runs
     around it (guarded move: recheck_decision), then the tilt + position refinement. decided_by "rank1".
-    winner="checked" (default of this function; the old pipeline, kept for tests and experiments): the behaviour below.
+    winner="checked" (default of this function; not used by serve, kept for tests): the behaviour below.
     window_formula=True: the old window max(60, 3 x coarse cell + 30) m (not used by the pipeline).
     Precise check of a candidate: localize_dense in a +-fine_m window (fine_m = FINE_WINDOW_M = 60 m, 11 turns -10..10
     deg in 2 deg steps) with the ground height at that candidate -> its position, fine score and (lazily) its 4-part crop spread.
-    Winner (coarse rank, 24 Nov 2026): the highest coarse score among the candidates with fine score >= min_score and
+    Winner (coarse rank): the highest coarse score among the candidates with fine score >= min_score and
     crop spread <= lim = max(crop_sigma x PS sigma, crop_px photo pixels); since candidates are checked in coarse order,
     that is the first one that passes, so the crop test runs only until one passes. If none passes: the highest
     coarse score among the matched candidates (decided_by "no_pass"). Why coarse: on Rajasthan the coarse score ranks
@@ -1076,7 +1076,7 @@ def area_localize(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000
                   crop_px=4.0, max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0,
                   pool=1, pool_sigma=3.0, recheck_m=250.0, refine=True, height_fn=None, ground_z_fn=None,
                   fine_search_m=None, crop_max_m=None, winner="checked"):
-    """area_coarse + area_fine in one call (no refusal rule; ppt.search.locate applies it between the two)."""
+    """area_coarse + area_fine in one call (no refusal rule; runner.locate applies it between the two)."""
     cands, info = area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk, max_px, coarse_rotations,
                               max_off_nadir_deg, min_height_m, max_bands, smooth_frac, band_px, pool, pool_sigma,
                               height_fn)

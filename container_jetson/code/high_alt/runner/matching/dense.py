@@ -14,7 +14,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-EDGE_DEFAULT = dict(ksize=3)      # sobel3 (27 Nov 2026); 5 = sobel5 (default 24-27 Nov 2026)
+EDGE_DEFAULT = dict(ksize=3)      # sobel3; 5 = sobel5
 EDGE = dict(EDGE_DEFAULT)
 
 

@@ -1,7 +1,7 @@
 """Confidence of an answer: the probability that the returned position is within 2 PS sigma of the truth.
 
     confidence = clip(tile_cons, CONF_FLOOR, CONF_CAP)          (answer from coarse rank 1)
-    confidence = min(confidence, FALLBACK_CAP)                  (answer from coarse rank 2..topk, cand_fallback; opt-in)
+    confidence = min(confidence, FALLBACK_CAP)                  (answer from coarse rank 2..topk, cand_fallback)
     no answer position at all (no candidate, error row)         -> NaN (the frame is a plain no_match)
 
 tile_cons (high_alt/runner/tiles.py) is the share of the valid tiles of the photo that, searched ON THEIR OWN +-250 m around the answer,
@@ -13,7 +13,7 @@ the ends of the range, set by a rule and not by tuning:
                    agreeing (0.993 on 1810 frames of 4 datasets, 95 % Wilson interval [0.988, 0.996]; the cap lies inside it).
   CONF_FLOOR 0.02  never claim impossibility: the hit rate of frames with consensus <= 0.3 is 1.6 % (2 of 122).
   FALLBACK_CAP 0.5 the candidate was picked among several after rank 1 failed, so its consensus is optimistic; there is too little data
-                   to calibrate this (2 answers in 874 frames, both wrong), so it is capped; fallback is OFF in the final settings.
+                   to calibrate this (2 answers in 874 frames, both wrong), so it is capped; cand_fallback is on in serve's settings.
 
 Audit (high_alt/CONFIDENCE.md): leave-one-dataset-out on Pokhran 500, Changsha 360, Dahisar 500 and Netherlands 874 (different place, no DEM, older code):
 this unfitted rule has Brier 0.021 and ECE 0.024 pooled; logistic / isotonic models fitted on the other datasets, with tile offset spread,

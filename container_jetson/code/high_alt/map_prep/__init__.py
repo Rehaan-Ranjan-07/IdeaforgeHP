@@ -5,4 +5,3 @@ FORMAT_VERSION is the on-disk format under /data/preprocess; bump it whenever th
 """
 __version__ = "8.0.0"
 FORMAT_VERSION = 3          # 3 (8.0.0): map cache x2..x16 (CACHE_VERSION 2)
-# 2          # 2 (7.2.0): coarse_feat/ + manifest key coarse_feat; uncompressed cached copies

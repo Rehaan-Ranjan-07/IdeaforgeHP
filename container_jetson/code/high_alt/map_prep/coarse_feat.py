@@ -1,4 +1,5 @@
 """Precomputed coarse CFOG features of the whole map (high_alt 7.2.0).
+Opt-in: off in serve's settings (coarse_precomputed False) and not built by code/preprocess.
 
 Why
 ---
@@ -7,8 +8,8 @@ size g_c on EVERY frame, then computes its CFOG features (9 edge-direction chann
 10-100 Mpx of map. Only the map half of the coarse score depends on the map, so it is computed here once, offline, for the
 whole map at a ladder of pixel sizes; a frame then crops + warps the level that matches its g_c instead.
 
-What is built (map preprocessing, code/preprocess -> high_alt.map_prep.prepare.run)
----------------------------------------------------------------------------------
+What is built (high_alt.map_prep.prepare.run(build_coarse=True))
+-----------------------------------------------------------------
 <preprocess>/high_alt/coarse_feat/
     coarse_feat.json                 manifest: FEAT_VERSION, CRS, settings, per level grid + stretch + SHA-256
     g<gsd>.feat.npy                  (H, W, 9) uint8, CFOG x 255, grid of the feature CRS at pixel size gsd
@@ -30,7 +31,7 @@ Differences from the on-the-fly features (so the coarse SCORES move a little; va
 The precise checks, re-check, height sweep and tile votes do not use this (their windows are small and follow the photo
 pixel), so the refusal statistic (tile consensus) is computed exactly as before.
 
-Serve (runner/serve.py, setting coarse_precomputed): CoarseFeatures.load(dir) (SHA-256 verified, memory-mapped), then
+Serve (runner/serve.py, setting coarse_precomputed, False by default): CoarseFeatures.load(dir) (SHA-256 verified, memory-mapped), then
 per frame Locator passes CoarseFeatures.bind(lat_sc, lon_sc) to the coarse search.
 """
 from __future__ import annotations
@@ -347,7 +348,7 @@ class Bound:
         # window's x axis), so window channel k = grid channel k + alpha / (pi / 9), interpolated circularly
         shift = math.atan2(rx, cx) * N_ORIENT / math.pi
         self.last_shift = shift                                   # channels shifted (observability, tests)
-        # Memory (12 GB shared CPU/GPU on the Orin): the uint8 crop goes to the device as is (H*W*9 bytes) and the float
+        # Memory (CPU and GPU share the Orin's 16 GB): the uint8 crop goes to the device as is (H*W*9 bytes) and the float
         # output is filled one channel at a time, so the peak is ~1.25 x the float32 window (a 5000 px window: ~1.2 GB),
         # below the on-the-fly path (cfog_torch keeps several float32 9-channel copies alive).
         dev = device() if as_tensor else "cpu"
