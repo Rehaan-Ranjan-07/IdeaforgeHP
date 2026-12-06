@@ -14,7 +14,7 @@ here, change the source, commit, re-sync). It is committed so the hand-over has 
 ## Status
 | Code | Tested on x86 | Result |
 |---|---|---|
-| main 5379a0e (high_alt 10.1.0, low_alt 3.4.0, router 1.2.0, 750 m split): the current `code/` | **not yet** | re-test pending (steps below) |
+| main a5aeadd (high_alt 11.0.0, low_alt 4.0.0: fixed preprocessing order per pipeline, no CLAHE; router 1.2.0, 750 m split): the current `code/` | **not yet** | re-test pending (steps below) |
 | low_alt 2.1.1, router 1.2.0, 750 m split, official x86 base (6 Dec) | RTX 5060 laptop | Pokhran dev 471/500 answered, accuracy 0.803 (95% CI 0.770-0.834), **48.18 / 60**; median 10.1 m, p90 28.7 m |
 | older code, 500 m split, locally loaded base (4 Dec) | RTX 5060 laptop | 462/500 answered, accuracy 0.767, 46.0 / 60; `--shuffle 1` gives the same 3833 points (answers order-independent) |
 

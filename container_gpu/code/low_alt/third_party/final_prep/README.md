@@ -1,23 +1,23 @@
 # Preprocessing pipeline (one entry point)
 
 ```
-altitude <  500 m :  sensor fix -> Restormer -> MaDCoW -> DEM
-altitude >= 500 m :  sensor fix -> MaDCoW -> Restormer -> DEM
+low_alt (default, --order restormer_first):  sensor fix -> Restormer -> MaDCoW -> DEM   (every altitude)
+--order madcow_first (the high_alt order):   sensor fix -> MaDCoW -> Restormer -> DEM
 ```
+The order is fixed; up to low_alt 3.4.0 it switched on the frame's `alt` at 500 m.
 `sensor fix` = devignette + destripe with `weights/camera_maps.npz`. It always runs on the raw 320x256 grid,
 because stripes follow sensor columns and the vignetting maps are per sensor pixel.
-(`--high-no-sensor-fix` skips it in the >= 500 m branch.)
+(`--high-no-sensor-fix` skips it in the madcow_first order.)
 
 ## Run
 ```
 pip install -r requirements.txt
 python main.py --images RAW_DIR --meta metadata.csv --out OUT_DIR
 ```
-Options: `--dem dem_tiles/` (Copernicus DSM .tif; empty folder = flat ground), `--alt-threshold 500`,
+Options: `--dem dem_tiles/` (Copernicus DSM .tif; empty folder = flat ground), `--order restormer_first`,
 `--device cuda`, `--frames a.png b.png`, `--limit N`, `--no-wallis`, `--tta`, `--save-warped`.
 
-The branch is chosen from the metadata column `alt` (height above take-off, the same column the 500-frame
-comparison used).
+The `branch` column of the log says which order ran: `low` = restormer_first, `high` = madcow_first.
 
 From Python:
 ```python
@@ -58,7 +58,10 @@ metadata_d1_example.csv       metadata format example
 * Not tested on real frames or with a real DEM tile. Before the final run, run the 500 d1 frames and check the
   score against the earlier altitude-switched run (0.7266).
 
-## CLAHE (added, ON by default)
+## CLAHE (removed in low_alt 4.0.0)
+Removed by user decision (6 Dec): the chain ends with MaDCoW + Wallis, then the DEM block; there is no `ortho_clahe/` and no
+`--no-clahe` / `--clahe-clip` / `--clahe-blend`. `tirpp/enhance.py::clahe` stays in the vendored file but is not called. History:
+
 low_alt 3.0.0 (final order): Wallis is part of the MaDCoW step and CLAHE runs last, on the Wallis output: low branch Restormer -> MaDCoW + Wallis
 -> CLAHE, high branch MaDCoW + Wallis -> Restormer -> CLAHE (PATCHES.md). Originally CLAHE ran on the frame AFTER denoising (Restormer) and MaDCoW, in both altitude branches, and is remapped to ortho
 in the same single DEM/ortho step. Output: `ortho_clahe/` (next to `ortho/` and `ortho_wallis/`, which are unchanged).

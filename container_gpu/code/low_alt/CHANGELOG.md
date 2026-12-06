@@ -3,6 +3,26 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 4.0.0 (2026-12-06): image preprocessing Restormer -> MaDCoW -> DEM at every altitude, no CLAHE
+
+MAJOR: answers change on purpose for every frame. Two user decisions (6 Dec):
+1. Fixed order: sensor fix -> Restormer -> MaDCoW + Wallis -> DEM for every low_alt frame. Up to 3.4.0 the finalised preprocessing switched
+   to MaDCoW + Wallis -> Restormer from 500 m (its own switch, separate from the router's 750 m split).
+   `third_party/final_prep/main.py`: `Preprocessor(..., order="restormer_first")` replaces `alt_threshold=500.0`; CLI `--order` replaces
+   `--alt-threshold`; `order="madcow_first"` keeps the old high branch selectable. The output's `branch` ("low" / "high", D's `prep_branch`)
+   now names the order, so every low_alt frame logs "low".
+2. CLAHE removed. `final_prep/main.py` has no `clahe_after` / `clahe_clip` / `clahe_blend`, no `ortho_clahe` output, no `--no-clahe` /
+   `--clahe-*` flags. `prep_v2.GEOLOC_PREP_FINAL_FRAME` accepts only `plain`, now the default (2.2.0-3.4.0: `clahe`, the CLAHE frame for
+   both tiles; "clahe" is now refused at import). So D's retrieval tile = `ortho` (Restormer + MaDCoW, no Wallis) and its match tile
+   (CFOG / X3 / B) = `ortho_wallis`, as the 5 Dec F'' (user choice).
+- `prep_v2.py`: the order is part of the `GEOLOC_PREP_CACHE` file name (with the frame name), so nothing cached by 3.x is reused.
+See `final_prep/PATCHES.md`. Legacy mode's `GEOLOC_THERMAL_CLAHE` (off by default, refused with `GEOLOC_PREP=v2`) is untouched.
+Answers: change for every frame (no CLAHE, other retrieval tile); frames from 500 m to 750 m also change order. Not measured on the dev set
+or the Jetson.
+Tests (`tests/low_alt/test_f2.py`): `test_final_prep_order_is_restormer_first_at_every_altitude` (step order at 100 / 499 / 500 / 740 m with
+stubbed steps; madcow_first gives the old order; an unknown order is refused), `test_final_prep_has_no_clahe`, `test_prep_v2_final_frame_*`
+(plain only; retrieval = ortho, match = Wallis ortho).
+
 ## 3.4.0 (2026-12-06): B never loads for high-altitude frames; the first low frame waits for it
 
 User requirement: B's worker must not load when the frames are high-altitude ones (B serves low_alt only). 3.3.0's eager start loaded it in `load()`,

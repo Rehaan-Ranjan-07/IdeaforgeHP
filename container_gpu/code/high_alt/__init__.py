@@ -4,7 +4,7 @@ Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10; version pins are i
 ../../requirements.txt. map_prep.FORMAT_VERSION is the on-disk format of /data/preprocess; serve refuses a
 mismatch.
 """
-__version__ = "10.1.0"
+__version__ = "11.0.0"
 
 
 def versions():
