@@ -1,4 +1,4 @@
-"""CLAHE (image_proc 9.0.0): ON by default at every altitude, its own step after denoising + MaDCoW and BEFORE Wallis; Wallis still runs."""
+"""CLAHE (image_proc 10.0.0): ON by default at every altitude; Wallis always runs first and CLAHE is applied to its output."""
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +19,7 @@ def _raw():
 
 
 def test_clahe_is_the_default_contrast_step():
-    assert image_proc.__version__ == "9.0.0"
+    assert image_proc.__version__ == "10.0.0"
     assert image_proc.CONTRAST == "clahe"            # unless the environment sets HIGH_ALT_CONTRAST=wallis for this run
 
 
@@ -36,8 +36,8 @@ def test_clahe_with_valid_mask_fills_with_the_nearest_value_and_zeroes_outside()
     assert flat.shape == x.shape
 
 
-@pytest.mark.parametrize("contrast,order", [("clahe", ["clahe", "wallis"]), ("wallis", ["wallis"])])
-def test_clahe_is_its_own_step_before_wallis_and_wallis_always_runs(monkeypatch, contrast, order):
+@pytest.mark.parametrize("contrast,order", [("clahe", ["wallis", "clahe"]), ("wallis", ["wallis"])])
+def test_wallis_always_runs_and_clahe_follows_it(monkeypatch, contrast, order):
     calls = []
     real_c, real_w = enhance.clahe, enhance.adaptive_wallis
     monkeypatch.setattr(image_proc, "CONTRAST", contrast)
@@ -55,7 +55,7 @@ def test_clahe_changes_the_frame_without_changing_the_valid_area(monkeypatch):
     monkeypatch.setattr(image_proc, "CONTRAST", "wallis")
     off = Preprocessor(("madcow",))(raw, meta)
     assert ((on > 0) == (off > 0)).all()
-    assert np.abs(on.astype(float) - off.astype(float)).mean() > 100            # CLAHE then Wallis is not Wallis alone
+    assert np.abs(on.astype(float) - off.astype(float)).mean() > 100            # Wallis then CLAHE is not Wallis alone
 
 
 @pytest.mark.parametrize("alt", [150.0, 1400.0])    # alt < 500 m: Restormer first; >= 500 m: MaDCoW first
@@ -68,3 +68,19 @@ def test_clahe_runs_in_both_altitude_orders(monkeypatch, alt):
     assert on.dtype == np.uint16 and (on > 0).mean() > 0.9
     assert ((on > 0) == (off > 0)).all()
     assert np.abs(on.astype(float) - off.astype(float)).mean() > 100
+
+
+@pytest.mark.parametrize("alt,order", [(150.0, ["restore", "wallis", "clahe"]),     # Restormer -> MaDCoW + Wallis -> CLAHE
+                                       (1400.0, ["wallis", "restore", "clahe"])])   # MaDCoW + Wallis -> Restormer -> CLAHE
+def test_wallis_is_part_of_madcow_and_clahe_is_last_in_both_orders(monkeypatch, alt, order):
+    calls = []
+    real_c, real_w = enhance.clahe, enhance.adaptive_wallis
+    monkeypatch.setattr(image_proc, "CONTRAST", "clahe")
+    monkeypatch.setattr(enhance, "clahe", lambda *a, **k: (calls.append("clahe"), real_c(*a, **k))[1])
+    monkeypatch.setattr(enhance, "adaptive_wallis", lambda *a, **k: (calls.append("wallis"), real_w(*a, **k))[1])
+    pp = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS)
+    real_r = pp.prep.restore
+    monkeypatch.setattr(pp.prep, "restore", lambda *a, **k: (calls.append("restore"), real_r(*a, **k))[1])
+    out = pp(_raw(), dict(CAM, alt=alt))
+    assert out.dtype == np.uint16 and (out > 0).mean() > 0.9
+    assert calls == order

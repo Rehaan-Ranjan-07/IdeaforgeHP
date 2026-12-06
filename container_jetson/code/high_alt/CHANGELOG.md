@@ -3,6 +3,13 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 10.0.0 (2026-12-06): Wallis inside the MaDCoW step, CLAHE last (final order, as low_alt 3.0.0)
+
+MAJOR: answers change on purpose. Replaces 9.0.0's CLAHE -> Wallis; includes 9.1.0 below. Final order (user decision, 6 Dec), the same in low_alt 3.0.0:
+alt < 500 m: sensor fix -> Restormer -> MaDCoW + Wallis -> CLAHE; alt >= 500 m: sensor fix -> MaDCoW + Wallis -> Restormer -> CLAHE.
+`HIGH_ALT_CONTRAST=wallis` drops CLAHE (Wallis stays with MaDCoW). Tests: `tests/high_alt/test_clahe.py` (call order in both altitude orders with the
+repo Restormer weights). Not re-scored; the 9.0.0 measurements below are for the old order. Confidence calibration still to be re-checked under CLAHE.
+
 ## 9.1.0 (2026-12-06): map cache x2..x16, coarse map features per frame, 30 s frame limit
 
 `map_prep` 8.0.0, `runner` 7.4.0; `high_alt` 9.0.0 -> 9.1.0 (on top of 9.0.0's CLAHE -> Wallis chain, untouched). **Answers change** (different map windows and coarse features); high_alt was not re-scored on a dev set when this entry was written.

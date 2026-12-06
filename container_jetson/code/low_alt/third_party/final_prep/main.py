@@ -120,6 +120,9 @@ class Preprocessor:
             W.prepare(x01)
             warped = W.undistort(x01)
             mask = W.mask.copy()
+            if self.wallis:                               # low_alt 3.0.0: Wallis is part of the MaDCoW step, so before Restormer here
+                warped, _ = adaptive_wallis(warped, mask)
+                warped[~mask] = 0
             t2 = time.perf_counter(); t["madcow"] = t2 - t1
             frame = self.prep.restore(warped, valid=mask)
             t3 = time.perf_counter(); t["restormer"] = t3 - t2
@@ -127,12 +130,16 @@ class Preprocessor:
         frame = np.clip(frame, 0, 1).astype(np.float32)   # cubic remap / network can overshoot a little
         frame[~mask] = 0
         imgs = [frame]
-        if self.wallis:
-            wal, _ = adaptive_wallis(frame, mask)
-            wal[~mask] = 0
+        if self.wallis:        # low_alt 3.0.0: low branch: Wallis right after MaDCoW; high branch: already applied before Restormer
+            if branch == "low":
+                wal, _ = adaptive_wallis(frame, mask)
+                wal[~mask] = 0
+            else:
+                wal = frame
             imgs.append(wal)
-        if self.clahe_after:   # CLAHE on the denoised + MaDCoW frame (same stage as Wallis, not stacked on it); extra ortho image
-            cl, _ = clahe(frame, mask, clip=self.clahe_clip, blend=self.clahe_blend)
+        if self.clahe_after:   # low_alt 3.0.0: CLAHE last, at all altitudes (low: Restormer -> MaDCoW + Wallis -> CLAHE;
+            #                    high: MaDCoW + Wallis -> Restormer -> CLAHE); extra ortho image
+            cl, _ = clahe(imgs[1] if self.wallis else frame, mask, clip=self.clahe_clip, blend=self.clahe_blend)
             imgs.append(cl)
         t4 = time.perf_counter(); t["wallis"] = t4 - t3
 

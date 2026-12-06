@@ -17,6 +17,11 @@
 - Use in F'' (low_alt 2.2.0, `prep_v2.GEOLOC_PREP_FINAL_FRAME=clahe`, the default): the final image after CLAHE is D's frame for both
   retrieval and matching; B's back-end receives D's match frame, so it sees it too. `GEOLOC_PREP_FINAL_FRAME=plain` = the 5 Dec F''.
 
+## low_alt 3.0.0 (6 Dec 2026): Wallis inside the MaDCoW step, CLAHE last (final order)
+- `main.py` `pixels()`: high branch: Wallis right after the MaDCoW warp, before Restormer (MaDCoW + Wallis -> Restormer); low branch unchanged
+  (Restormer -> MaDCoW, then Wallis). CLAHE is applied to the Wallis output in both (was: to the plain frame, side by side with Wallis).
+  So low: Restormer -> MaDCoW + Wallis -> CLAHE; high: MaDCoW + Wallis -> Restormer -> CLAHE. `ortho_clahe` (D's frame) changes for every frame.
+
 ## low_alt 2.5.0 (6 Dec 2026): DIS fallback when MaDCoW's warp map is unusable
 - New file `map_recover.py`: `init_map` (OpenCV undistort at alpha 0 / 0.5 / 1 + ECC affine) and `refine_map` (DIS optical flow), copied
   verbatim from `newprep/nadir.py`, plus `maps_or_recover(mx, my, frame, raw, meta, valid)`.

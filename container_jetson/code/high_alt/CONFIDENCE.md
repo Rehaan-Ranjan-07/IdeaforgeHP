@@ -1,6 +1,6 @@
 # Confidence of an answer (high_alt 8.1.0, from final_highalt v2; OFF by default)
 
-NOTE (9.0.0): the audit below was made with the pre-processing WITHOUT CLAHE (Wallis only); CLAHE is now on by default, so the tile consensus can shift: re-check the
+NOTE (9.0.0, 10.0.0): the audit below was made with the pre-processing WITHOUT CLAHE (Wallis only); CLAHE (10.0.0: on the Wallis output) is now on by default, so the tile consensus can shift: re-check the
 calibration on a CLAHE run before relying on the numbers.
 
 In this container the confidence below is used only when serve's setting `confidence` is on (`HIGH_ALT_CONF=1`); by default the RESULT

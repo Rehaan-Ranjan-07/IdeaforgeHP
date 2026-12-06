@@ -3,6 +3,18 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.0.0 (2026-12-06): final preprocessing order: Wallis inside the MaDCoW step, CLAHE last, at all altitudes
+
+MAJOR: answers change on purpose for every frame. Final order (user decision, 6 Dec), in `third_party/final_prep/main.py`:
+- alt < 500 m: sensor fix -> Restormer -> MaDCoW + Wallis -> CLAHE
+- alt >= 500 m: sensor fix -> MaDCoW + Wallis -> Restormer -> CLAHE
+Before (2.2.0-2.5.0, the delivered `final_preprocess_pipeline`): CLAHE and Wallis were both applied to the same Restormer + MaDCoW frame side by side
+(`ortho_wallis`, `ortho_clahe`), and D used `ortho_clahe` = CLAHE without Wallis. Now `ortho_clahe` = CLAHE of the Wallis'd frame, still D's frame for
+retrieval and matching (and B's match frame). `ortho_wallis` = the frame before CLAHE; in the high branch `ortho` already contains Wallis.
+Checked: order of the calls in both branches on a synthetic frame (restore, wallis, clahe / wallis, restore, clahe), same valid area, map source unchanged.
+**Not re-scored**: the F'' scores (Drive `final_low_jet`, the vast runs) are for the delivered order; this order differs from Drive's frozen code.tar.
+Same order in high_alt 10.0.0.
+
 ## 2.5.0 (2026-12-06): per-frame 5 km circle loading; DIS fallback for a missing MaDCoW map
 
 **Per-frame circle.** Before, serve loaded both of D's tile banks into RAM at start-up and whitened them there, and B's worker held both of its

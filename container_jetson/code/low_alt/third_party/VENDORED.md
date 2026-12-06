@@ -65,6 +65,7 @@ low_alt 2.2.0 (6 Dec 2026): `main.py` and `tirpp/enhance.py` re-taken from the 6
 `ortho_clahe`; `clahe` no longer imports `denoise`); see `final_prep/PATCHES.md`.
 low_alt 2.5.0: `main.py` + new `map_recover.py` (DIS fallback when MaDCoW's warp map is missing; code from `newprep/nadir.py`, verbatim);
 see `final_prep/PATCHES.md`. `bridge.py` NAMES gains `map_recover`.
+low_alt 3.0.0: `main.py` final order, Wallis inside the MaDCoW step and CLAHE last (`final_prep/PATCHES.md`).
 `samf_d1/` = `kit/ours/d1/` inference files only: `samf_d1_embed.py`, `samf_dinov2/{model,parser.py}`, `dinov2-base/config.json` (training, test and dataset scripts left out).
 
 ## b_backend/ (low_alt 2.1.0; index build added in 2.4.0, from the 6 Dec `final_low_jet` package, code.tar sha256 c55aa729...)
