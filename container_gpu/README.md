@@ -7,9 +7,17 @@ so the repo holds the exact code the GPU image was tested with; `models/` is not
 
 ## Status
 **Re-tested on 6 Dec 2026 on the official base** (`uav-geoloc-base_x86-twin.tar.gz`, sha256 `ae1ef670...2624d`, CUDA 12.8.1,
-cuDNN 9.10.2, TensorRT 10.9) with `code/` re-synced to main (low_alt 2.1.1, router 1.2.0, 750 m split): image builds,
-`pip check` clean, `gpu_check.py --scan` SCAN OK on the RTX 5060. The Pokhran preprocessing and scoring numbers below are
-from the first run (4 Dec, 500 m split, older `code/`) and have not been repeated on the current code.
+cuDNN 9.10.2, TensorRT 10.9) with `code/` re-synced to main (low_alt 2.1.1, router 1.2.0, 750 m split) and the Drive
+`weights.tar`. Same RTX 5060 laptop, Pokhran dev set (500 images), harness with `--run-preprocess`, `--network none`.
+
+| | Result |
+|---|---|
+| Image `team5624-gpu:merge` | builds; `pip check` clean; `gpu_check.py --scan` SCAN OK |
+| Preprocessing | exit 0 in **72.4 min** (SAMF tiles 25.1, Config A 38.3, whitening 3.0); `pre/` 22 GB incl. map cache |
+| Serve | VALID; READY 46.2 s; 1.47 s per image on average, 2.7 s max; 0 restarts, late answers, timeouts, crashes |
+| Pokhran dev score (750 m split) | 471/500 answered, 4015 points, accuracy **0.803** (95% CI 0.770-0.834), **48.18 / 60** |
+
+Median error 10.1 m, p90 28.7 m. Not run: `--shuffle 1`, a Jetson run on the same `pre/`.
 
 First run: built and tested on 4 Dec 2026 on an **NVIDIA GeForce RTX 5060** laptop GPU (Blackwell, compute capability 12.0, 8 GB),
 driver 595.99.02, Docker 29.9.2. Map: the two Pokhran dev tiles (2.3 GB). Dev set: Pokhran, 500 images.
