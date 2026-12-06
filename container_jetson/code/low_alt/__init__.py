@@ -19,11 +19,12 @@ Modules:
     confidence.py      2.2.0 a-contrario confidence of an answer (final/confidence.py, verbatim); places from f2.x3_conf_places
     speed.json         1.2.0 speed settings (pyramid compression, map ladder build / use), apart from the frozen constants
     ladder.py          1.2.0 precomputed map ladder of the CFOG rerank (built in preprocessing, memory-mapped crops at serve)
+    circle.py          2.5.0 per-frame search circle: whitened banks as flat .npy, read per frame (B: third_party/b_backend/circle_index.py)
 
 Nothing here may import a GPU library at module import time: code/run must reach READY even when a
 heavy dependency is missing, so cv2/torch imports live inside functions.
 """
-__version__ = "2.4.1"
+__version__ = "2.5.0"
 SOURCE = "p1_pipeline (P1 @ 4f7a57d) + F'' (final_low_jet, 6 Dec 2026): D, B back-end, E0, CLAHE frame, confidence"
 
 __all__ = ["camera", "cfog", "config", "io", "multicrop", "prep_v2", "uav_query", "samf_embed", "sat_tiles"]

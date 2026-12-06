@@ -1,8 +1,9 @@
-"""Frame pre-processing: Restormer -> MaDCoW-rect + Wallis (the DEM height gate is a step name only).
+"""Frame pre-processing: Restormer -> MaDCoW-rect + CLAHE (the DEM height gate is a step name only).
 
 Steps (comma list; 'none' = original pipeline):
   restormer  thermal_prep.ThermalPrep on the raw 320 x 256 sensor grid: day/night, devignette, destripe, Restormer.
-  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> adaptive Wallis, then mapped back onto the raw sensor grid
+  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> CLAHE (8.1.0; =wallis: the adaptive Wallis
+             of 8.0.0), then mapped back onto the raw sensor grid
              with the inverse of its own warp (nadir_invert.invert_map). The pipeline still flattens with the RAW camera
              model: MaDCoW only supplies pixel values.
   demgate    not a pixel step: height above ground h = alt - w * dz (map_prep/dem_gate.py), handled by the Locator.
@@ -22,7 +23,11 @@ bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code
 """
 from __future__ import annotations
 
-__version__ = "8.0.0"
+__version__ = "8.1.0"
+import os as _os
+CONTRAST = _os.environ.get("HIGH_ALT_CONTRAST", "clahe").strip().lower()   # clahe (default, 8.1.0) | wallis (8.0.0)
+if CONTRAST not in ("clahe", "wallis"):
+    raise ValueError(f"HIGH_ALT_CONTRAST={CONTRAST!r}: expected clahe or wallis")
 
 import os
 import sys
@@ -110,7 +115,7 @@ class Preprocessor:
             x, _ = self.prep(raw)
         if "madcow" not in self.steps:
             return x
-        from high_alt.image_proc.tirpp.enhance import adaptive_wallis, robust_normalize
+        from high_alt.image_proc.tirpp.enhance import adaptive_wallis, clahe, robust_normalize
         from high_alt.image_proc.tirpp.geometry import Camera
         if self.madcow_impl == "torch":
             from high_alt.image_proc.tirpp.madcow import MaDCoWWarper
@@ -133,8 +138,13 @@ class Preprocessor:
             mask = W.mask.copy()
             out = np.clip(self.prep.restore(out, valid=mask), 0, 1).astype(np.float32)   # Restormer also cleans the warp
             out[~mask] = 0
-        out, _ = adaptive_wallis(out, W.mask.copy())
-        ix, iy, iv = invert_map(W.map_x, W.map_y, raw.shape[1], raw.shape[0])
+        if CONTRAST == "clahe":                     # 8.1.0: CLAHE at all altitudes (as low_alt's final_prep: clip 2.0, 8 x 8, blend 1.0)
+            out, _ = clahe(out, W.mask.copy(), clip=2.0, tiles=8, blend=1.0)
+        else:
+            out, _ = adaptive_wallis(out, W.mask.copy())
+        from high_alt.image_proc.map_recover import maps_or_recover      # 8.1.0: DIS fallback if MaDCoW's map is unusable
+        mx, my, self.last_map_source = maps_or_recover(getattr(W, "map_x", None), getattr(W, "map_y", None), out, raw, meta, W.mask)
+        ix, iy, iv = invert_map(mx, my, raw.shape[1], raw.shape[0])
         iv = iv & (remap((out > 0).astype(np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0) > 0.999)
         g = remap(np.ascontiguousarray(out, np.float32), ix, iy, cv2.INTER_LINEAR, borderValue=0)
         return np.where(iv, 1 + np.round(np.clip(g, 0, 1) * 65534), 0).astype(np.uint16)

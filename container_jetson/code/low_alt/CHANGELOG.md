@@ -3,6 +3,24 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.5.0 (2026-12-06): per-frame 5 km circle loading; DIS fallback for a missing MaDCoW map
+
+**Per-frame circle.** Before, serve loaded both of D's tile banks into RAM at start-up and whitened them there, and B's worker held both of its
+whitened indexes on the GPU. Now `code/preprocess` writes the same whitened rows once as flat `.npy` files (D: `<pre>/low_alt/circle/`, `circle.py`
+`export_d`, the start-up loop moved to `whiten.whiten_rows`; B: `<pre>/low_alt/B/idx_*/circle/`, `third_party/b_backend/circle_index.py`, run by
+`b_index.export_circle` in B's interpreter). Serve keeps only tile centres and each level's (mu, W) in memory; each search memory-maps its level,
+reads only the rows inside radius_m + tile/2 of the search centre (D into RAM, B onto the GPU), scores them and drops them.
+Without the export (or with a stale one, or `GEOLOC_LOW_CIRCLE=0`) serve loads everything as before.
+Answers unchanged. Checked on vast (2x RTX 4090) on the 7-scene Pokaran bank: every exported row bit-identical to the start-up rows (D: 20 levels,
+both banks; B: 10 sizes, both models, incl. (mu, W)), and scores bit-identical on 20 random 5 km circles per level (D `_scored`, B `score_all`).
+Per-search cost with the files in page cache: D 1-110 ms per level and bank (160 m level slowest), B 1-30 ms; the first read of a frame's circle
+from disk adds the I/O. Disk: +1.2 GB (D) and the whitened B rows for that map. The rows are now whitened on the preprocessing server instead of
+on the Jetson; the arithmetic is the same, the last bits can differ between machines.
+
+**DIS fallback** (`third_party/final_prep/map_recover.py`, `final_prep/PATCHES.md`): when MaDCoW's warp map is missing or unusable, the map is
+recovered with `newprep/nadir.py`'s `init_map` + `refine_map` (DIS optical flow); a recovery with NCC < 0.5 raises (no_match). With MaDCoW's map
+present the output is bit-identical (Dahisar frames). The same module is used by high_alt (image_proc 8.1.0).
+
 ## 2.4.1 (2026-12-06): B's Config A loads from a read-only models folder
 
 Found by running the 2.4.0 build on the Pokhran map in the `team5624-gpu` image (`--read-only`, models mounted `:ro`): B's `index` step failed in

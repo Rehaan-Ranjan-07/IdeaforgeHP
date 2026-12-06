@@ -53,6 +53,7 @@ from thermal_prep import ThermalPrep                             # noqa: E402
 from tirpp.enhance import adaptive_wallis, clahe, robust_normalize      # noqa: E402
 from tirpp.geometry import Camera                                # noqa: E402
 from tirpp.madcow import MaDCoWWarper                            # noqa: E402
+from map_recover import maps_or_recover                          # noqa: E402  (DIS fallback when MaDCoW's map is unusable)
 
 SENSOR_HW = (256, 320)
 
@@ -135,21 +136,22 @@ class Preprocessor:
             imgs.append(cl)
         t4 = time.perf_counter(); t["wallis"] = t4 - t3
 
-        return dict(branch=branch, alt=alt, dn=dn, rng=rng, imgs=imgs, mask=mask, W=W, t=t, t0=t0, t4=t4, frame=frame)
+        return dict(branch=branch, alt=alt, dn=dn, rng=rng, imgs=imgs, mask=mask, W=W, t=t, t0=t0, t4=t4, frame=frame, raw=raw)
 
     def process(self, raw16, meta, window=None, gsd=None, anchor=None):
         """window / gsd / anchor: passed to DemBlock.process (output grid, DEM anchor); None = its defaults."""
         px = self.pixels(raw16, meta)
         branch, alt, dn, rng, imgs, mask, W, t, t0, t4, frame = (px[k] for k in
             ("branch", "alt", "dn", "rng", "imgs", "mask", "W", "t", "t0", "t4", "frame"))
-        d = self.dem.process(imgs, meta, anchor=anchor, gsd=gsd, window=window, src_maps=(W.map_x, W.map_y), src_valid=mask)
+        mx, my, map_source = maps_or_recover(getattr(W, "map_x", None), getattr(W, "map_y", None), frame, px["raw"], meta, mask)
+        d = self.dem.process(imgs, meta, anchor=anchor, gsd=gsd, window=window, src_maps=(mx, my), src_valid=mask)
         t5 = time.perf_counter(); t["dem"] = t5 - t4
         t["total"] = t5 - t0
         return dict(branch=branch, alt=alt, day_night=dn, p99_p1_range=rng,
                     ortho=d["ortho"][0], ortho_wallis=d["ortho"][1] if self.wallis else None,
                     ortho_clahe=d["ortho"][-1] if self.clahe_after else None, mask=d["mask"],
                     window=d["window"], h=d["h"], dem_mode=d["mode"], dem_weight=d["w"],
-                    warped=frame, warped_mask=mask, map_x=W.map_x, map_y=W.map_y,
+                    warped=frame, warped_mask=mask, map_x=mx, map_y=my, map_source=map_source,
                     times_ms={k: round(v * 1e3, 1) for k, v in t.items()})
 
 

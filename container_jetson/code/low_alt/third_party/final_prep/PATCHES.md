@@ -16,3 +16,12 @@
 - The 0.05 px inverse-map fix (point 1) is still applied.
 - Use in F'' (low_alt 2.2.0, `prep_v2.GEOLOC_PREP_FINAL_FRAME=clahe`, the default): the final image after CLAHE is D's frame for both
   retrieval and matching; B's back-end receives D's match frame, so it sees it too. `GEOLOC_PREP_FINAL_FRAME=plain` = the 5 Dec F''.
+
+## low_alt 2.5.0 (6 Dec 2026): DIS fallback when MaDCoW's warp map is unusable
+- New file `map_recover.py`: `init_map` (OpenCV undistort at alpha 0 / 0.5 / 1 + ECC affine) and `refine_map` (DIS optical flow), copied
+  verbatim from `newprep/nadir.py`, plus `maps_or_recover(mx, my, frame, raw, meta, valid)`.
+- `main.py`: `process()` passes `maps_or_recover(W.map_x, W.map_y, ...)` to `DemBlock.process` instead of `(W.map_x, W.map_y)`. When MaDCoW's
+  map exists with the right shape and is finite on at least half of the valid area (every frame so far), it is returned unchanged and the
+  output is bit-identical (checked on Dahisar frames). Otherwise the map is recovered from the warped frame and the raw frame; if the
+  recovery's NCC is below 0.5 the frame raises (pipeline: no_match) instead of using a wrong map. `pixels()` also returns `raw`.
+  The output dict gains `map_source` ("saved" | "recovered").

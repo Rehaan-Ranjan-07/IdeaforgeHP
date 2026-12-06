@@ -19,7 +19,7 @@ import time
 import cv2
 import numpy as np
 
-from . import config
+from . import circle, config
 from . import f2 as F2
 from . import serve_support as S
 from .rule import Rule
@@ -153,7 +153,7 @@ class Localizer:
         from . import cfog as C, multicrop, prep_v2, sat_tiles, uav_query as U, matchers
         from .configa_dinov2_embed import ConfigADinov2Embedder
         from .samf_embed import SamfEmbedder
-        from .whiten import load_whiten
+        from .whiten import load_whiten, whiten_rows
         self.C, self.multicrop, self.prep, self.sat_tiles, self.U = C, multicrop, prep_v2, sat_tiles, U
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.tad = U.load_tad(os.path.join(models, "samf"))
@@ -179,21 +179,22 @@ class Localizer:
         for name, levels, prefix, model in (
                 ("primary", main, c["whiten"]["prefix_primary"], SamfEmbedder(os.path.join(models, "samf"), contrast=float(os.environ.get("GEOLOC_SAMF_CONTRAST", c.get("samf_contrast", 3.0))))),
                 ("second", second, c["whiten"]["prefix_second"], ConfigADinov2Embedder(models, checkpoint_path=os.environ["GEOLOC_CONFIGA_CKPT"]))):
-            B = dict(name=name, model=model, emb=[L["emb"] for L in levels], xy=[L["utm"] for L in levels], whiten=[None] * len(levels))
+            B = dict(name=name, model=model, xy=[L["utm"] for L in levels], whiten=[None] * len(levels))
+            # 2.5.0: with the circle export the bank stays on disk; _search opens one level per frame and reads only the circle's rows
+            disk = circle.d_levels(pre, c, prefix, [(os.path.basename(L.fid.name), float(L["footprint_m"])) for L in levels],
+                                   [len(xy) for xy in B["xy"]])
+            B["emb"] = disk or [L["emb"] for L in levels]
             n_fit = 0
             for k in range(len(levels)):
                 p = os.path.join(pre, "whiten", f"{prefix}_L{k:02d}.npz")
                 if os.path.exists(p):
                     mu, W = load_whiten(p)
                     B["whiten"][k] = (mu, W)
-                    src, out = B["emb"][k], np.empty((len(B["emb"][k]), W.shape[1]), np.float32)
-                    for i in range(0, len(src), 4096):                # row-wise: chunking changes nothing
-                        y = (np.asarray(src[i:i + 4096], np.float32) - mu[None, :]) @ W
-                        y /= np.maximum(np.linalg.norm(y, axis=-1, keepdims=True), 1e-12)
-                        out[i:i + 4096] = y
-                    B["emb"][k] = out
+                    if not disk:
+                        B["emb"][k] = whiten_rows(B["emb"][k], mu, W)  # same loop as before, now shared with circle.export_d
                     n_fit += 1
-            _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw")
+            _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw, "
+                 + ("per-frame circle reads from " + os.path.join(pre, circle.SUBDIR) if disk else "all in RAM"))
             self.banks.append(B)
         self.matcher = matchers.load(c["x3"]["matcher"], device=self.device)
         self.rule = Rule(os.path.join(CODE_DIR, c["rule"])) if f2["answer"] != "x3_valid" else None
@@ -401,7 +402,11 @@ class Localizer:
             mu, W = wh
             q = _project(q, mu, W)
             qi = _project(qi, mu, W) if qi is not None else None
-        s = self._scored(B["emb"][k], cand, q, qi)
+        emb = B["emb"][k]
+        if isinstance(emb, str):                     # 2.5.0: map this level for this search only; unmapped when emb goes out of scope
+            emb = circle.open_rows(emb)
+        s = self._scored(emb, cand, q, qi)
+        del emb
         srt = np.argsort(-s)
         if reach:                                    # F'': suppress only inside a kept tile's CFOG reach
             keep = srt[F2.nms_reach(xy[cand[srt]], self.c["cfog_margin"] * self.lv_foot[k], k_out)]

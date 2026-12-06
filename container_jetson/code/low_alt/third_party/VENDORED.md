@@ -63,6 +63,8 @@ The DEM tile itself is data, not code: `data/dem/` (Copernicus GLO-30, N27 E071)
 `tirpp/madcow.py` is a shim onto `low_alt/madcow_np.py` (torch-free, Jetson-bit-exact) instead of the delivered torch implementation.
 low_alt 2.2.0 (6 Dec 2026): `main.py` and `tirpp/enhance.py` re-taken from the 6 Dec package (CLAHE after Restormer + MaDCoW, extra output
 `ortho_clahe`; `clahe` no longer imports `denoise`); see `final_prep/PATCHES.md`.
+low_alt 2.5.0: `main.py` + new `map_recover.py` (DIS fallback when MaDCoW's warp map is missing; code from `newprep/nadir.py`, verbatim);
+see `final_prep/PATCHES.md`. `bridge.py` NAMES gains `map_recover`.
 `samf_d1/` = `kit/ours/d1/` inference files only: `samf_d1_embed.py`, `samf_dinov2/{model,parser.py}`, `dinov2-base/config.json` (training, test and dataset scripts left out).
 
 ## b_backend/ (low_alt 2.1.0; index build added in 2.4.0, from the 6 Dec `final_low_jet` package, code.tar sha256 c55aa729...)
@@ -71,3 +73,5 @@ low_alt 2.2.0 (6 Dec 2026): `main.py` and `tirpp/enhance.py` re-taken from the 6
 2.4.0 adds, byte-identical: `samf_cfog/SAMF-work/` (the D1 model code `pipeline/embedder.py` loads, whole folder),
 `samf_cfog/models/dinov2-base/config.json`, and `samf_cfog/scripts/final_pipeline.py` (= `kit/theirs_current/scripts/final_pipeline.py`;
 from this place its `CODE` resolves to `samf_cfog/`). `low_alt/b_index.py` runs them from `code/preprocess`.
+2.5.0 adds `circle_index.py` (ours, not vendored: the per-frame circle export and `CircleIndex`); `worker.py` builds its indexes with
+`circle_index.make_index`. `samf_cfog/` is unchanged.

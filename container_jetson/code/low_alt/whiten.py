@@ -63,3 +63,14 @@ def save_whiten(path, mu, W):
 def load_whiten(path):
     d = np.load(path)
     return d["mu"], d["W"]
+
+
+def whiten_rows(src, mu, W, chunk=4096):
+    """Tile embeddings -> whitened, L2-normalised float32 rows: exactly the start-up loop of locate.Localizer.load (row-wise, so
+    chunking changes nothing). Shared by serve and by circle.export_d so both produce the same numbers."""
+    out = np.empty((len(src), W.shape[1]), np.float32)
+    for i in range(0, len(src), chunk):
+        y = (np.asarray(src[i:i + chunk], np.float32) - mu[None, :]) @ W
+        y /= np.maximum(np.linalg.norm(y, axis=-1, keepdims=True), 1e-12)
+        out[i:i + chunk] = y
+    return out

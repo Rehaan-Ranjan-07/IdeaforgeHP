@@ -126,7 +126,8 @@ def build(cfg_path, maps):
     loc = BackendLocator(maps, pc)
     idirs = dict(d1=pc.index_dir, configa=pc.index_configa)
     names = list(pc.retrieval_models)
-    idx = {nm: Index(idirs[nm], replace(pc, embedder=nm, input_px=INPUT_PX[nm], index_dir=idirs[nm])) for nm in names}
+    from circle_index import make_index                  # low_alt 2.5.0: per-frame circle reads when the export exists
+    idx = {nm: make_index(idirs[nm], replace(pc, embedder=nm, input_px=INPUT_PX[nm], index_dir=idirs[nm])) for nm in names}
     print(f"[b_worker] ready in {time.perf_counter() - t0:.0f} s: {len(maps)} map file(s), indexes {names}", flush=True)
     return pc, loc, idx, names, fuse_scores, hits_from_scores
 

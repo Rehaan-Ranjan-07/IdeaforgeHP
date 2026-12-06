@@ -16,7 +16,7 @@ import sys
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAMES = ("main", "dem_block", "thermal_prep", "restormer_arch", "ppt", "tirpp")
+NAMES = ("main", "dem_block", "thermal_prep", "restormer_arch", "map_recover", "ppt", "tirpp")
 _loaded = None
 
 

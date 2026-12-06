@@ -150,6 +150,20 @@ def build(maps, models, log, log_path):
     return man
 
 
+def export_circle(models, log, log_path):
+    """2.5.0: each index's whitened rows as flat .npy under <index>/circle/ (third_party/b_backend/circle_index.py, B's interpreter), for
+    the worker's per-frame circle reads. Optional for serve: without it the worker loads the whole index as before."""
+    out = os.path.join(config.PREPROCESS, SUBDIR)
+    cmd = [sys.executable, os.path.join(B_HOME, "circle_index.py"), os.path.join(out, "cfg_B.json")]
+    log(f"[low_alt B circle] start: {' '.join(cmd)}")
+    t0 = time.time()
+    with open(log_path, "ab") as fh:
+        rc = subprocess.run(cmd, env=_env(models), cwd=BROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
+    log(f"[low_alt B circle] {'done' if rc == 0 else 'FAILED rc=' + str(rc)} in {(time.time() - t0) / 60:.1f} min")
+    if rc:
+        raise RuntimeError(f"low_alt B step circle failed with exit code {rc}; see {log_path}")
+
+
 def check(pre, map_dir, subdir=SUBDIR):
     """Missing or incomplete parts of B's indexes as human-readable items ([] = complete): b_manifest.json for the current map files,
     and per index manifest.json, the shard files of every size it lists, and whiten_d1024.npz with that size's mean and projection."""

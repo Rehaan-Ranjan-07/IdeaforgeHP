@@ -3,6 +3,15 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## image_proc 8.1.0 (2026-12-06): CLAHE at all altitudes; DIS fallback for a missing MaDCoW map
+
+- After Restormer + MaDCoW the contrast step is now CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0, as low_alt's finalised preprocessing) instead of
+  the adaptive Wallis, so CLAHE is on at every altitude. `HIGH_ALT_CONTRAST=wallis` restores 8.0.0. `tirpp/enhance.clahe(valid=...)` fills outside
+  the mask with the nearest valid value (final_prep's version) instead of raising. Same valid area as Wallis on Dahisar frames, ~1.6-2x the std.
+  **Answers change** (different pixel values); high_alt was not re-scored with CLAHE.
+- `image_proc/map_recover.py` (= low_alt's `final_prep/map_recover.py`): if MaDCoW's warp map is missing or unusable it is recovered with DIS
+  optical flow (`newprep/nadir.py`); NCC < 0.5 refuses the frame. Median error ~0.2 px on 11 Dahisar frames, the one failure was refused.
+
 ## 8.1.0 (2026-12-06): final_highalt v2 confidence score, OFF by default
 
 Source: `surefinal_highalt.zip` (`final_highalt` v2, 6 Dec). Compared file by file with the `final_highalt` package reviewed below: the only

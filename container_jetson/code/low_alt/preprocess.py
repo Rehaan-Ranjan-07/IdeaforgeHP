@@ -11,8 +11,10 @@ Writes under <preprocess>/low_alt/ (whole-map tiling):
     samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   mapprep/q02_tiles.py --whole-map
     cfga/tiles/L*.npz      the same tiles embedded with Config A                        mapprep/q02_tiles.py --whole-map
     whiten/*.npz           PCA whitening from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
+    circle/                both banks as flat whitened rows, read per frame inside the search circle   circle.py (2.5.0)
     ladder/                the CFOG rerank's map ladder: grey levels (+ precomputed CFOG levels)   ladder.py (1.2.0)
     B/                     B's tile indexes idx_d1/, idx_cfga/ (+ whitening), with B's back-end on   b_index.py (2.4.0)
+    B/idx_*/circle/        the same indexes whitened, flat per size, read per frame by B's worker   b_index.export_circle (2.5.0)
     map_manifest.json      what was built, sizes, seconds, versions
 
 Deterministic (fixed seeds, sorted scan, no network). A re-run resumes: finished pyramid copies and tile
@@ -103,6 +105,8 @@ def run(log, log_path):
     secs["whiten"] = step("whitening", [py, "learn_whiten.py", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
                                         "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
                           os.path.join(PRE, "whiten"), log, log_path)
+    from . import circle                                   # 2.5.0: whitened banks as flat rows, read per frame (circle only)
+    secs["circle_d"] = circle.export_d(PRE, _constants(), log)
     ladder_info = _ladder(maps, log, secs)
     b_info = None
     if (_f2_settings().get("b") or {}).get("on"):          # 2.4.0: B's indexes (run_f2.sh's B map preprocessing); serve checks them
@@ -111,9 +115,12 @@ def run(log, log_path):
         b_info = b_index.build(maps, config.MODELS, log, log_path)
         b_info = dict(subdir=b_index.SUBDIR, sizes=b_info["sizes"], bytes=b_info["bytes"], overviews=b_info["overviews"])
         secs["b_index"] = time.time() - t0
+        t0 = time.time()
+        b_index.export_circle(config.MODELS, log, log_path)
+        secs["circle_b"] = time.time() - t0
     else:
         log("[low_alt B] not built (B's back-end is off: f2.json b.on / GEOLOC_LOW_B / legacy mode)")
-    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "ladder", "B")}
+    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "circle", "ladder", "B")}
     man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
                seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))),
                ladder=ladder_info, b=b_info, retrieval=dict(samf=_samf_impl()), versions=versions())

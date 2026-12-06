@@ -57,9 +57,10 @@ def adaptive_wallis(x: np.ndarray, valid: np.ndarray | None = None, radius: int 
 def clahe(x: np.ndarray, valid: np.ndarray | None = None, clip: float = 2.0, tiles: int = 8, blend: float = 1.0):
     v = np.ones(x.shape, bool) if valid is None else valid
     u = np.round(np.clip(x, 0, 1) * 65535).astype(np.uint16)
-    if valid is not None:
-        raise NotImplementedError("enhance.clahe(valid=...) needs tirpp/denoise.py (fill_invalid), "
-                                  "which is not shipped in code_v7_fast; call clahe() without valid")
+    if valid is not None:   # fill outside with the nearest valid value so tiles are not dragged down (final_prep's clahe, 6 Dec)
+        from scipy.ndimage import distance_transform_edt
+        idx = distance_transform_edt(~valid, return_distances=False, return_indices=True)
+        u = np.round(np.clip(x[tuple(idx)], 0, 1) * 65535).astype(np.uint16)
     y = cv2.createCLAHE(clipLimit=clip, tileGridSize=(tiles, tiles)).apply(u).astype(np.float32) / 65535
     out = (1 - blend) * x + blend * y
     out[~v] = 0
