@@ -45,6 +45,7 @@ docker run --rm --runtime nvidia -v <container_jetson>:/w -w /w/tests/high_alt t
 | `test_dense.py` | coarse-to-fine turn/scale search, CFOG edge kernel (2 need CUDA) |
 | `test_geometry.py`, `test_refine.py` | mounting / attitude axes, camera model, flattening, scoring, pose refinement |
 | `test_map_cache.py`, `test_map_reader.py`, `test_prepare_map.py` | hashed map cache, map reader, base copy (`map_prep.prepare.base_copy`) |
+| `test_map_names.py` | artefact names: same-named map files in different sub-folders (`<scene>/BAND.tif`), flat-folder names unchanged |
 | `test_preprocess.py` | pre-processing steps, DEM gate, Restormer + MaDCoW on a synthetic frame |
 | `test_reject.py`, `test_robustness.py` | refusal rules, tile vote, error path of `runner.serve.localize_one` |
 | `test_coarse_feat.py` | new in 7.2.0: precomputed coarse features (build, window vs on-the-fly, orientation, coarse search, prepare -> Locator) |

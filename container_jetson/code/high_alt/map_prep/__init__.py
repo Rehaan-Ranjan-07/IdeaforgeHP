@@ -7,5 +7,5 @@ coarse_feat.py (7.2.0: precomputed coarse CFOG features, opt-in at serve) and pr
 FORMAT_VERSION is the on-disk format under /data/preprocess; bump it whenever that output changes (serve refuses a
 mismatch).
 """
-__version__ = "8.0.0"
+__version__ = "8.1.0"
 FORMAT_VERSION = 3          # 3 (8.0.0): map cache x2..x16 (CACHE_VERSION 2)

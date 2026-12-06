@@ -3,13 +3,16 @@
 For every GeoTIFF in map_dir (*.tif / *.tiff in any sub-folder, sorted by path; `map_cache/` and `ppt_derived/` are
 skipped, unreadable or CRS-less files are skipped with a warning):
   1. Base copy: a map finer than base_res (0.56 m; the final map is Cartosat-3 PAN at 0.28 m) is mean-averaged down by
-     k = round(base_res / pixel) -> <out>/high_alt/maps/<stem>.base.tif (uint16). Coarser maps are used from map_dir.
-  2. Hashed map cache of the map to open: <out>/high_alt/map_cache/<stem>.x2 ... .x16.tif (cache.LEVELS) +
-     <stem>.cache.json (cache.py), verified.
+     k = round(base_res / pixel) -> <out>/high_alt/maps/<name>.base.tif (uint16). Coarser maps are used from map_dir.
+  2. Hashed map cache of the map to open: <out>/high_alt/map_cache/<cache name>.x2 ... .x16.tif (cache.LEVELS) +
+     <cache name>.cache.json (cache.py), verified; <cache name> is <name>.base for a base copy, else <name>.
   3. <out>/high_alt/manifest.json, written last (a failed run leaves none): format_version, component versions, source
      maps (relative path, size, SHA-256), the maps to open and the cache root as paths relative to
      {"base": "preprocess" | "map"} (so that the output remains valid when preprocessing runs on another machine with the
      same /data layout), base_res, timings.
+<name> is artefact_name(path relative to map_dir): the file stem for a map at the top of map_dir, else its sub-folders and
+stem joined by "__" (268234931/BAND.tif -> 268234931__BAND), so same-named files in different sub-folders get their own
+artefacts. Serve looks the cache up under the same names (load_manifest()["cache_names"]).
 
 Only with run(build_coarse=True), which code/preprocess does not use: also <out>/high_alt/coarse_feat/, the precomputed
 coarse CFOG features of the whole map (coarse_feat.py); a failure there is only a warning; manifest key coarse_feat
@@ -17,11 +20,11 @@ coarse CFOG features of the whole map (coarse_feat.py); a failure there is only 
 
 API used by runner/serve.py:
   run(map_dir, out_dir, log) -> manifest dict
-  load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "versions", "manifest"}
+  load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "cache_names", "versions", "manifest"}
   ensure_prepared(map_dir, preprocess_dir, scratch_dir, log) -> load_manifest result, and leaves
-      cache.set_cache_root(result["cache_root"]) set; RuntimeError when the preprocessing output is missing or does not
-      match (only with GEOLOC_PREP_AT_SERVE=1, for tests, it falls back to run() into scratch_dir). Never writes to
-      preprocess_dir or map_dir.
+      cache.set_cache_root(result["cache_root"], result["cache_names"]) set; RuntimeError when the preprocessing output is
+      missing or does not match (only with GEOLOC_PREP_AT_SERVE=1, for tests, it falls back to run() into scratch_dir).
+      Never writes to preprocess_dir or map_dir.
 """
 from __future__ import annotations
 
@@ -80,6 +83,21 @@ def find_maps(map_dir, log=print):
 
 def _rel(path, base) -> str:
     return Path(path).relative_to(base).as_posix()
+
+
+def artefact_name(rel) -> str:
+    """Return the name of a map file's artefacts from its path relative to the map folder: the stem for a file at the top
+    of the folder, else its sub-folders and stem joined by "__" (268234931/BAND.tif -> 268234931__BAND)."""
+    r = Path(rel)
+    return "__".join(r.parent.parts + (r.stem,))
+
+
+def cache_name(rel, base_copy) -> str:
+    """Return the name of a map's cache files: <name>.base for a base copy, <name> for a map used as it is.
+
+    run() names the base copy and the cache with it; load_manifest() gives serve the same names.
+    """
+    return artefact_name(rel) + (".base" if base_copy else "")
 
 
 def base_factor(path, base_res=BASE_RES) -> int:
@@ -171,24 +189,26 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
     plan = []
     for p in maps:
         k = base_factor(p, base_res)
-        use = root / MAPS_SUBDIR / f"{p.stem}.base.tif" if k >= 2 else p
-        plan.append((p, k, use))
+        name = cache_name(_rel(p, map_dir), k >= 2)
+        use = root / MAPS_SUBDIR / f"{name}.tif" if k >= 2 else p
+        plan.append((p, k, use, name))
     stems = {}
-    for p, _k, use in plan:
-        if use.stem in stems:
-            raise RuntimeError(f"two maps would share the cache / base-copy name {use.stem!r}: {stems[use.stem]} and "
+    for p, _k, _use, name in plan:
+        if name in stems:
+            raise RuntimeError(f"two maps would share the cache / base-copy name {name!r}: {stems[name]} and "
                                f"{p}; rename one of them")
-        stems[use.stem] = p
+        stems[name] = p
+    names = {use: name for _p, _k, use, name in plan}
     log(f"{len(maps)} map file(s): " + ", ".join(f"{_rel(p, map_dir)} ({'base copy x' + str(k) if k >= 2 else 'as is'})"
-                                                  for p, k, _ in plan))
+                                                  for p, k, _, _ in plan))
 
     cache_dir = root / CACHE_SUBDIR
     cache_dir.mkdir(parents=True, exist_ok=True)
     prev_root = cache.get_cache_root()
-    cache.set_cache_root(cache_dir)
+    cache.set_cache_root(cache_dir, names)
     sources, to_open, timings = [], [], {}
     try:
-        for p, k, use in plan:
+        for p, k, use, _name in plan:
             rel = _rel(p, map_dir)
             tm = timings[rel] = {}
             t = time.perf_counter()
@@ -268,9 +288,10 @@ def _resolve(entry, preprocess_dir, map_dir, what):
 def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dict:
     """Read and check <preprocess_dir>/high_alt/manifest.json (no hashing; cache.verify does that).
 
-    Returns {"maps": absolute paths in order, "cache_root": absolute path, "coarse_feat": absolute path or None,
-    "versions": at preprocessing time, "manifest": raw dict}. Raises RuntimeError when the manifest is missing,
-    unreadable, of another FORMAT_VERSION, or names a missing file.
+    Returns {"maps": absolute paths in order, "cache_root": absolute path, "cache_names": {map path: cache name} (as run()
+    named them; pass to cache.set_cache_root), "coarse_feat": absolute path or None, "versions": at preprocessing time,
+    "manifest": raw dict}. Raises RuntimeError when the manifest is missing, unreadable, of another FORMAT_VERSION, or
+    names a missing file.
     """
     man_path = Path(preprocess_dir) / SUBDIR / MANIFEST
     if not man_path.is_file():
@@ -289,6 +310,8 @@ def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dic
     if not man.get("maps"):
         raise RuntimeError(f"{man_path}: no maps listed")
     maps = [_resolve(m, preprocess_dir, map_dir, "map") for m in man["maps"]]
+    names = {str(p.absolute()): cache_name(m["source"], m["base"] == "preprocess")
+             for p, m in zip(maps, man["maps"]) if isinstance(m.get("source"), str)}   # no source: cache.py uses the stem
     missing = [str(p) for p in maps if not p.is_file()]
     if missing:
         raise RuntimeError(f"{man_path}: map file(s) missing: {', '.join(missing)}")
@@ -297,7 +320,7 @@ def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dic
         raise RuntimeError(f"{man_path}: cache folder missing: {root}")
     cf = man.get("coarse_feat")
     cf_dir = _resolve(cf, preprocess_dir, map_dir, "coarse_feat") if cf else None
-    return {"maps": [str(p.absolute()) for p in maps], "cache_root": str(root.absolute()),
+    return {"maps": [str(p.absolute()) for p in maps], "cache_root": str(root.absolute()), "cache_names": names,
             "coarse_feat": str(cf_dir.absolute()) if cf_dir is not None and cf_dir.is_dir() else None,
             "versions": man.get("versions"), "manifest": man}
 
@@ -349,7 +372,7 @@ def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scra
         try:
             res = load_manifest(d, map_dir)
             _check_sources(res["manifest"], map_dir, found, check_hashes)
-            cache.set_cache_root(res["cache_root"])
+            cache.set_cache_root(res["cache_root"], res["cache_names"])
             if verify:
                 for m in res["maps"]:
                     cache.verify(m, log=log)
@@ -372,7 +395,7 @@ def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scra
     run(map_dir, scratch_dir, log=log, build_coarse=False)   # /tmp is in RAM, so no precomputed coarse features here
     res = load_manifest(scratch_dir, map_dir)
     _check_sources(res["manifest"], map_dir, found)
-    cache.set_cache_root(res["cache_root"])                  # run() already verified every cache
+    cache.set_cache_root(res["cache_root"], res["cache_names"])   # run() already verified every cache
     log(f"high_alt maps prepared in {scratch_dir} ({time.perf_counter() - t0:.0f} s)")
     return res
 

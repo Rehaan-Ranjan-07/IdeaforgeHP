@@ -3,6 +3,27 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 10.1.0 (2026-12-06): map files with the same name in different sub-folders get their own artefacts
+
+`map_prep` 8.1.0, `runner` 7.4.1 (`serve` 7.3.1); `high_alt` 10.0.0 -> 10.1.0. **Answers unchanged** for a flat map folder (the file names
+of every artefact are the same as before, so an existing `/data/preprocess` stays valid: no FORMAT_VERSION / CACHE_VERSION change).
+A map delivered as one folder per scene, each holding `BAND.tif` (Pokhran: 7 folders), was refused by `prepare.run` ("two maps would share
+the cache / base-copy name 'BAND.base'"), so `code/preprocess` failed for high_alt, serve did not load it and every frame >= 750 m answered
+no_match. Such a map now prepares and loads.
+- `map_prep/prepare.py`: `artefact_name(rel)` names a map's artefacts from its path relative to the map folder: the stem for a file at the
+  top (the old name), else sub-folders and stem joined by `__` (`268234931/BAND.tif` -> `maps/268234931__BAND.base.tif`, cache
+  `268234931__BAND.base.x2.tif` ...). `cache_name(rel, base_copy)` gives each map's cache name; `run()` names base copies and caches with
+  it, `load_manifest()` returns the same names for serve (`cache_names`, from the manifest's `source` of each map). Scene order unchanged.
+  Only a collision the names cannot separate is still refused (for example `a__BAND.tif` beside `a/BAND.tif`, or `x.tif` beside `x.tiff`).
+- `map_prep/cache.py`: `set_cache_root(root, names=None)`: `paths_for` uses the name given for a map file, else its stem as before.
+- `runner/serve.py` and `prepare.ensure_prepared`: the cache root is set with the manifest's `cache_names`, so serve looks the cache up
+  under the names the preprocessing wrote.
+- Tests: `tests/high_alt/test_map_names.py` (nested `<scene>/BAND.tif` layout at 0.28 m (base copy) and 0.56 m (as is): prepares,
+  `ensure_prepared(verify=True, check_hashes=True)` accepts it, each scene's base copy and x2 copy hold its own pixels; a flat folder keeps
+  the 8.0.0 file names; a real collision is still refused). Full `tests/high_alt` on CPU (x86 docker `geoloc-dev:cpu`, Python 3.10,
+  numpy 1.26.4, rasterio 1.4.4): 169 passed, 7 skipped (CUDA / optional packages), 1 xfailed; unmodified main: 165 passed, same skips.
+  Not run on the Jetson or on a real nested map.
+
 ## 10.0.0 (2026-12-06): Wallis inside the MaDCoW step, CLAHE last (final order, as low_alt 3.0.0)
 
 MAJOR: answers change on purpose. Replaces 9.0.0's CLAHE -> Wallis; includes 9.1.0 below. Final order (user decision, 6 Dec), the same in low_alt 3.0.0:

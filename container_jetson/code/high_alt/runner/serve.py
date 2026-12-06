@@ -17,8 +17,9 @@ load(map_dir, preprocess_dir, models_dir, log)
        with the same SHA-256. A missing or mismatching output raises (serve never builds map artefacts; only
        GEOLOC_PREP_AT_SERVE=1, for tests, builds them into scratch_dir under /tmp), and pipeline_high then answers
        no_match for every high-altitude frame.
-    3. high_alt.map_prep.cache.set_cache_root(cache_root), then Locator(maps, map_cache=True, ...), which is
-       run_frame.py's Locator call with run_tile.sh's flags (SETTINGS below); the map cache is verified by SHA-256 there.
+    3. high_alt.map_prep.cache.set_cache_root(cache_root, cache_names) (the preprocessing's cache names, from the
+       manifest), then Locator(maps, map_cache=True, ...), which is run_frame.py's Locator call with run_tile.sh's flags
+       (SETTINGS below); the map cache is verified by SHA-256 there.
     4. DEM: <models_dir>/dem when it holds .tif/.tiff tiles (the same test as code_v7_fast/run.py find_dem). Without a
        DEM a warning is logged and the `demgate` step is dropped (v7's run.py behaviour): the metadata altitude is the
        height, there are no terrain-following coarse bands and the tilt refinement assumes flat ground.
@@ -119,7 +120,7 @@ import sys
 import time
 import traceback
 
-__version__ = "7.3.0"
+__version__ = "7.3.1"
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")        # As in run_tile.sh; only matters where two OpenMP runtimes load
 
@@ -331,7 +332,7 @@ def load(map_dir=MAP_DIR, preprocess_dir=PREPROCESS_DIR, models_dir=MODELS_DIR, 
                                verify=True, check_hashes=True)
         maps, cache_root = list(prep["maps"]), prep["cache_root"]
         log(f"maps: {maps} | map cache: {cache_root}")
-        map_cache.set_cache_root(cache_root)
+        map_cache.set_cache_root(cache_root, prep["cache_names"])    # the names the preprocessing gave each map's cache
         dem = find_dem(models_dir)
         steps = parse_steps(s["preprocess"])
         if dem is None:

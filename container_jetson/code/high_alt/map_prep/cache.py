@@ -1,9 +1,11 @@
 """Build and verify the hashed map cache: pre-shrunk copies of a map, checked by SHA-256 before use.
 
 Cache folder: <map dir>/map_cache/ (default) or the root set by set_cache_root() (one flat folder for all maps; two maps
-with the same stem raise CacheError). The cache is built once, on the CPU, by prepare.py:
-    <stem>.x2.tif ... .x16.tif        (k = LEVELS = 2, 4, 8, 10, 12, 14, 16) exact k x k area averages (same dtype, rounded, no-data left out of the mean, as GDAL "average")
-    <stem>.cache.json                 SHA-256 + size + pixel size of the source, shrink settings, CACHE_VERSION, SHA-256 + size of each copy
+with the same name raise CacheError). <name> is the map file's stem, or under a root the name set_cache_root() was given for
+it (prepare.cache_name: unique even when files in different sub-folders share a file name). The cache is built once, on
+the CPU, by prepare.py:
+    <name>.x2.tif ... .x16.tif        (k = LEVELS = 2, 4, 8, 10, 12, 14, 16) exact k x k area averages (same dtype, rounded, no-data left out of the mean, as GDAL "average")
+    <name>.cache.json                 SHA-256 + size + pixel size of the source, shrink settings, CACHE_VERSION, SHA-256 + size of each copy
 Use (geo.open_map(paths, cache=True)): verify() re-hashes the source and the copies and raises CacheError on any mismatch
 (no silent fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (the
 same anti-alias rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double
@@ -44,14 +46,26 @@ def sha256(path, chunk=1 << 22) -> str:
 
 
 _CACHE_ROOT = None      # None: <map dir>/map_cache/
-_ROOT_STEMS = {}        # stem -> map file while a root is set (maps with the same stem would share files)
+_ROOT_STEMS = {}        # name -> map file while a root is set (maps with the same name would share files)
+_ROOT_NAMES = {}        # map file -> name of its cache files under the root; a file not listed uses its stem
 
 
-def set_cache_root(path_or_none):
-    """Keep every map's cache in one folder (for a read-only map dir); None restores <map dir>/map_cache/. Process-wide."""
+def _key(path) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def set_cache_root(path_or_none, names=None):
+    """Keep every map's cache in one folder (for a read-only map dir); None restores <map dir>/map_cache/. Process-wide.
+
+    names: {map file: name of its cache files} under this root (prepare.cache_name, as the preprocessing named them);
+    a map not listed uses its stem.
+    """
     global _CACHE_ROOT
     _CACHE_ROOT = None if path_or_none is None else Path(path_or_none)
     _ROOT_STEMS.clear()
+    _ROOT_NAMES.clear()
+    if _CACHE_ROOT is not None and names:
+        _ROOT_NAMES.update({_key(p): str(n) for p, n in names.items()})
 
 
 def get_cache_root():
@@ -62,19 +76,21 @@ def get_cache_root():
 def paths_for(map_path):
     """Return (cache folder, manifest json, {k: copy path}) of a map file.
 
-    Raises CacheError if another map with the same stem already uses the cache root.
+    Raises CacheError if another map with the same name already uses the cache root.
     """
     p = Path(map_path)
+    name = p.stem
     if _CACHE_ROOT is None:
         d = p.parent / CACHE_DIR
     else:
         d = _CACHE_ROOT
-        key = os.path.normcase(os.path.realpath(p))
-        other = _ROOT_STEMS.setdefault(p.stem, key)
+        key = _key(p)
+        name = _ROOT_NAMES.get(key, name)
+        other = _ROOT_STEMS.setdefault(name, key)
         if other != key:
-            raise CacheError(f"two map files share the stem {p.stem!r} ({other} and {p}): their caches would share "
-                             f"the files {p.stem}.x2 ... .x16.tif in {d}; rename one of them")
-    return d, d / f"{p.stem}.cache.json", {k: d / f"{p.stem}.x{k}.tif" for k in LEVELS}
+            raise CacheError(f"two map files share the cache name {name!r} ({other} and {p}): their caches would share "
+                             f"the files {name}.x2 ... .x16.tif in {d}; rename one of them")
+    return d, d / f"{name}.cache.json", {k: d / f"{name}.x{k}.tif" for k in LEVELS}
 
 
 def _block_mean(a, k, nodata):
