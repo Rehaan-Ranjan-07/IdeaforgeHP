@@ -47,7 +47,8 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   - `low_alt/`: `samf/`, `configA/`, `torch/` (DINOv2 hub cache), `thermal/`, `minima/` (**still to add**; list in
     `models/README.md`).
   - `dem/` (shared by both pipelines): Copernicus GLO-30 tiles cropped to the region (**still to add**; without them the pipeline runs without the
-    DEM gate and logs a warning). Declare in the report.
+    DEM gate and logs a warning). Declare in the report. `tools/map_preprocessing/preprocess_map.py --map <map.tif> --no-cache`
+    works out the tiles from the map's coordinates and downloads them here (host-side, needs the internet; see its README).
 - `tests/high_alt/`: v7's tests ported to the new layout, plus tests for the port (not frozen). See its README.
 
 `code/` and `models/` are mounted at run time, not baked into the image; `tools/freeze.py` packs them with the image into `frozen/`.

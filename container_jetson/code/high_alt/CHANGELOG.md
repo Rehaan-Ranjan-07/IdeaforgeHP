@@ -3,6 +3,17 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## Unreleased (2026-12-06): final_highalt reviewed, no pipeline change; map_preprocessing tool added
+
+`final_highalt` (the final high-alt package) differs from `code_v9_prepalt` only in its preprocessing wrapper; the search, matching,
+map and photo code and the tests are byte-identical to what 8.0.0 ported. Nothing in `code/` changes:
+- Its per-calibration MaDCoW warper reuse saves nothing here: `madcow_np` (always used) already shares the per-camera geometry
+  through `_GeomCache` (7.1.0); measured ~0 ms per frame (x86). Only `HIGH_ALT_MADCOW=torch` would gain (~54 ms).
+- Not ported either: the optional `clahe` step (no measurements), `torch.load(weights_only=False)` (not needed; loosens loading),
+  the `out[~mask] = 0` after Wallis (a no-op: `adaptive_wallis` already zeroes outside the mask).
+- `final_highalt/map_preprocessing_v11` is in `container_jetson/tools/map_preprocessing/` (DEM download into `models/dem`, map
+  cache through this pipeline's `map_prep.cache`, version 1); see its README. Not part of `code/`.
+
 ## 8.0.0 (2026-12-05): altitude-switched preprocessing order (code_v9_prepalt), on by default
 
 MAJOR: answers change on purpose for every frame with `alt >= 500 m` (the versioning rule in `high_alt/__init__.py`). Below 500 m, or
