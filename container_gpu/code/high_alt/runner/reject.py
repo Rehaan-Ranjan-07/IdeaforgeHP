@@ -1,6 +1,6 @@
-"""Refusal rules: decline a frame whose answer is doubtful.
+"""Apply the refusal rules, which decline a frame whose answer is doubtful.
 
-Default `tile`: consensus of the 3x3 tile votes around the answer (see tiles.py); refuse if consensus < 5/9.
+Default rule `tile`: the consensus of the 3x3 tile votes around the answer (see tiles.py); refuse if consensus < 5/9.
 Scoring: error <= 1/2/4/8 sigma -> +10/+6/+3/0, > 8 sigma -> -20, no answer -> 0 (assumed), so refusing beats a wrong answer.
 
 Gap rules use the two best coarse peak scores s1 >= s2 (area.coarse_search):
@@ -14,20 +14,23 @@ from __future__ import annotations
 import numpy as np
 
 RULES = ("tile", "relgap", "absgap", "off")
-COARSE_RULES = ("relgap", "absgap")  # decided from coarse scores, before the precise check
+COARSE_RULES = ("relgap", "absgap")  # Decided from coarse scores, before the precise check
 DEFAULT_RULE = "tile"
 THRESHOLDS = dict(tile=5 / 9, relgap=0.227, absgap=0.023)
 
 
 def coarse_stat(scores, rule: str = DEFAULT_RULE) -> float:
-    """Refusal statistic from coarse peak scores (any order); NaN for "off" and "tile" (tile uses answer_consensus)."""
+    """Return the refusal statistic from coarse peak scores (any order).
+
+    NaN for "off" and "tile" (tile uses answer_consensus).
+    """
     if rule not in RULES:
         raise ValueError(f"rule must be one of {RULES}, got {rule!r}")
     if rule in ("off", "tile"):
         return float("nan")
     s = np.sort(np.asarray([v for v in scores if np.isfinite(v)], float))[::-1]
     if s.size == 0:
-        return float("-inf")                    # no peak -> refuse
+        return float("-inf")                    # No peak: refuse
     s1 = float(s[0])
     s2 = float(s[1]) if s.size > 1 else None
     if rule == "absgap":
@@ -38,7 +41,7 @@ def coarse_stat(scores, rule: str = DEFAULT_RULE) -> float:
 
 
 def threshold(rule: str = DEFAULT_RULE, thr: float | None = None) -> float:
-    """thr if given, else the rule's default (NaN for "off")."""
+    """Return thr if given, else the rule's default threshold (NaN for "off")."""
     if rule not in RULES:
         raise ValueError(f"rule must be one of {RULES}, got {rule!r}")
     if rule == "off":
@@ -47,7 +50,7 @@ def threshold(rule: str = DEFAULT_RULE, thr: float | None = None) -> float:
 
 
 def refuse(value: float, rule: str = DEFAULT_RULE, thr: float | None = None) -> bool:
-    """True = refuse. Gap rules: statistic <= threshold. tile: consensus < threshold (NaN -> refuse). Never for "off"."""
+    """Return True to refuse: statistic <= threshold (gap rules), consensus < threshold or NaN (tile), never ("off")."""
     if rule == "off":
         return False
     if rule == "tile":

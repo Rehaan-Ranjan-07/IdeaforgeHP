@@ -1,5 +1,7 @@
-"""Problem-statement scoring: sigma = sqrt(8^2 + (3 GSD)^2), GSD = max(h, 100) / f.
-Error <= 1/2/4/8 sigma -> +10/+6/+3/0, beyond 8 sigma -> -20, no answer -> 0; score = points / (10 x frames)."""
+"""Score answers as the problem statement does: sigma = sqrt(8^2 + (3 GSD)^2), GSD = max(h, 100) / f.
+
+Error <= 1/2/4/8 sigma -> +10/+6/+3/0, beyond 8 sigma -> -20, no answer -> 0; score = points / (10 x frames).
+"""
 from __future__ import annotations
 
 import numpy as np
@@ -9,12 +11,13 @@ WRONG_POINTS = -20
 
 
 def ps_sigma(h_takeoff, f_px):
+    """Return the problem-statement tolerance sigma (metres) for height above take-off and focal length (px)."""
     gsd = np.maximum(np.asarray(h_takeoff, float), 100.0) / f_px
     return np.sqrt(8.0 ** 2 + (3.0 * gsd) ** 2)
 
 
 def ps_points(err_m, sigma):
-    """Points for each error; NaN error means 'no match' (0 points)."""
+    """Return the points for each error; a NaN error means no match (0 points)."""
     err = np.asarray(err_m, float)
     s = np.broadcast_to(np.asarray(sigma, float), err.shape)
     pts = np.full(err.shape, WRONG_POINTS, float)
@@ -24,12 +27,13 @@ def ps_points(err_m, sigma):
 
 
 def accuracy_score(points) -> float:
+    """Return points / (10 x frames), or NaN for an empty input."""
     points = np.asarray(points, float)
     return float(points.sum() / (10.0 * len(points))) if len(points) else float("nan")
 
 
 def error_m(lat, lon, lat_true, lon_true):
-    """Ground distance (m) on the WGS84 ellipsoid between answers and the truth; NaN where there is no answer."""
+    """Return the WGS84 ellipsoid distance (m) between answers and truth; NaN where there is no answer."""
     from pyproj import Geod
     lat, lon = np.asarray(lat, float), np.asarray(lon, float)
     lat_t, lon_t = np.asarray(lat_true, float), np.asarray(lon_true, float)

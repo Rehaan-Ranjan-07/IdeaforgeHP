@@ -1,6 +1,6 @@
-"""Lens geometry for the ideaForge thermal camera (OpenCV radial-tangential model).
+"""Model the lens geometry of the ideaForge thermal camera (OpenCV radial-tangential model).
 
-Coefficients are the standard OpenCV Brown-Conrady model (k1, k2, p1, p2, k3), NOT cv2.fisheye.
+The coefficients follow the standard OpenCV Brown-Conrady model (k1, k2, p1, p2, k3), not cv2.fisheye.
 
 Canvas modes:
 * "full_fov" (default): original f (GSD = h / f), canvas enlarged so no source pixel is lost; unseen areas are masked.
@@ -23,6 +23,8 @@ from high_alt.image_proc.cv_compat import remap
 
 @dataclass
 class Camera:
+    """Hold the intrinsics and distortion coefficients of a 320 x 256 thermal camera."""
+
     fx: float = 200.2749481
     fy: float = 200.2043304
     cx: float = 158.8835449
@@ -37,14 +39,17 @@ class Camera:
 
     @property
     def K(self) -> np.ndarray:
+        """Return the 3 x 3 camera matrix."""
         return np.array([[self.fx, 0, self.cx], [0, self.fy, self.cy], [0, 0, 1]], np.float64)
 
     @property
     def D(self) -> np.ndarray:
+        """Return the distortion vector (k1, k2, p1, p2, k3)."""
         return np.array([self.k1, self.k2, self.p1, self.p2, self.k3], np.float64)
 
     @classmethod
     def from_metadata_row(cls, row) -> "Camera":
+        """Build a Camera from the cam_* columns of a metadata row."""
         return cls(fx=float(row["cam_fx"]), fy=float(row["cam_fy"]), cx=float(row["cam_cx"]),
                    cy=float(row["cam_cy"]), k1=float(row["cam_k1"]), k2=float(row["cam_k2"]),
                    p1=float(row["cam_p1"]), p2=float(row["cam_p2"]), k3=float(row["cam_k3"]))
@@ -52,7 +57,7 @@ class Camera:
 
 @dataclass
 class Undistorter:
-    """Remap tables built once (~1 ms per frame afterwards)."""
+    """Undistort frames with remap tables built once (~1 ms per frame afterwards)."""
 
     camera: Camera = field(default_factory=Camera)
     mode: str = "full_fov"
@@ -68,7 +73,7 @@ class Undistorter:
             new_k, _ = cv2.getOptimalNewCameraMatrix(K, D, (w, h), self.alpha, (w, h))
             size = (w, h)
         elif self.mode == "full_fov":
-            # undistort the sensor border to find the field-of-view extent
+            # Undistort the sensor border to find the extent of the field of view.
             n = 400
             xs = np.linspace(0, w - 1, n)
             ys = np.linspace(0, h - 1, n)
@@ -78,7 +83,7 @@ class Undistorter:
             und = cv2.undistortPoints(border.reshape(-1, 1, 2).astype(np.float64), K, D, P=K).reshape(-1, 2)
             x0, y0 = np.floor(und.min(0)) - self.margin
             x1, y1 = np.ceil(und.max(0)) + self.margin
-            # sides multiple of 16 for the CNN denoisers
+            # Sides are multiples of 16 for the CNN denoisers.
             W = int(np.ceil((x1 - x0 + 1) / 16) * 16)
             H = int(np.ceil((y1 - y0 + 1) / 16) * 16)
             new_k = K.copy()
@@ -109,16 +114,17 @@ class Undistorter:
         self.map_x, self.map_y = cv2.initUndistortRectifyMap(K, D, None, new_k, size, cv2.CV_32FC1)
         inside = ((self.map_x >= 0) & (self.map_x <= w - 1) & (self.map_y >= 0) & (self.map_y <= h - 1))
         self.mask = (cv2.erode(inside.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
-        # inverse map (canvas -> sensor) for simulation and round-trip tests
+        # Inverse map (canvas -> sensor) for simulation and round-trip tests.
         ys, xs = np.mgrid[0:h, 0:w].astype(np.float64)
         pts = np.stack([xs.ravel(), ys.ravel()], 1).reshape(-1, 1, 2)
         u = cv2.undistortPoints(pts, K, D, P=new_k).reshape(h, w, 2)
         self.inv_x = u[..., 0].astype(np.float32)
         self.inv_y = u[..., 1].astype(np.float32)
 
-    # bicubic loses least detail: round-trip 41.0 dB vs 39.4 dB bilinear (Lanczos4 40.9 dB)
+    # Bicubic loses the least detail: round trip 41.0 dB vs 39.4 dB bilinear (Lanczos4 40.9 dB).
     def undistort(self, img: np.ndarray, interp: int = cv2.INTER_CUBIC) -> np.ndarray:
-        # BORDER_REPLICATE: keep the bicubic kernel from pulling black into edge pixels
+        """Map a raw sensor image onto the canvas; pixels outside the mask are set to 0."""
+        # BORDER_REPLICATE keeps the bicubic kernel from pulling black into edge pixels.
         out = remap(img.astype(np.float32), self.map_x, self.map_y, interp,
                     borderMode=cv2.BORDER_REPLICATE)
         out[~self.mask] = 0
@@ -130,14 +136,17 @@ class Undistorter:
                      borderMode=cv2.BORDER_REFLECT_101)
 
     def info(self) -> dict:
+        """Return the mode, output size, new camera matrix and valid fraction."""
         return {"mode": self.mode, "out_size_wh": list(self.out_size), "new_K": self.new_K.tolist(),
                 "valid_fraction": float(self.mask.mean()),
                 "note": "Use new_K for every downstream footprint / GSD / homography computation."}
 
 
 def make_undistorter(camera: Camera, mode: str = "full_fov", **kw):
-    """full_fov | inner_rect | same_k | alpha -> Undistorter; madcow_rect | madcow_free | madcow_crop -> MaDCoWWarper;
-    carroll_* and recdiffusion_* are not shipped."""
+    """Return an Undistorter (full_fov, inner_rect, same_k, alpha) or a MaDCoWWarper (madcow_rect, madcow_free, madcow_crop).
+
+    carroll_* and recdiffusion_* are not shipped and raise NotImplementedError.
+    """
     if mode.startswith("madcow"):
         from high_alt.image_proc.tirpp.madcow import MaDCoWWarper
         return MaDCoWWarper(camera, mode=mode.split("_", 1)[1] if "_" in mode else "rect", **kw)

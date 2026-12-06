@@ -1,4 +1,4 @@
-"""One UAV image -> the 256 x 256 query SAMF embeds.
+"""Turn one UAV image into the 256 x 256 query that SAMF embeds.
 
 Steps (all but the last two from third_party/uav_pipeline, branch pre-processing-UAV-image-pipeline):
 
@@ -11,8 +11,8 @@ Steps (all but the last two from third_party/uav_pipeline, branch pre-processing
   --  TAD x2 encoder passes while the result stays >= 256 px, then area pooling to 256
   --  SAMF embedding (samf_embed.py)
 
-Depends only on this image, its row and our own folders (SPEC section 6). Scratch files go under
-config.SCRATCH (/tmp), the only writable path during serve.
+Depends only on this image, its metadata row and the pipeline's own folders (SPEC section 6). Scratch files go
+under config.SCRATCH (/tmp), the only writable path during serve.
 
 cv2 and torch are imported inside functions (see low_alt/__init__.py).
 """
@@ -33,18 +33,18 @@ PIPE = os.path.join(HERE, "third_party", "uav_pipeline")
 TAD_MODEL_PY = os.path.join(PIPE, "components", "tad_upsampler", "model.py")
 TAD_CKPT_NAME = "tad_x2_epoch13.pth"
 
-TARGET_GSD_M = 0.28      # the map's m/px (SPEC section 1, tentative)
+TARGET_GSD_M = 0.28      # The map's m/px (SPEC section 1, tentative).
 SAMF_PX = 256
-TAD_TILE = 512           # input pixels per TAD tile; bounds memory at any image size
-TAD_MARGIN = 32          # overlap per side, > the network's receptive radius
+TAD_TILE = 512           # Input pixels per TAD tile; bounds memory use at any image size.
+TAD_MARGIN = 32          # Overlap per side, larger than the network's receptive radius.
 
-THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # TP1; off by default
+THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # Off by default.
 
 _mods = {}
 
 
 def pipeline():
-    """Vendored M1-M5 modules, imported on first use."""
+    """Return the vendored M1-M5 modules, imported on first use."""
     if not _mods:
         p = os.path.join(PIPE, "pipeline")
         if p not in sys.path:
@@ -54,13 +54,15 @@ def pipeline():
         from m3_nadir import nadir_runner
         from m4_offset import offset
         from m5_rescale import rescale
-        rescale.tad_pass = lambda tad, y: _tad_tiled(tad, y, up=True)   # see VENDORED.md
+        rescale.tad_pass = lambda tad, y: _tad_tiled(tad, y, up=True)   # See VENDORED.md.
         _mods.update(calib=calib_from_csv, tilt=tilt, nadir=nadir_runner, offset=offset, rescale=rescale)
     return types.SimpleNamespace(**_mods)
 
 
 def load_tad(models_dir=None, device=None):
-    """TAD x2 model with its checkpoint, loaded under its own module name (SAMF's package is also `model`)."""
+    """Load the TAD x2 model and its checkpoint under its own module name (SAMF's package is also called `model`).
+
+    Returns None with GEOLOC_TAD=off."""
     if os.environ.get("GEOLOC_TAD") == "off":
         print("NOTE: GEOLOC_TAD=off -- no TAD model; images are area-average pooled straight to "
               f"{SAMF_PX} px instead of TAD x2 encoder passes.", file=sys.stderr, flush=True)
@@ -89,9 +91,9 @@ def load_tad(models_dir=None, device=None):
 
 
 def _tad_tiled(tad, y, up):
-    """One TAD x2 pass, decoder (up) or encoder (down), in overlapping tiles.
+    """Run one TAD x2 pass, decoder (up) or encoder (down), in overlapping tiles.
 
-    y: float32 [0, 1], 2-D. Down needs even sides, so an odd last row/column is dropped.
+    y: float32 [0, 1], 2-D. The encoder needs even sides, so an odd last row or column is dropped.
     """
     import torch
     dev = next(tad.parameters()).device
@@ -115,7 +117,8 @@ def _tad_tiled(tad, y, up):
 
 
 def stretch(img, valid):
-    """16-bit values -> [0, 1] over the 1st-99th percentile of valid pixels; no-data filled with the mean (as rescale.py before TAD)."""
+    """Map 16-bit values to [0, 1] over the 1st-99th percentile of valid pixels; fill no-data with the mean (as rescale.py
+    does before TAD)."""
     x = img.astype(np.float32)
     lo, hi = np.percentile(x[valid], (1, 99))
     y = np.clip((x - lo) / max(hi - lo, 1e-6), 0, 1)
@@ -124,7 +127,7 @@ def stretch(img, valid):
 
 
 def clahe01(y, clip=2.0, tiles=8):
-    """TP1 CLAHE on a float32 [0, 1] image at 16-bit precision; embedder input only, never CFOG or vote crops."""
+    """Apply CLAHE to a float32 [0, 1] image at 16-bit precision; used for embedder input only, never for CFOG or vote crops."""
     import cv2
     u16 = np.clip(np.round(y * 65535), 0, 65535).astype(np.uint16)
     out = cv2.createCLAHE(clipLimit=clip, tileGridSize=(tiles, tiles)).apply(u16)
@@ -132,10 +135,10 @@ def clahe01(y, clip=2.0, tiles=8):
 
 
 def to_samf_px(img, mask, tad):
-    """0.28 m/px image -> SAMF_PX x SAMF_PX float32 [0, 1], no-data = 0.
+    """Resize a 0.28 m/px image to SAMF_PX x SAMF_PX float32 [0, 1], no-data = 0.
 
-    TAD works only in exact x2 steps: encoder passes while the next stays >= SAMF_PX (1608 -> 804 -> 402),
-    decoder passes if smaller than SAMF_PX, then INTER_AREA to exactly SAMF_PX (only ever shrinks).
+    TAD works only in exact x2 steps: encoder passes while the next result stays >= SAMF_PX (1608 -> 804 -> 402),
+    decoder passes while smaller than SAMF_PX, then INTER_AREA to exactly SAMF_PX (which only ever shrinks).
     tad=None (GEOLOC_TAD=off): INTER_AREA straight to SAMF_PX.
     """
     import cv2
@@ -157,15 +160,15 @@ def to_samf_px(img, mask, tad):
 
 
 def inverted(q, mask):
-    """1 - q on valid pixels, no-data stays 0. Thermal brightness is temperature and the map's is reflectance,
-    so retrieval scores a tile with both polarities and keeps the better."""
+    """Return 1 - q on valid pixels; no-data stays 0. Thermal brightness encodes temperature and the map's encodes
+    reflectance, so retrieval scores a tile with both polarities and keeps the better score."""
     return np.where(mask, 1.0 - q, 0.0).astype(np.float32)
 
 
 def make_query(image_path, meta, tad, scratch=None, keep=None):
     """Run M1-M5 and the 256 px step on one image.
 
-    meta: parsed row (io.parse_row); never reads *_gtruth. keep: optional dict filled with intermediates.
+    meta: parsed row (io.parse_row); *_gtruth is never read. keep: optional dict filled with intermediate results.
 
     Returns `query` (256 x 256 float32 [0, 1]), `valid`, `offset_n_m`/`offset_e_m` (image centre minus
     drone, metres; subtract from a matched centre to get the UAV), `img_up_bearing_deg`, `footprint_m`,
@@ -175,18 +178,18 @@ def make_query(image_path, meta, tad, scratch=None, keep=None):
     t0 = time.perf_counter()
     tmp = tempfile.mkdtemp(prefix="uavq_", dir=scratch or config.SCRATCH)
     try:
-        # M1: lens model from this row's intrinsics
+        # M1: lens model from this row's intrinsics.
         calib, _ = P.calib.calib_from_row(meta)
         calib_path = os.path.join(tmp, "calib.json")
         with open(calib_path, "w") as fh:
             json.dump(calib, fh)
-        # M2
+        # M2: tilt and tilt direction from the attitude.
         R_nc = P.tilt.cam_to_ned(float(meta["yaw"]), float(meta["pitch"]), float(meta["roll"]))
         tilt, tilt_dir, n_c = P.tilt.tilt_from_attitude(R_nc)
-        # M3
+        # M3: nadir.py ortho tile.
         ns = P.nadir.run_nadir(image_path, os.path.join(tmp, "tile.png"), calib_path, tilt, tilt_dir)
         t_nadir = time.perf_counter()
-        # M4
+        # M4: offset from the tile centre to the drone.
         g = P.offset.TileGeometry(ns, R_nc, n_c, float(meta["alt"]))
         if g.axis_err_deg > 0.01:
             raise RuntimeError(f"nadir.py rotation misses straight down by {g.axis_err_deg:.3f} deg")
@@ -197,7 +200,7 @@ def make_query(image_path, meta, tad, scratch=None, keep=None):
     tile, valid = ns["tile"], ns["valid"]
     if valid.mean() < 0.05:
         raise RuntimeError(f"nadir tile is {valid.mean():.0%} valid")
-    # M5
+    # M5: rescale to TARGET_GSD_M.
     img, mask, up_passes = P.rescale.rescale(tile, valid, g.gsd / TARGET_GSD_M, "tad", tad)
     t_m5 = time.perf_counter()
     q, qmask, info = to_samf_px(img, mask, tad)
@@ -215,7 +218,7 @@ def make_query(image_path, meta, tad, scratch=None, keep=None):
 
 
 def main(argv=None):
-    """Debug run on a folder of images: writes each stage and the embedding.
+    """Debug run on a folder of images: write each stage's image and the embedding.
 
         cd code && python3 -m low_alt.uav_query --images <dir> --meta <metadata.csv> --out <dir>
     """

@@ -1,4 +1,4 @@
-# Ideaforge_HP preprocessing pipeline (one entry point)
+# Preprocessing pipeline (one entry point)
 
 ```
 altitude <  500 m :  sensor fix -> Restormer -> MaDCoW -> DEM
@@ -55,3 +55,13 @@ metadata_d1_example.csv       metadata format example
   warper built once); DEM ~80 ms; Wallis ~3 ms. On a GPU the Restormer step is much faster.
 * Not tested on real frames or with a real DEM tile. Before the final run, run the 500 d1 frames and check the
   score against the earlier altitude-switched run (0.7266).
+* Not tested on real frames or with a real DEM tile. Before the final run, run the 500 d1 frames and check the
+  score against the earlier altitude-switched run (0.7266).
+
+## CLAHE (added, ON by default)
+low_alt 3.0.0 (final order): Wallis is part of the MaDCoW step and CLAHE runs last, on the Wallis output: low branch Restormer -> MaDCoW + Wallis
+-> CLAHE, high branch MaDCoW + Wallis -> Restormer -> CLAHE (PATCHES.md). Originally CLAHE ran on the frame AFTER denoising (Restormer) and MaDCoW, in both altitude branches, and is remapped to ortho
+in the same single DEM/ortho step. Output: `ortho_clahe/` (next to `ortho/` and `ortho_wallis/`, which are unchanged).
+`--no-clahe` turns it off; `--clahe-clip` (2.0) and `--clahe-blend` (1.0) tune it.
+Measured on 3 d1 frames it strongly raises contrast/gradient and also amplifies residual noise (most at high altitude),
+so A/B it with the matcher. `tirpp/enhance.py::clahe` no longer needs `denoise.fill_invalid`.

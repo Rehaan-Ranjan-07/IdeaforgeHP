@@ -1,16 +1,17 @@
-"""Low-altitude pipeline for altitude_router.py: thin adapter over low_alt.locate.Localizer.
+"""Adapter between altitude_router.py and the low-altitude pipeline (low_alt.locate.Localizer).
 
-The router calls load() once before READY, then localize_one(image_path, meta, state) per row, which returns
-(lat, lon, confidence) or None (no_match). Folders: low_alt/config.py (GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR,
-GEOLOC_PREPROCESS_DIR override the /data paths).
+The router calls load() once before READY, then localize_one(image_path, meta, state) for each row; it returns
+(lat, lon, confidence), or None for no_match. Folders are set in low_alt/config.py (GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR
+and GEOLOC_PREPROCESS_DIR override the /data paths).
 
-- Nothing heavy is imported at module import (torch, cv2, low_alt.locate load inside load()), so READY is reached even
-  if a dependency is missing.
-- A start-up failure is logged to stderr and turns this pipeline into no_match for every frame (state None).
-- Stdout prints from the pipeline or its libraries go to stderr while it runs, so stdout carries only READY / RESULT lines.
-- Shares a process with high_alt: Localizer.load() sets env keys only low_alt reads and puts vendored folders on
-  sys.path; high_alt imports only absolute `high_alt.*` names and reads none of those variables. No global torch
-  thread, cuDNN or grad setting is changed (GEOLOC_TAD=off).
+- Nothing heavy is imported at module import time (torch, cv2 and low_alt.locate are loaded inside load()), so READY
+  is reached even if a dependency is missing.
+- A start-up failure is logged to stderr and makes this pipeline answer no_match for every frame (state None).
+- Output printed to stdout by the pipeline or its libraries is redirected to stderr, so stdout carries only READY and
+  RESULT lines.
+- The process is shared with high_alt: Localizer.load() sets environment variables that only low_alt reads and puts
+  vendored folders on sys.path; high_alt imports only absolute `high_alt.*` names and reads none of those variables.
+  No global torch thread, cuDNN or grad setting is changed (GEOLOC_TAD=off).
 """
 import contextlib
 import sys
@@ -25,6 +26,7 @@ def _log(msg):
 
 
 def load():
+    """Load the Localizer; return it, or None (logged) if start-up fails."""
     try:
         with contextlib.redirect_stdout(sys.stderr):
             import low_alt
@@ -38,7 +40,8 @@ def load():
 
 
 def _parse_row(meta):
-    """low_alt.io.parse_row conversions: numeric columns to float (blank/unparseable -> None); missing required raises."""
+    """Apply low_alt.io.parse_row's conversions: numeric columns become float (blank or unparseable values become None);
+    a missing required column raises ValueError."""
     from low_alt import io
     meta = dict(meta)
     for key in io.NUMERIC:
@@ -54,6 +57,7 @@ def _parse_row(meta):
 
 
 def localize_one(image_path, meta, state):
+    """Return (lat, lon, confidence) for one frame, or None for no_match, and log a one-line summary to stderr."""
     if state is None:
         return None
     t0 = time.monotonic()

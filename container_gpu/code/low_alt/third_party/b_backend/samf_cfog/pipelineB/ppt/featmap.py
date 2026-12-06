@@ -1,7 +1,7 @@
 """Precomputed coarse map features ("feature map") for the whole-area (5 km) search.
 
 The coarse search compares edge directions (CFOG, 9 channels) of the photo and the map on a ~2 m grid. The best
-fingerprint ("pooled": CFOG at 1 m, averaged into 2 m cells, ppt/area.py) costs ~10 s per frame on the laptop if the
+fingerprint ("pooled": CFOG at 1 m, averaged into 2 m cells, ppt/area.py) costs ~10 s per frame on a CPU-only host if the
 map part is computed live (reading the map at full detail + CFOG on 100 Mpx) - far too slow for the Jetson. But the
 map does not change between photos (the PS gives it 24-48 h before the test), so its features are computed ONCE here
 and stored as a 9-band uint8 GeoTIFF in the map's own grid. Per photo, the search window is then cut out with the

@@ -3,6 +3,139 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 10.1.0 (2026-12-06): map files with the same name in different sub-folders get their own artefacts
+
+`map_prep` 8.1.0, `runner` 7.4.1 (`serve` 7.3.1); `high_alt` 10.0.0 -> 10.1.0. **Answers unchanged** for a flat map folder (the file names
+of every artefact are the same as before, so an existing `/data/preprocess` stays valid: no FORMAT_VERSION / CACHE_VERSION change).
+A map delivered as one folder per scene, each holding `BAND.tif` (Pokhran: 7 folders), was refused by `prepare.run` ("two maps would share
+the cache / base-copy name 'BAND.base'"), so `code/preprocess` failed for high_alt, serve did not load it and every frame >= 750 m answered
+no_match. Such a map now prepares and loads.
+- `map_prep/prepare.py`: `artefact_name(rel)` names a map's artefacts from its path relative to the map folder: the stem for a file at the
+  top (the old name), else sub-folders and stem joined by `__` (`268234931/BAND.tif` -> `maps/268234931__BAND.base.tif`, cache
+  `268234931__BAND.base.x2.tif` ...). `cache_name(rel, base_copy)` gives each map's cache name; `run()` names base copies and caches with
+  it, `load_manifest()` returns the same names for serve (`cache_names`, from the manifest's `source` of each map). Scene order unchanged.
+  Only a collision the names cannot separate is still refused (for example `a__BAND.tif` beside `a/BAND.tif`, or `x.tif` beside `x.tiff`).
+- `map_prep/cache.py`: `set_cache_root(root, names=None)`: `paths_for` uses the name given for a map file, else its stem as before.
+- `runner/serve.py` and `prepare.ensure_prepared`: the cache root is set with the manifest's `cache_names`, so serve looks the cache up
+  under the names the preprocessing wrote.
+- Tests: `tests/high_alt/test_map_names.py` (nested `<scene>/BAND.tif` layout at 0.28 m (base copy) and 0.56 m (as is): prepares,
+  `ensure_prepared(verify=True, check_hashes=True)` accepts it, each scene's base copy and x2 copy hold its own pixels; a flat folder keeps
+  the 8.0.0 file names; a real collision is still refused). Full `tests/high_alt` on CPU (x86 docker `geoloc-dev:cpu`, Python 3.10,
+  numpy 1.26.4, rasterio 1.4.4): 169 passed, 7 skipped (CUDA / optional packages), 1 xfailed; unmodified main: 165 passed, same skips.
+  Not run on the Jetson or on a real nested map.
+
+## 10.0.0 (2026-12-06): Wallis inside the MaDCoW step, CLAHE last (final order, as low_alt 3.0.0)
+
+MAJOR: answers change on purpose. Replaces 9.0.0's CLAHE -> Wallis; includes 9.1.0 below. Final order (user decision, 6 Dec), the same in low_alt 3.0.0:
+alt < 500 m: sensor fix -> Restormer -> MaDCoW + Wallis -> CLAHE; alt >= 500 m: sensor fix -> MaDCoW + Wallis -> Restormer -> CLAHE.
+`HIGH_ALT_CONTRAST=wallis` drops CLAHE (Wallis stays with MaDCoW). Tests: `tests/high_alt/test_clahe.py` (call order in both altitude orders with the
+repo Restormer weights). Not re-scored; the 9.0.0 measurements below are for the old order. Confidence calibration still to be re-checked under CLAHE.
+
+## 9.1.0 (2026-12-06): map cache x2..x16, coarse map features per frame, 30 s frame limit
+
+`map_prep` 8.0.0, `runner` 7.4.0; `high_alt` 9.0.0 -> 9.1.0 (on top of 9.0.0's CLAHE -> Wallis chain, untouched). **Answers change** (different map windows and coarse features); high_alt was not re-scored on a dev set when this entry was written.
+- `map_prep/cache.py`: `LEVELS = (2, 4, 8, 10, 12, 14, 16)`, `CACHE_VERSION = 2` (code_v11_prepalt_maplevels' cache; x10..x16 = 5.6..9.0 m at 0.56 m, for
+  windows of flights up to 3000 m). The build strip is the lcm of the levels (1680 rows), not the largest level, so every strip holds whole cells of every level.
+  `map_prep.FORMAT_VERSION` 2 -> 3: a /data/preprocess made by 7.x (x2/x4/x8) is refused at serve start ("run code/preprocess"); rerun `code/preprocess`.
+- `runner/serve.py`: `coarse_precomputed` is **False** by default again, so the coarse search computes the map features per frame (reads the +-5 km window,
+  `cfog_torch`). `coarse_feat/` is neither loaded nor required (preprocess already builds it only with `build_coarse=True`, default False).
+  `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}'` brings back 7.2.0's behaviour for a dev run.
+- `runner/serve.py`: `frame_time_limit_s` 25.0 -> 30.0 (the protocol's limit per row; the Locator checks it between stages, so a frame can still end later than 30 s).
+  `Locator`'s own default stays 25.0.
+
+## 9.0.0 (2026-12-06): CLAHE is its own step before Wallis (Wallis runs again), CLAHE still ON by default
+
+MAJOR: answers change on purpose for every frame (the versioning rule in `high_alt/__init__.py`). `image_proc` 9.0.0; `high_alt` 8.1.0 -> 9.0.0.
+Corrects image_proc 8.1.0 below, where CLAHE REPLACED Wallis: CLAHE and Wallis are different steps and both belong in the chain.
+
+- `image_proc.Preprocessor`: after Restormer + MaDCoW the frame goes through CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0, mask-aware; unchanged call from 8.1.0)
+  and THEN the adaptive Wallis, which now always runs. alt < 500 m: sensor fix -> Restormer -> MaDCoW -> CLAHE -> Wallis; alt >= 500 m: sensor fix -> MaDCoW ->
+  Restormer -> CLAHE -> Wallis; then the same map back onto the raw grid (DIS fallback of 8.1.0 untouched).
+- Switch unchanged: `HIGH_ALT_CONTRAST=clahe` (default) = CLAHE then Wallis; `HIGH_ALT_CONTRAST=wallis` = Wallis only (8.0.0's contrast step; the code path of 8.1.0's `wallis` setting, unchanged).
+  Nothing in serve, `enhance.py`, `map_recover.py` or low_alt changes.
+- Tests: `tests/high_alt/test_clahe.py` (6 cases: the default, the order CLAHE -> Wallis and Wallis alone with the switch, `clahe(valid)`, the frame changes but not the
+  valid area, both altitude orders with the repo Restormer weights).
+- Checks: full `tests/high_alt` on CPU (x86, Python 3.14, numpy 2.4.6, torch 2.14; not the target stack): see the numbers in the commit message; the 6 failing
+  `test_madcow_np.py` bit-exact-vs-torch tests fail the same way on unmodified main on this machine (platform numerics, unrelated).
+- Measured (x86, RTX 5060, the `final_highalt` v4 package: same chain without the DIS fallback; NOT the Jetson, NOT through serve): 36 dev_pokhran frames (6 random per altitude band,
+  seed 0, run_tile.sh's whole-area settings, which serve mirrors): score 0.767 with CLAHE then Wallis, 0.744 with CLAHE replacing Wallis (the 8.1.0 chain), 0.742 with Wallis only;
+  against Wallis only: 3 frames closer (6 -> 10 points, 286 / 913 / 1136 m), 1 farther (2007 m, 6 -> 3), the one wrong answer (2016 m) wrong in all three, no refusal changes,
+  latency 2.16 s vs 2.20 s mean. **36 frames show the step runs at every altitude and the direction is not bad; they do not show CLAHE is better.** NOT measured: the full 500 Pokhran
+  frames, other datasets, the Jetson, serve end to end.
+- Risks: answers move on every frame; the confidence calibration (`CONFIDENCE.md`) was audited with Wallis only (the tile consensus can shift under CLAHE): re-check it on a CLAHE run.
+  Roll back with `HIGH_ALT_CONTRAST=wallis` (no code change).
+
+## image_proc 8.1.0 (2026-12-06): CLAHE at all altitudes; DIS fallback for a missing MaDCoW map
+
+- After Restormer + MaDCoW the contrast step is now CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0, as low_alt's finalised preprocessing) instead of
+  the adaptive Wallis, so CLAHE is on at every altitude. `HIGH_ALT_CONTRAST=wallis` restores 8.0.0. `tirpp/enhance.clahe(valid=...)` fills outside
+  the mask with the nearest valid value (final_prep's version) instead of raising. Same valid area as Wallis on Dahisar frames, ~1.6-2x the std.
+  **Answers change** (different pixel values); high_alt was not re-scored with CLAHE.
+- `image_proc/map_recover.py` (= low_alt's `final_prep/map_recover.py`): if MaDCoW's warp map is missing or unusable it is recovered with DIS
+  optical flow (`newprep/nadir.py`); NCC < 0.5 refuses the frame. Median error ~0.2 px on 11 Dahisar frames, the one failure was refused.
+
+## 8.1.0 (2026-12-06): final_highalt v2 confidence score, OFF by default
+
+Source: `surefinal_highalt.zip` (`final_highalt` v2, 6 Dec). Compared file by file with the `final_highalt` package reviewed below: the only
+changes are the confidence score (`ppt/search/confidence.py`, `tests/test_confidence.py`, `tools/confidence_audit.py`, `CONFIDENCE.md`, the
+`confidence` column in `scripts/run_frame.py` and a calibration section in `scripts/evaluate.py`). Search, matching, map, photo and preprocessing
+code are byte-identical to the previous package, so nothing else moves.
+
+- `runner/confidence.py`: the source module, only the two path mentions in its docstring changed. `of_values(tile_cons, answer_rank)` =
+  clip(tile_cons, 0.02, 0.99), at most 0.5 for an answer from coarse rank 2..topk (cand_fallback, on in serve's SETTINGS since the entry below); P(answer within 2 PS
+  sigma). Calibration and its limits: `high_alt/CONFIDENCE.md` (the package's CONFIDENCE.md).
+- `runner/serve.py` 7.3.0: setting `confidence`, **False by default**; `HIGH_ALT_CONF=1` turns it on (0 forces it off, anything else raises at
+  load). Off: the RESULT confidence is 7.2.0's (tile_cons clipped to [0, 1]). On: `confidence.of_values`. `load()` logs which one is used.
+  Answers and refusals never change: the number only follows `match` and the harness does not score it.
+- Not ported: `scripts/run_frame.py` / `scripts/evaluate.py` changes and `tools/confidence_audit.py` (serve replaces run_frame.py here and
+  evaluate.py was never ported; the audit imports evaluate.py). Re-run the audit from the package on new labelled runs.
+- Checks: `tests/high_alt/test_confidence.py` (the package's 7 tests, all pass; plus default off, `HIGH_ALT_CONF`, off = 7.2.0's value,
+  on = `of_values`); full `tests/high_alt` on CPU.
+
+## Unreleased (2026-12-06): cand_fallback on in serve
+
+`runner/serve.py` SETTINGS `fast` is now `"all,-prefetch,cand_fallback"` (was `"all,-prefetch"`). When the tile vote refuses coarse rank 1,
+ranks 2..topk (topk 4) get the same chain in coarse order and the first that passes is answered (`decided_by=fallback_rank<k>`), with the
+existing bars `fallback_thr` None (= the 5/9 tile bar), `fallback_min_score` 0.10. Frames that rank 1 answers are unchanged; previously
+refused frames may now get an answer and take longer (still inside `frame_time_limit_s` 25 s: the fallback loop does not start once the
+frame is late or timed out). `fallback_quick_vote` stays off. Not yet re-run on the Jetson dev sets. Checks: `tests/high_alt/test_cache_fallback.py`.
+
+## Unreleased (2026-12-06): serve never builds the map artefacts
+
+`map_prep.prepare.ensure_prepared` (serve start-up) uses `/data/preprocess` only (end-term guidelines 1.1 / 1.3: the containers load
+what `code/preprocess` wrote): a manifest of this FORMAT_VERSION for exactly the current maps, every map copy and the cache folder, then
+`cache.verify`. Missing or not matching -> RuntimeError ("Serve does not build them: run code/preprocess"), nothing written; `pipeline_high`
+answers no_match for every high-altitude frame. Before, it rebuilt the map into `/tmp` at start-up. `GEOLOC_PREP_AT_SERVE=1` (local tests
+only) restores that fallback. The precomputed coarse features stay optional. Checks: `tests/high_alt/test_serve_assets.py` (4).
+
+## Unreleased (2026-12-06): neuron-pruned Restormer is the default checkpoint; the loader takes the original or a pruned file
+
+`models/high_alt/weights/restormer_thermal_merged.pth` is now the pruned model (same file name, so no path changes): 3,105 of 19,896 GDFN hidden
+neurons removed (35 of the 44 blocks get a narrower feed-forward layer; all blocks are kept), repaired block by block against the unpruned
+model's output. Parameters 26.1 M -> 23.0 M, 193.4 -> 183.7 GMACs at 256x320 (5.0 % fewer). Answers are NOT bit-identical to 8.0.0: on 300 held-out
+frames the pruned output is 61.1 dB PSNR (p5 54.8, min 49.4) from the unpruned output; geolocation answers were not re-run. Speed: about 3 % faster
+on a data-centre GPU at 256x320 (fp32 334 -> 324 ms, fp16 192 -> 187 ms); not measured on the Jetson. No version number is bumped here.
+SHA-256 of the file `3ae8c1d16c9a1230700fd13d46db67c8cc927b1fb8be06cffaaca74233d15f0d` (unpruned original `9ce6941ddf3208d21709c07dc0ab65a3c25d61044828df061e8af4256c2894dd`).
+
+Loader (`image_proc/restormer_arch.py`, same edit in the two `low_alt/third_party` copies): `Restormer(..., hid=None)` takes an optional
+per-block GDFN hidden width (`{"stage.i": width}`), `hid=None` is the original shape. `load_restormer(path, weights_only=False)` loads strictly;
+the widths of a pruned model come from `ck["hid"]` inside the .pth (this file), else `"hid"` in `<ckpt>.json` beside it, else the original model.
+`slice_state_dict(sd, keep)` cuts kept neurons out of a state dict. `ThermalPrep` in `image_proc`, `final_prep` and `newprep` loads through it;
+`low_alt/prep_v2.py` also links the `.json` beside a checkpoint. Checked: the unpruned weights give bit-identical output with the old and the
+new code; `tests/high_alt/test_restormer_pruned.py` (all three copies); `tests/high_alt/test_preprocess.py` passes with the pruned file.
+`low_alt` reads its own copy (`models/low_alt/thermal/restormer_thermal_merged.pth`, not in the repo): deploy the same file there.
+
+## Unreleased (2026-12-06): final_highalt reviewed, no pipeline change; map_preprocessing tool added
+
+`final_highalt` (the final high-alt package) differs from `code_v9_prepalt` only in its preprocessing wrapper; the search, matching,
+map and photo code and the tests are byte-identical to what 8.0.0 ported. Nothing in `code/` changes:
+- Its per-calibration MaDCoW warper reuse saves nothing here: `madcow_np` (always used) already shares the per-camera geometry
+  through `_GeomCache` (7.1.0); measured ~0 ms per frame (x86). Only `HIGH_ALT_MADCOW=torch` would gain (~54 ms).
+- Not ported either: the optional `clahe` step (no measurements), `torch.load(weights_only=False)` (not needed; loosens loading),
+  the `out[~mask] = 0` after Wallis (a no-op: `adaptive_wallis` already zeroes outside the mask).
+- `final_highalt/map_preprocessing_v11` is in `container_jetson/tools/map_preprocessing/` (DEM download into `models/dem`, map
+  cache through this pipeline's `map_prep.cache`, version 1); see its README. Not part of `code/`.
+
 ## 8.0.0 (2026-12-05): altitude-switched preprocessing order (code_v9_prepalt), on by default
 
 MAJOR: answers change on purpose for every frame with `alt >= 500 m` (the versioning rule in `high_alt/__init__.py`). Below 500 m, or

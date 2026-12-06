@@ -1,7 +1,7 @@
-"""Geographic helpers: local North/East metres <-> lat/lon / map CRS, and map sampling.
+"""Convert between local north/east metres, lat/lon and the map CRS, and sample map windows.
 
-LocalFrame is a tangent frame at a point: (N, E) metres along TRUE north/east. Projected map grids (e.g. UTM) are
-rotated from true north by the grid convergence (~1.3 deg at the Zenodo site) and slightly scaled; LocalFrame handles
+LocalFrame is a tangent frame at a point: (N, E) metres along true north and east. Projected map grids (for example UTM)
+are rotated from true north by the grid convergence (~1.3 deg at the Zenodo site) and slightly scaled; LocalFrame handles
 both with a local linear map.
 """
 from __future__ import annotations
@@ -17,17 +17,19 @@ GEOD = Geod(ellps="WGS84")
 
 
 def utm_epsg(lat: float, lon: float) -> int:
+    """Return the EPSG code of the WGS84 UTM zone that contains (lat, lon)."""
     zone = int((lon + 180) // 6) + 1
     return (32600 if lat >= 0 else 32700) + zone
 
 
 def geodesic_m(lat1, lon1, lat2, lon2):
+    """Return the WGS84 geodesic distance (m) between two points."""
     _, _, d = GEOD.inv(lon1, lat1, lon2, lat2)
     return d
 
 
 def pixel_size_m(ds) -> float:
-    """Ground size of one raster pixel in metres.
+    """Return the ground size of one raster pixel in metres.
 
     Projected CRS: abs(transform.a) times the unit's size in metres. Geographic CRS (degrees): the larger of the geodesic
     pixel step along x and y at the raster centre, so the `res x 1.25 <= gsd` rule never reads coarser than the window's pixel.
@@ -54,7 +56,7 @@ class LocalFrame:
         self.xy0 = np.array(self.fwd.transform(self.lon0, self.lat0))
         d = 10.0
         cols = []
-        for az in (0.0, 90.0):  # 10 m true north, then 10 m true east
+        for az in (0.0, 90.0):  # 10 m to true north, then 10 m to true east
             lon, lat, _ = GEOD.fwd(self.lon0, self.lat0, az, d)
             cols.append((np.array(self.fwd.transform(lon, lat)) - self.xy0) / d)
         self.J = np.column_stack(cols)  # [x; y] = J @ [N; E]
@@ -62,7 +64,7 @@ class LocalFrame:
 
     @property
     def convergence_deg(self) -> float:
-        """Angle from grid north to true north (clockwise positive)."""
+        """Return the angle from grid north to true north in degrees (clockwise positive)."""
         return float(np.degrees(np.arctan2(self.J[0, 0], self.J[1, 0])))
 
     def ne_to_xy(self, ne) -> np.ndarray:
@@ -84,7 +86,7 @@ class LocalFrame:
 
 
 class MosaicRaster:
-    """Several same-CRS map files as one seamless map; where files overlap, the first wins."""
+    """Present several map files with the same CRS as one seamless map; where files overlap, the first one wins."""
 
     def __init__(self, paths, bands=None, cache_levels=None):
         self.parts = [OrthoRaster(p, bands, (cache_levels or {}).get(str(p))) for p in paths]
@@ -98,7 +100,7 @@ class MosaicRaster:
         return "\n".join(p.describe() for p in self.parts)
 
     def level_usage(self, reset: bool = True) -> dict:
-        """Windows read per map level since the last reset, e.g. {"0.56": n, "4.48": m}."""
+        """Return the number of windows read per map level since the last reset, for example {"0.56": n, "4.48": m}."""
         out = {}
         for p in self.parts:
             for k, v in p.level_usage(reset).items():
@@ -133,9 +135,12 @@ class MosaicRaster:
 
 
 def visible_bands(ds, verbose: bool = True) -> list[int]:
-    """Bands to turn into gray: all if 1-3, else R/G/B by colour labels, else bands 1-3 (dev Airbus order: R, G, B, NIR,
-    red edge, deep blue). True-colour gray matched heat frames far better than NIR on the dev set (0.648 vs 0.449), so a
-    central sample is checked and a band correlating < 0.8 with the others (NIR / red edge) warns loudly."""
+    """Return the bands to convert to greyscale: all if 1-3, else R/G/B by colour labels, else bands 1-3.
+
+    Bands 1-3 follow the development Airbus order (R, G, B, NIR, red edge, deep blue). True-colour greyscale matched
+    thermal frames far better than NIR on the development set (0.648 vs 0.449), so a central sample is checked and a band
+    that correlates < 0.8 with the others (NIR / red edge) triggers a warning.
+    """
     n = ds.count
     if n < 4:
         return list(range(1, n + 1))
@@ -162,21 +167,23 @@ def visible_bands(ds, verbose: bool = True) -> list[int]:
 
 
 class OrthoRaster:
-    """A georeferenced raster read with rasterio, area-averaged on the fly to the window's pixel size.
+    """Read a georeferenced raster with rasterio, area-averaged on the fly to the window's pixel size.
 
-    Overviews are switched off (OVERVIEW_LEVEL=NONE) so results do not depend on whether the file has them.
-    cache_levels: [(res, path), ...] verified pre-shrunk copies; a window reads from the coarsest with res x 1.25 <= its pixel."""
+    Overviews are switched off (OVERVIEW_LEVEL=NONE) so that results do not depend on whether the file has them.
+    cache_levels: [(res, path), ...] of verified pre-shrunk copies; a window is read from the coarsest copy with
+    res x 1.25 <= its pixel.
+    """
 
     BIG_WINDOW_PX = 4_000_000   # larger windows (whole-area search) use the clipped read + one affine warp
 
     def __init__(self, path, bands=None, cache_levels=None):
-        import rasterio  # lazy: core package does not need rasterio
+        import rasterio  # lazy import: the core package does not need rasterio
         self.ds = rasterio.open(path, OVERVIEW_LEVEL="NONE")
         self.crs = self.ds.crs
         self.bands = bands or (visible_bands(self.ds) if self.ds.count >= 4 else list(range(1, self.ds.count + 1)))
         self.res = pixel_size_m(self.ds)
         self.nodata = self.ds.nodata
-        # coarse to fine: [(res, dataset)]; the copies have the map's bands, CRS and (scaled) transform
+        # Coarse to fine: [(res, dataset)]; the copies have the map's bands, CRS and (scaled) transform.
         self.levels = [(float(r), rasterio.open(p, OVERVIEW_LEVEL="NONE")) for r, p in sorted(cache_levels or [], reverse=True)]
         self._usage = {}
 
@@ -187,7 +194,7 @@ class OrthoRaster:
         return out
 
     def _pick(self, gsd: float):
-        """(dataset, res): the coarsest cached copy with res x 1.25 <= gsd."""
+        """Return (dataset, res) of the coarsest cached copy with res x 1.25 <= gsd, else the full-resolution map."""
         for r, d in self.levels:
             if r * 1.25 <= gsd:
                 return d, r
@@ -199,7 +206,7 @@ class OrthoRaster:
                 f"res {d.res}, bounds {tuple(round(b, 2) for b in d.bounds)}, overviews {d.overviews(1)}")
 
     def read_overview(self, max_px: int = 3000):
-        """Whole raster downsampled to a long side of ~max_px; returns (img, affine)."""
+        """Return (img, affine) of the whole raster downsampled to a long side of ~max_px."""
         from rasterio.enums import Resampling
         s = max(self.ds.width, self.ds.height) / max_px
         w, h = int(self.ds.width / s), int(self.ds.height / s)
@@ -208,7 +215,7 @@ class OrthoRaster:
         return np.moveaxis(img, 0, -1).squeeze(), tr
 
     def sample_window(self, frame: LocalFrame, window: Window, gray: bool = True, block: int = 1024):
-        """Resample onto a north-up local window (origin = frame origin); returns (img, valid).
+        """Resample the map onto a north-up local window (origin = frame origin) and return (img, valid).
 
         The read is area-decimated first to avoid aliasing. Window pixel -> (N, E) -> map -> raster (col, row) is affine
         end to end, so maps are built from 3 points one row block at a time (no full-size coordinate grids).
@@ -228,14 +235,14 @@ class OrthoRaster:
         ca, cx, cy = c3[0], c3[1] - c3[0], c3[2] - c3[0]
         ra, rx, ry = r3[0], r3[1] - r3[0], r3[2] - r3[0]
         kx, ky = np.array([0, W - 1, 0, W - 1], float), np.array([0, 0, H - 1, H - 1], float)
-        cols_c, rows_c = ca + cx * kx + cy * ky, ra + rx * kx + ry * ky   # extremes are at the corners
+        cols_c, rows_c = ca + cx * kx + cy * ky, ra + rx * kx + ry * ky   # affine map: the extremes are at the corners
         c0, c1 = int(np.floor(cols_c.min())) - 2, int(np.ceil(cols_c.max())) + 3
         r0, r1 = int(np.floor(rows_c.min())) - 2, int(np.ceil(rows_c.max())) + 3
         dec = max(1, int(window.gsd / res / 1.25))
         out_w, out_h = max(1, (c1 - c0) // dec), max(1, (r1 - r0) // dec)
         if W * H > self.BIG_WINDOW_PX:
-            # big window: read only the part inside the raster (no slow boundless read), keeping the decimation
-            # cells aligned with (c0, r0); the rest stays 0 (= what the boundless read fills in)
+            # Big window: read only the part inside the raster (no slow boundless read), keeping the decimation
+            # cells aligned with (c0, r0); the rest stays 0, which is what the boundless read fills in.
             def clip(a0, a1, n):
                 b0 = a0 if a0 >= 0 else a0 + ((-a0 + dec - 1) // dec) * dec
                 return b0, b0 + max(0, (min(a1, n) - b0) // dec) * dec
@@ -283,8 +290,10 @@ class OrthoRaster:
 
 
 def open_map(paths, cache: bool = False):
-    """Open one or more map files as one seamless map (multi-band images go to gray via visible_bands).
-    cache=True requires a hashed map cache per file, verified by SHA-256 (CacheError on mismatch)."""
+    """Open one or more map files as one seamless map (multi-band images become greyscale via visible_bands).
+
+    cache=True requires a hashed map cache per file, verified by SHA-256 (CacheError on mismatch).
+    """
     paths = [str(p) for p in ([paths] if isinstance(paths, (str, Path)) else paths)]
     levels = {}
     if cache:

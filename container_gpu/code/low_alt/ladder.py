@@ -1,31 +1,31 @@
-# low_alt 1.2.0 (2026-12-04). New module.
-"""Precomputed map ladder for the CFOG rerank: the map window of every candidate is cropped from a level built once in
-map preprocessing, instead of being read from the GeoTIFF pyramid (and, in "cfog" mode, instead of computing its CFOG).
+"""Precomputed map ladder for the CFOG rerank: candidate map windows are cropped from levels built once in preprocessing.
 
-Why: the CFOG step (3.2 s of 16.5 s per frame on the Jetson, 4 Dec 2026) reads up to ~400 map windows per frame through
-rasterio (deflate decode + average resampling) and computes their CFOG on the GPU. The windows are at the rerank's pixel
-size (2 x the frame's pixel for the main pass, T / 128 for the refine pass), centred on the candidates; only the pixel
-size and the centre depend on the frame. So the map is resampled once onto a LADDER of pixel sizes; a frame rounds its
-pixel size UP to the next ladder level (at most one step, +19 % at 4 steps per octave) and crops whole pixels.
+The windows are cropped instead of being read from the GeoTIFF pyramid (and, in "cfog" mode, instead of having their CFOG
+computed). Motivation: the CFOG step (3.2 s of 16.5 s per frame on the Jetson, 4 Dec 2026) reads up to ~400 map windows
+per frame through rasterio (deflate decode + average resampling) and computes their CFOG on the GPU. The windows are at
+the rerank's pixel size (2 x the frame's pixel for the main pass, T / 128 for the refine pass), centred on the candidates;
+only the pixel size and the centre depend on the frame. The map is therefore resampled once onto a ladder of pixel sizes;
+a frame rounds its pixel size up to the next ladder level (at most one step, +19 % at 4 steps per octave) and crops whole
+pixels.
 
-What is built (map preprocessing, low_alt/preprocess.py -> build(); everything under <preprocess>/low_alt/ladder/):
+What is built (preprocessing, low_alt/preprocess.py -> build(); everything under <preprocess>/low_alt/ladder/):
     manifest.json             levels, grid, stretch, sizes, settings, versions
     g<gsd>.grey.npy           (H, W) uint16: area mean of the map on the grid (cfog.compose_box, the same composition as
                               read_box: first scene with data wins, pyramid copy chosen with the run's `oversample`);
-                              0 = no data (a real 0 becomes 1, as the pyramid does)
+                              0 = no-data (a real 0 becomes 1, as in the pyramid)
     g<gsd>.cfog.npy           (H, W, 9) uint8, "cfog" levels only (pixel >= cfog_min_m): cfog_t of the whole level with
-                              ONE contrast stretch (1 / 99 % of the level) and ONE normaliser (median of the maxima of
-                              192 px windows) instead of per window; x 255
+                              one contrast stretch (1 / 99 % of the level) and one normaliser (median of the maxima of
+                              192 px windows) instead of one per window; x 255
 Sizes per 100 km2 of map (4 steps per octave): grey 1-32 m ~0.7 GB; cfog 2-32 m ~0.8 GB. Settings: low_alt/speed.json "ladder".
 
-Serve (cfog.Reranker, speed.json ladder.use or env GEOLOC_LOW_LADDER = off | grey | cfog; memory-mapped, so the
-ladder's disk size does not count against RAM: a frame pages in only the windows it crops):
+Serve (cfog.Reranker; speed.json ladder.use or GEOLOC_LOW_LADDER = off | grey | cfog; memory-mapped, so the
+ladder's size on disk does not count against RAM: a frame pages in only the windows it crops):
     grey   crop + the read_box stretch + cfog_t on the GPU, as before: only the map read is replaced. Differences from
            read_box: the pixel size is the ladder level (<= +19 %), the window lies on whole grid pixels (its true
            centre is used for the position, so no position bias), the area mean is taken on the grid.
     cfog   crop of the precomputed features straight into the NCC: no read, no map-side cfog_t. Also differs in the
            stretch / normaliser (whole level instead of per window) and the uint8 quantisation.
-Both change the CFOG peak / PSR a little, and those feed the frozen answer rule: check on the dev set before turning on.
+Both change the CFOG peak / PSR slightly, and those feed the frozen answer rule: check on the dev set before enabling.
 """
 import json
 import math
@@ -38,12 +38,12 @@ LADDER_VERSION = 1
 SUBDIR = "ladder"
 MANIFEST = "manifest.json"
 DEFAULTS = dict(use="off", build=["grey", "cfog"], min_m=1.0, max_m=32.0, steps_per_octave=4, cfog_min_m=2.0, tile=2048)
-CFOG_KW = dict(sigma=1.5, chan="soft", grad="sobel", osmooth=True)      # = cfog_t defaults, what the Reranker uses
-NORM_WIN = 192                                                          # window side for the normaliser (a rerank window)
+CFOG_KW = dict(sigma=1.5, chan="soft", grad="sobel", osmooth=True)      # = cfog_t defaults, as used by the Reranker.
+NORM_WIN = 192                                                          # Normaliser window side (a rerank window).
 
 
 def speed():
-    """low_alt/speed.json (1.2.0 speed settings, apart from the frozen constants.json); {} when missing."""
+    """Return low_alt/speed.json (1.2.0 speed settings, separate from the frozen constants.json); {} when missing."""
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "speed.json")
     if not os.path.isfile(p):
         return {}
@@ -52,7 +52,7 @@ def speed():
 
 
 def settings(constants=None):
-    """The ladder settings: DEFAULTS, updated by speed.json "ladder", updated by constants["ladder"] when given (tests)."""
+    """Return the ladder settings: DEFAULTS, updated by speed.json "ladder", then by constants["ladder"] when given (tests)."""
     out = dict(DEFAULTS)
     for src in (speed().get("ladder"), (constants or {}).get("ladder")):
         out.update({k: v for k, v in (src or {}).items() if not k.startswith("_")})
@@ -60,16 +60,18 @@ def settings(constants=None):
 
 
 def levels(cfg):
-    """Ladder pixel sizes (m): min_m x 2 ** (i / steps_per_octave) up to max_m."""
+    """Return the ladder pixel sizes (m): min_m x 2 ** (i / steps_per_octave) up to max_m."""
     n = int(math.floor(math.log2(cfg["max_m"] / cfg["min_m"]) * cfg["steps_per_octave"] + 1e-9)) + 1
     return [round(cfg["min_m"] * 2 ** (i / cfg["steps_per_octave"]), 4) for i in range(n)]
 
 
 def _name(g):
+    """Return the file stem of ladder level g."""
     return f"g{g:08.4f}"
 
 
 def _union(srcs):
+    """Return the union (left, bottom, right, top) of the scenes' bounds."""
     b = np.array([tuple(s.bounds) for s in srcs], float)
     return b[:, 0].min(), b[:, 1].min(), b[:, 2].max(), b[:, 3].max()
 
@@ -88,10 +90,10 @@ def build(srcs, out_dir, log=print, constants=None):
     os.makedirs(out_dir, exist_ok=True)
     man_path = os.path.join(out_dir, MANIFEST)
     if os.path.exists(man_path):
-        os.remove(man_path)                                 # a failed build leaves no manifest
+        os.remove(man_path)                                 # A failed build leaves no manifest.
     left, bottom, right, top = _union(srcs)
     tile = int(cfg["tile"])
-    pad = int(round(CFOG_KW["sigma"] * 8 + 1)) // 2 + 4    # Gaussian half-width + Sobel + margin (cfog_t's kernel rule)
+    pad = int(round(CFOG_KW["sigma"] * 8 + 1)) // 2 + 4    # Gaussian half-width + Sobel + margin (cfog_t's kernel rule).
     t_all = time.time()
     out = {}
     for g in levels(cfg):
@@ -106,7 +108,7 @@ def build(srcs, out_dir, log=print, constants=None):
                 e0, n1 = x0 + c0 * g, y0 - r0 * g
                 a, cov = C.compose_box(srcs, e0, n1 - h * g, e0 + w * g, n1, w, h, oversample)
                 v = np.clip(np.rint(a), 0, 65535).astype(np.uint16)
-                v[cov & (v == 0)] = 1                       # a real pixel never becomes no-data
+                v[cov & (v == 0)] = 1                       # A real pixel never becomes no-data.
                 v[~cov] = 0
                 grey[r0:r0 + h, c0:c0 + w] = v
         grey.flush()
@@ -132,7 +134,7 @@ def build(srcs, out_dir, log=print, constants=None):
 
 
 def _build_cfog(grey, path, tile, pad, dev):
-    """CFOG of a whole grey level with one stretch and one normaliser -> uint8 (H, W, 9) at `path`; returns its metadata."""
+    """Write the CFOG of a whole grey level (one stretch, one normaliser) as uint8 (H, W, 9) to `path`; return its metadata."""
     import torch
     from .cfog import N_ORI, cfog_t
     H, W = grey.shape
@@ -144,11 +146,11 @@ def _build_cfog(grey, path, tile, pad, dev):
 
     def stretched(a):
         g = np.clip((a.astype(np.float32) - lo) / d, 0, 1).astype(np.float32)
-        g[a == 0] = 0.0                                     # no data adds no gradients (as read_box)
+        g[a == 0] = 0.0                                     # No-data pixels add no gradients (as in read_box).
         return g
 
-    # normaliser: cfog_t divides by |F| + 1e-3 x (max of F over the window); one value for the level = the median of the
-    # maxima of rerank-sized windows spread over the map (windows with < 50 % data skipped)
+    # Normaliser: cfog_t divides by |F| + 1e-3 x (max of F over the window). One value per level: the median of the
+    # maxima of rerank-sized windows spread over the map (windows with < 50 % data are skipped).
     rng = np.random.default_rng(0)
     mx = []
     if H >= NORM_WIN and W >= NORM_WIN:
@@ -185,14 +187,15 @@ def _build_cfog(grey, path, tile, pad, dev):
 
 # ----------------------------------------------------------------------------------------------- serve
 class Ladder:
-    """The built levels, memory-mapped (read-only). snap() picks a level, crop() / crop_cfog() cut a candidate window."""
+    """The built levels, memory-mapped read-only. snap() picks a level; crop() and crop_cfog() cut a candidate window."""
 
     def __init__(self, folder, man, levels_):
-        self.folder, self.man, self.levels = folder, man, levels_       # {gsd: (meta, grey mmap, cfog mmap or None)}
+        self.folder, self.man, self.levels = folder, man, levels_       # {gsd: (meta, grey mmap, cfog mmap or None)}.
         self.steps = int(man["settings"]["steps_per_octave"])
 
     @classmethod
     def load(cls, folder, log=print):
+        """Open a built ladder; raise if it is missing or was built with another version or other CFOG settings."""
         p = os.path.join(folder, MANIFEST)
         if not os.path.isfile(p):
             raise FileNotFoundError(f"no map ladder at {p} (run code/preprocess)")
@@ -216,7 +219,7 @@ class Ladder:
         return out
 
     def snap(self, g, mode="grey"):
-        """Smallest level >= g (m) at most one ladder step coarser, that has `mode` ("grey" | "cfog"); else None."""
+        """Return the smallest level >= g (m), at most one step coarser, that has `mode` ("grey" | "cfog"); else None."""
         for x in sorted(self.levels):
             if x >= g * (1.0 - 1e-9):
                 if x > g * 2 ** (1.0 / self.steps) * (1.0 + 1e-9):
@@ -227,7 +230,7 @@ class Ladder:
         return None
 
     def _window(self, g, ce, cn, ww, hw):
-        """Grid origin (r0, c0) of the ww x hw window nearest to centre (ce, cn), and that window's true centre."""
+        """Return the grid origin (r0, c0) of the ww x hw window nearest to centre (ce, cn), and that window's true centre."""
         meta = self.levels[g][0]
         x0, y0 = float(meta["x0"]), float(meta["y0"])
         c0 = int(round((ce - x0) / g - 0.5 - (ww - 1) / 2.0))
@@ -236,7 +239,7 @@ class Ladder:
 
     @staticmethod
     def _cut(a, r0, c0, h, w):
-        """a[r0:r0+h, c0:c0+w] with zeros outside the array."""
+        """Return a[r0:r0+h, c0:c0+w], with zeros outside the array."""
         out = np.zeros((h, w) + a.shape[2:], a.dtype)
         ra, ca, rb, cb = max(0, r0), max(0, c0), min(a.shape[0], r0 + h), min(a.shape[1], c0 + w)
         if rb > ra and cb > ca:
@@ -244,8 +247,8 @@ class Ladder:
         return out
 
     def crop(self, g, ce, cn, ww, hw, min_cov=0.05):
-        """Grey window in [0, 1] exactly as read_box would stretch it, from level g: (grey, cov, centre_e, centre_n);
-        grey None below min_cov coverage."""
+        """Return a grey window in [0, 1] from level g, stretched exactly as read_box would: (grey, cov, centre_e, centre_n);
+        grey is None below min_cov coverage."""
         from .cfog import stretch_box
         r0, c0, ec, nc = self._window(g, ce, cn, ww, hw)
         raw = self._cut(self.levels[g][1], r0, c0, hw, ww)
@@ -254,8 +257,8 @@ class Ladder:
         return win, cov, ec, nc
 
     def crop_cfog(self, g, ce, cn, ww, hw, min_cov=0.05):
-        """Precomputed CFOG window (9, hw, ww) float32 from level g: (features, cov, centre_e, centre_n); None below
-        min_cov coverage."""
+        """Return a precomputed CFOG window (9, hw, ww) float32 from level g: (features, cov, centre_e, centre_n);
+        features is None below min_cov coverage."""
         r0, c0, ec, nc = self._window(g, ce, cn, ww, hw)
         cov = self._cut(self.levels[g][1], r0, c0, hw, ww) > 0
         if cov.mean() < min_cov:

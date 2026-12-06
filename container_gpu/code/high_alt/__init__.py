@@ -1,13 +1,14 @@
-"""High-altitude pipeline (frames at or above the altitude_router.py split), ported from code_v7_fast.
+"""High-altitude pipeline for frames at or above the altitude_router.py split, ported from code_v7_fast.
 
-Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10; pins in ../../Dockerfile and ../../requirements.txt.
-map_prep.FORMAT_VERSION is the on-disk format of /data/preprocess; serve refuses a mismatch.
+Target: Jetson Orin NX, JetPack 6.x / L4T R36.4, Python 3.10; version pins are in ../../Dockerfile and
+../../requirements.txt. map_prep.FORMAT_VERSION is the on-disk format of /data/preprocess; serve refuses a
+mismatch.
 """
-__version__ = "8.0.0"
+__version__ = "10.1.0"
 
 
 def versions():
-    """Pipeline and component versions, for start-up logs and the preprocess manifest."""
+    """Return the pipeline and component versions for the start-up log and the preprocessing manifest."""
     from high_alt import common, image_proc, map_prep, runner
     return {
         "high_alt": __version__,

@@ -1,7 +1,7 @@
 """SAMF-D1 embedder (DINOv2-B/14 + DSEM + MARM + NetVLAD, 8192-d, 252 px), a drop-in for geoloc.samf_embed.SamfEmbedder.
 
 Same interface as SamfEmbedder: `.dim`, `.queries(greys float [0,1])`, `.tiles(rgbs uint8)`, `.tiles01(greys float [0,1])`, `.net`.
-It is a REPLACEMENT for the paper's SAMF, not an addition: the D1 network code (E:\\p1_d1\\samf_dinov2, the package's SAMF-work) uses the
+It is a REPLACEMENT for the paper's SAMF, not an addition: the D1 network code (the samf_dinov2 package) uses the
 python package names `model` and `parser`, the same names as the Swin SAMF vendored in geoloc/third_party/samf, so both cannot be
 imported in one process.
 

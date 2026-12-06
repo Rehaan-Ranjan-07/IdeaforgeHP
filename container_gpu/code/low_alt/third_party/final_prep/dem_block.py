@@ -1,4 +1,4 @@
-"""DEM block - step 4 of the Ideaforge_HP preprocessing chain (after denoise -> lens undistortion -> resolution matching).
+"""DEM block - step 4 of the preprocessing chain (after denoise -> lens undistortion -> resolution matching).
 
 Sits next to the ppt/ folder (DEM/dem_block.py, DEM/ppt/...). Built on the ppt modules instead of re-implementing them:
     ppt.camera    Camera                          lens model / project()

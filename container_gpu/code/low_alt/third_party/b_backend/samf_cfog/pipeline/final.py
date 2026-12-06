@@ -32,7 +32,7 @@ HEADER = ["filename", "status", "lat", "lon", "confidence", "reason", "est_lat",
 
 
 def append(path, text):
-    """Open, write, close (+ fsync): Colab's Drive mount only reliably uploads closed files."""
+    """Open, write, close (+ fsync): a networked or synced filesystem only reliably uploads closed files."""
     with open(path, "a", newline="") as fh:
         fh.write(text)
         fh.flush()

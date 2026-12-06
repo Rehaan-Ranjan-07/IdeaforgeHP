@@ -1,5 +1,8 @@
-"""Pose refinement: camera position (N, E, height) and a small tilt correction that best explain matched
-photo pixel <-> map point pairs. The reported tilt is a soft prior so weak matches cannot drag the answer far."""
+"""Refine the camera pose: the position (N, E, height) and small tilt correction that best explain matched pairs.
+
+The pairs are photo pixel <-> map point matches. The reported tilt acts as a soft prior, so weak matches cannot pull
+the answer far.
+"""
 from __future__ import annotations
 
 import numpy as np
@@ -12,12 +15,14 @@ from high_alt.image_proc.photo.geometry import boresight
 def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: float,
                 ground_z=None, prior_deg: float = 3.0, prior_h_frac: float = 0.15,
                 f_scale_px: float = 2.0, min_points: int = int(__import__("os").environ.get("PPT_REFINE_MIN_BLOCKS", "18"))):
-    """Returns dict(ne, h, d_angles_deg, rms_px, n, ok), or None if too few points.
+    """Fit the pose to the matches; return dict(ne, h, d_angles_deg, rms_px, n, ok, ...), or None for too few points.
 
-    src_px     : (n, 2) pixels in the ORIGINAL (distorted) photo
+    The dict also holds the fixed-tilt results rms_fixed_px, ne_fixed and h_fixed.
+
+    src_px     : (n, 2) pixels in the original (distorted) photo
     ground_ne  : (n, 2) matched map points, metres in the map's local frame
     R_nc0      : camera->NED rotation from the reported attitude
-    pos0_ne    : starting guess for the camera position (e.g. the PPT answer)
+    pos0_ne    : starting guess for the camera position (for example the PPT answer)
     h0         : starting guess for the camera height above the ground at ground_z = 0
     ground_z   : (n,) ground heights (m, up) of the matched points relative to the same datum; default 0
     prior_deg  : how strongly the reported tilt is trusted (1 sigma, degrees)
@@ -28,7 +33,7 @@ def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: 
     if n < min_points:
         return None
     gz = np.zeros(n) if ground_z is None else np.asarray(ground_z, float)
-    scale_px = np.sqrt(n)  # keeps the prior comparable to the sum over all points
+    scale_px = np.sqrt(n)  # Keeps the prior comparable to the sum over all points
 
     def residuals(x):
         R = R_nc0 @ boresight(*x[:3])
@@ -43,13 +48,13 @@ def refine_pose(src_px, ground_ne, cam: Camera, R_nc0: np.ndarray, pos0_ne, h0: 
         r = fun[: 2 * n].reshape(-1, 2)
         return float(np.sqrt(np.median((r ** 2).sum(1))))
 
-    # 1) tilt fixed at the readings: position + height free
+    # Stage 1: tilt fixed at the readings; position and height free.
     def residuals_fixed(y):
         return residuals(np.r_[0.0, 0.0, 0.0, y])
 
     y0 = np.r_[pos0_ne[0], pos0_ne[1], h0]
     fix = least_squares(residuals_fixed, y0, loss="soft_l1", f_scale=f_scale_px, x_scale=np.r_[5.0, 5.0, 5.0])
-    # 2) tilt free, readings as soft prior
+    # Stage 2: tilt free, with the readings as a soft prior.
     x0 = np.r_[0.0, 0.0, 0.0, fix.x]
     sol = least_squares(residuals, x0, loss="soft_l1", f_scale=f_scale_px,
                         x_scale=np.r_[0.5, 0.5, 0.5, 5.0, 5.0, 5.0])

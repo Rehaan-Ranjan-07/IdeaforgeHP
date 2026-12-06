@@ -1,10 +1,10 @@
-"""Satellite map -> north-up tiles at several ground footprints -> 256 px -> SAMF.
+"""Cut the satellite map into north-up tiles at several footprints, resize them to 256 px and embed with SAMF.
 
 A UAV query covers 320 x (tile m/px) metres: ~160 m at 100 m altitude, ~4.8 km at 3000 m. A satellite
 tile must cover the same ground to look like the query, so the map is cut at a ladder of footprints and
 the query is compared with the level whose footprint is closest.
 
-Each tile goes to 256 px through uav_query.to_samf_px, the same function as the query: TAD x2 encoder
+Each tile is resized to 256 px by uav_query.to_samf_px, the same function as the query: TAD x2 encoder
 passes while the result stays >= 256 px, then area pooling to exactly 256. The map is ~0.28 m/px (the
 query's M5 scale), so tiles take the same passes. The TAD decoder is never needed: the smallest
 footprint is ~570 px.
@@ -22,7 +22,7 @@ arithmetic may still differ in the last bits between machines.
 Limits: rotated rasters are refused; tiles never cross map files, so ground near a seam is covered only
 at levels whose tiles fit inside one file.
 
-cv2, torch and rasterio are imported inside functions (low_alt/__init__.py).
+cv2, torch and rasterio are imported inside functions (see low_alt/__init__.py).
 """
 import hashlib
 import json
@@ -37,17 +37,17 @@ from . import camera, config
 OUT_SUBDIR = "samf_tiles"
 INDEX = "index.json"
 
-MIN_FOOTPRINT_M = 160.0      # 100 m altitude: 320 px x ~0.5 m/px
-MAX_FOOTPRINT_M = 5120.0     # 3000 m altitude: 320 px x ~15 m/px = 4.8 km
-LEVEL_RATIO = math.sqrt(2)   # neighbouring levels differ by x1.41 in footprint
-STRIDE_FRAC = 0.4            # tile step = 0.4 x the footprint: neighbours overlap 60%
-MIN_VALID = 0.5              # skip tiles that are more than half no-data
-BATCH = 64                   # tiles per SAMF batch
+MIN_FOOTPRINT_M = 160.0      # 100 m altitude: 320 px x ~0.5 m/px.
+MAX_FOOTPRINT_M = 5120.0     # 3000 m altitude: 320 px x ~15 m/px = 4.8 km.
+LEVEL_RATIO = math.sqrt(2)   # Neighbouring levels differ by a factor of 1.41 in footprint.
+STRIDE_FRAC = 0.4            # Tile step = 0.4 x the footprint: neighbours overlap by 60 %.
+MIN_VALID = 0.5              # Skip tiles that are more than half no-data.
+BATCH = 64                   # Tiles per SAMF batch.
 MAP_EXT = (".tif", ".tiff")
 
 
 def footprints():
-    """Tile footprints in metres: 160, 226, 320, ... 5120."""
+    """Return the tile footprints in metres: 160, 226, 320, ... 5120."""
     out, f = [], MIN_FOOTPRINT_M
     while f <= MAX_FOOTPRINT_M * 1.0001:
         out.append(round(f, 3))
@@ -56,7 +56,7 @@ def footprints():
 
 
 def map_files(map_dir):
-    """Sorted relative paths of every GeoTIFF under the map."""
+    """Return the sorted relative paths of every GeoTIFF under map_dir."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -67,10 +67,10 @@ def map_files(map_dir):
 
 
 def metres_per_pixel(src):
-    """(east, north) metres per pixel of an open rasterio dataset.
+    """Return (east, north) metres per pixel of an open rasterio dataset.
 
-    Geographic CRS is converted at the centre latitude on the scoring sphere (camera.metres_per_degree);
-    a projected CRS is taken to be in metres.
+    A geographic CRS is converted at the centre latitude on the scoring sphere (camera.metres_per_degree);
+    a projected CRS is assumed to be in metres.
     """
     t = src.transform
     if t.b != 0 or t.d != 0:
@@ -83,13 +83,13 @@ def metres_per_pixel(src):
 
 
 def grid(width, height, n_x, n_y, step_x, step_y):
-    """Top-left (row, col) of every tile that fits, row-major."""
+    """Return the top-left (row, col) of every tile that fits, in row-major order."""
     return [(r, c) for r in range(0, height - n_y + 1, step_y)
             for c in range(0, width - n_x + 1, step_x)]
 
 
 def centres_latlon(src, origins, n_x, n_y):
-    """WGS84 (lat, lon) of each tile centre."""
+    """Return the WGS84 (lat, lon) of each tile centre."""
     if not origins:
         return np.zeros((0, 2))
     t = src.transform
@@ -101,7 +101,8 @@ def centres_latlon(src, origins, n_x, n_y):
 
 
 def tile_to_samf_px(win, nodata, tad):
-    """Map window (uint16) -> (256 x 256 float32 [0, 1], valid_frac); (None, valid_frac) if mostly no-data."""
+    """Convert a map window (uint16) to (256 x 256 float32 [0, 1], valid_frac); (None, valid_frac) if mostly
+    no-data."""
     from . import uav_query
     valid = win != nodata if nodata is not None else win > 0
     frac = float(valid.mean())
@@ -112,6 +113,7 @@ def tile_to_samf_px(win, nodata, tad):
 
 
 def _sha16(path):
+    """Return the first 16 hex digits of a file's SHA-256."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
@@ -120,7 +122,7 @@ def _sha16(path):
 
 
 def build(map_dir=None, out_dir=None, models_dir=None, log=None):
-    """Tile, resize and embed the whole map; returns the index dict."""
+    """Tile, resize and embed the whole map; return the index dict."""
     import rasterio
     from rasterio.windows import Window
 
@@ -149,7 +151,7 @@ def build(map_dir=None, out_dir=None, models_dir=None, log=None):
     try:
         for k, foot in enumerate(index["footprints_m"]):
             t0 = time.time()
-            plan = []                      # (file index, src, origins, n_x, n_y)
+            plan = []                      # Entries: (file index, src, origins, n_x, n_y).
             for fi, src in enumerate(srcs):
                 mx, my = metres_per_pixel(src)
                 n_x, n_y = max(1, round(foot / mx)), max(1, round(foot / my))
@@ -159,15 +161,15 @@ def build(map_dir=None, out_dir=None, models_dir=None, log=None):
             total = sum(len(p[2]) for p in plan)
             name = f"L{k:02d}"
             emb_path = os.path.join(out, f"{name}_emb.npy")
-            if total:                      # written in place: the finest level is several GB
+            if total:                      # Written in place: the finest level is several GB.
                 emb = np.lib.format.open_memmap(emb_path, mode="w+", dtype=np.float16,
                                                 shape=(total, SamfEmbedder.dim))
-            else:                          # map smaller than one tile at this level
+            else:                          # Map smaller than one tile at this level.
                 emb = np.zeros((0, SamfEmbedder.dim), np.float16)
                 np.save(emb_path, emb)
             latlon, valid, file_ix = [], np.zeros(total, bool), np.zeros(total, np.int16)
 
-            i, pending = 0, []            # pending: (row in emb, 256 px tile)
+            i, pending = 0, []            # pending: (row in emb, 256 px tile).
 
             def flush():
                 if pending:
@@ -214,7 +216,7 @@ def build(map_dir=None, out_dir=None, models_dir=None, log=None):
 
 
 def load(preprocess_dir=None):
-    """Index and every level's arrays, memory-mapped read-only (/data/preprocess is read-only in serve)."""
+    """Return the index with every level's arrays memory-mapped (/data/preprocess is read-only in serve)."""
     d = os.path.join(preprocess_dir or config.PREPROCESS, OUT_SUBDIR)
     with open(os.path.join(d, INDEX), encoding="utf-8") as fh:
         index = json.load(fh)
@@ -225,5 +227,5 @@ def load(preprocess_dir=None):
 
 
 def pick_level(index, footprint_m):
-    """Level whose footprint is closest to the query's (log scale)."""
+    """Return the level whose footprint is closest to footprint_m on a log scale."""
     return min(index["levels"], key=lambda lv: abs(math.log(lv["footprint_m"] / footprint_m)))

@@ -1,17 +1,17 @@
 """B's half of F'' as a persistent worker process (low_alt 2.1.0). Run by low_alt/b_client.py, never imported.
 
 Why a process: B's packages are called `pipeline`, `ppt`, `prep`, `geoloc`, `tirpp` (B's own versions), the same names low_alt's vendored
-code puts on sys.path. A separate interpreter with only B's folders on its path keeps both unchanged, as in the Drive's three environments.
+code puts on sys.path. A separate interpreter with only B's folders on its path keeps both unchanged, as in the source's three environments.
 
 Protocol on stdin/stdout, binary: 4-byte big-endian length + pickle. The first message out is {"ready": True} (or {"error": ...}); then one
-reply per request. Everything B prints goes to stderr. Request = D's per-frame products (the same arrays the Drive passes in files):
+reply per request. Everything B prints goes to stderr. Request = D's per-frame products (the same arrays the source passes in files):
   alt, cam_fx; grey_match (uint8, D's match frame), mask, gsd_m, offset_e_m, offset_n_m, footprint_m;
   search_e, search_n (start + offset, map CRS); q = {"d1": (2, dim) [query, inverted], "configa": (2, dim)}; budget_s (cap on B's budget)
 Reply = {status ok|no_match|error, est_e, est_n, est_lat, est_lon, reason, stop, n_places, n_checked, sig_blocks, thr, t_* ...}.
 
 The code below is p4_shortlist.py (the shared top-50 shortlist: B's whitened indexes, neighbour smoothing, average of the two models' cosines,
 NMS 0.5 x tile) followed by p4_b_backend.py + p4_b_backend_opt.py (cheap CFOG order, merge, whole-frame checks, block test, budget counted from
-the start of the back-end; no retrieval embedders loaded, the map window of a check reused by its block test), with the Drive's constants.
+the start of the back-end; no retrieval embedders loaded, the map window of a check reused by its block test), with the source's constants.
 Only changes: frames come in memory instead of npz files; UavPrep is not built (the back-end never preprocesses); the budget can be capped.
 """
 import io
@@ -126,7 +126,8 @@ def build(cfg_path, maps):
     loc = BackendLocator(maps, pc)
     idirs = dict(d1=pc.index_dir, configa=pc.index_configa)
     names = list(pc.retrieval_models)
-    idx = {nm: Index(idirs[nm], replace(pc, embedder=nm, input_px=INPUT_PX[nm], index_dir=idirs[nm])) for nm in names}
+    from circle_index import make_index                  # low_alt 2.5.0: per-frame circle reads when the export exists
+    idx = {nm: make_index(idirs[nm], replace(pc, embedder=nm, input_px=INPUT_PX[nm], index_dir=idirs[nm])) for nm in names}
     print(f"[b_worker] ready in {time.perf_counter() - t0:.0f} s: {len(maps)} map file(s), indexes {names}", flush=True)
     return pc, loc, idx, names, fuse_scores, hits_from_scores
 

@@ -1,14 +1,15 @@
-"""Tile the satellite map around the frames, resize to 256 px and embed with SAMF.
+"""Tile the satellite map around the frames (or whole, with --whole-map), resize to 256 px and embed the tiles.
 
-Levels are the first N_LEVELS footprints of sat_tiles.footprints(), stepping 0.4 x footprint (60% overlap),
-north-up on each scene's own pixel grid. Tiles more than half no-data are dropped. A tile is also dropped
+Levels are the first N_LEVELS footprints of sat_tiles.footprints(), with a step of 0.4 x footprint (60 % overlap),
+north-up on each scene's own pixel grid. Tiles that are more than half no-data are dropped. A tile is also dropped
 if an earlier (newer) scene in MAPS has data at its centre, so each piece of ground is tiled once.
 Tiles are kept whose centre lies in the bounding box of every frame's search circle (RADIUS_M around
-priors()); truth is not used.
+priors()); the ground truth is not used. With --whole-map (what code/preprocess runs) the map's whole extent is
+tiled and no frame is read. The embedder is SAMF unless run through run_with_configA.py (Config A).
 
---needed VARIANT keeps only tiles some frame will search (frames at that level, and frames LEVEL_GAP
+--needed VARIANT keeps only tiles that some frame will search (frames at that level, and frames LEVEL_GAP
 levels up whose vote crops search it), reading footprints and offsets from queries{_VARIANT}.npz.
-Evaluation shortcut only; a real run must tile the whole map (--whole-map).
+This is an evaluation shortcut only; a real run must tile the whole map (--whole-map).
 --fine N adds N levels below 160 m (113, 80, ...) in tiles_fine/.
 Resumable: a level whose .npz exists is skipped.
 
@@ -31,16 +32,16 @@ from rasterio.windows import Window
 from common import MAPS, MODELS, N_LEVELS, OUT, PYRAMID_FACTORS, RADIUS_M, priors, pyramid_path, rows, to_utm
 from low_alt import gpu_prep, sat_tiles, uav_query
 from low_alt.retrieval_model import get_embedder_cls
-SamfEmbedder = get_embedder_cls()   # SAMF by default; GEOLOC_RETRIEVAL_MODEL=dinov2 swaps it
+SamfEmbedder = get_embedder_cls()   # SAMF by default; run_with_configA.py substitutes Config A.
 
 BATCH = 128
-LEVEL_GAP = 2   # q04 default: vote crops search two levels below
+LEVEL_GAP = 2   # q04 default: vote crops search two levels below.
 
 
 def search_centres(variant):
-    """Per frame: search centre in map metres (prior + offset from the queries file) and its footprint, if any."""
+    """Return per frame the search centre in map metres (prior + offset from the queries file) and its footprint, if any."""
     p = priors()
-    names = [r["filename"] for r in rows()]               # honours SAMF_EVAL_LIMIT
+    names = [r["filename"] for r in rows()]               # Honours SAMF_EVAL_LIMIT.
     xy = to_utm([p[n][0] for n in names], [p[n][1] for n in names])
     if variant is None:
         return xy, None
@@ -82,11 +83,12 @@ def prefetched(jobs, fn, pool, depth):
 
 
 def aoi(xy, pad):
+    """Return the bounding box (x0, x1, y0, y1) of the points xy, padded by pad metres."""
     return xy[:, 0].min() - pad, xy[:, 0].max() + pad, xy[:, 1].min() - pad, xy[:, 1].max() + pad
 
 
 def plan_levels(n_fine):
-    """[(folder, label, footprint)] in build order: the ladder, then n_fine levels below its floor."""
+    """Return [(folder, label, footprint)] in build order: the footprint ladder, then n_fine levels below its smallest."""
     out = [("tiles", f"L{k:02d}", f) for k, f in enumerate(sat_tiles.footprints()[:N_LEVELS])]
     foot = sat_tiles.MIN_FOOTPRINT_M
     for k in range(n_fine):
@@ -96,20 +98,20 @@ def plan_levels(n_fine):
 
 
 def needed_discs(ladder, k, xy, foot):
-    """(centres, radii) level k must cover: frames searching it directly plus frames whose vote crops do."""
+    """Return the (centres, radii) level k must cover: frames searching it directly plus frames whose vote crops do."""
     lev = np.array([int(np.argmin(np.abs(np.log(np.array(ladder) / f)))) for f in foot])
     T = ladder[k]
     direct = lev == k
     vote = lev == k + LEVEL_GAP
     c = np.concatenate([xy[direct], xy[vote]])
-    # vote crops are centred up to half a footprint from the frame centre
+    # Vote crops are centred up to half a footprint from the frame centre.
     r = np.concatenate([np.full(direct.sum(), RADIUS_M + T / 2),
                         RADIUS_M + T / 2 + foot[vote] / 2])
     return c, r
 
 
 class Coverage:
-    """Whether scene j has data at (x, y): from its x64 pyramid copy if present, else a one-pixel read."""
+    """Test whether scene j has data at (x, y): from its x64 (coarsest) pyramid copy if present, else by a one-pixel read."""
 
     def __init__(self, srcs):
         self.srcs = srcs
@@ -123,6 +125,7 @@ class Coverage:
                 self.coarse.append(None)
 
     def has(self, j, x, y):
+        """Return True if scene j has data at map point (x, y)."""
         cj = self.coarse[j]
         if cj is not None:
             m, t, h, w = cj
@@ -162,7 +165,7 @@ def main():
                     help="tiles per embedder call (default %(default)s; raise it while GPU memory allows)")
     a = ap.parse_args()
     if a.whole_map:
-        # preprocessing knows only the map: tile its whole extent, not the frames' search circles
+        # Preprocessing sees only the map: tile its whole extent, not the frames' search circles.
         bs = [rasterio.open(p) for p in MAPS]
         xy = np.array([[b.bounds.left, b.bounds.bottom] for b in bs] + [[b.bounds.right, b.bounds.top] for b in bs], float)
         for b in bs:
@@ -181,7 +184,7 @@ def main():
     srcs = [rasterio.open(p) for p in MAPS]
     cover = Coverage(srcs)
 
-    # tile prep on the GPU, map reads on reader threads, embedder in big batches
+    # Tile preparation on the GPU, map reads on reader threads, embedding in large batches.
     import torch
     device = str(getattr(samf, "device", None) or ("cuda" if torch.cuda.is_available() else "cpu"))
     gpu_ok, why_not = gpu_prep.supported(tad, device)
@@ -189,7 +192,7 @@ def main():
         raise SystemExit(f"--gpu-prep on, but GPU prep is not possible: {why_not}")
     use_gpu = gpu_ok and a.gpu_prep != "off"
     if use_gpu:
-        torch.backends.cudnn.benchmark = True                   # fixed 256 px input
+        torch.backends.cudnn.benchmark = True                   # Fixed 256 px input.
     workers = max(1, a.read_workers)
     depth = a.prefetch or 2 * workers
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tile-read")
@@ -197,7 +200,7 @@ def main():
           f"{workers} reader threads, {depth} windows ahead, embedder batch {a.batch}", flush=True)
 
     def prep(win, nodata):
-        """One window -> (256 px tile or None, valid fraction), on the GPU when possible."""
+        """Convert one window to (256 px tile or None, valid fraction), on the GPU when possible."""
         if use_gpu and gpu_prep.usable(win.shape):
             return gpu_prep.tile_to_samf_px_gpu(win, nodata, device)
         return sat_tiles.tile_to_samf_px(win, nodata, tad)
@@ -215,7 +218,7 @@ def main():
                 print(f"{label} {foot_m:.0f} m: no frame searches this level, written empty", flush=True)
         t0 = time.time()
         centres, files, embs, pending = [], [], [], []
-        old = {}                                       # (round x, round y) -> (scene, embedding) to reuse
+        old = {}                                       # (round x, round y) -> (scene, embedding) to reuse.
         if a.reuse:
             rp = os.path.join(a.reuse, folder, f"{label}.npz")
             if os.path.exists(rp):
@@ -225,17 +228,17 @@ def main():
                 for (x, y), fi_old, e in zip(R["utm"].reshape(-1, 2), R["map_ix"], R["emb"]):
                     old[(round(float(x), 2), round(float(y), 2))] = (int(fi_old), e)
         n_reused = 0
-        rows = []                                      # one embedding per kept tile, in centre order
+        rows = []                                      # One embedding per kept tile, in centre order.
 
         def flush():
-            # pending: (row index, 256 px tile); embedded in full batches and slotted back in place
+            # pending: (row index, 256 px tile); embedded in full batches and written back to their rows.
             if pending:
                 e = samf.tiles01([q for _, q in pending]).astype(np.float16)
                 for (ix, _), v in zip(pending, e):
                     rows[ix] = v
                 pending.clear()
 
-        n_seen, n_done, t_heartbeat = 0, 0, time.time()   # heartbeat: this loop can run for hours
+        n_seen, n_done, t_heartbeat = 0, 0, time.time()   # Heartbeat: this loop can run for hours.
         for fi, src in enumerate(srcs):
             if discs is not None and not len(discs[0]):
                 break
@@ -243,13 +246,13 @@ def main():
             n_x, n_y = round(foot_m / mx), round(foot_m / my)
             sx, sy = round(foot_m * sat_tiles.STRIDE_FRAC / mx), round(foot_m * sat_tiles.STRIDE_FRAC / my)
             t = src.transform
-            # origins on the map grid (multiples of the step) whose centres fall in the AOI
+            # Origins on the map grid (multiples of the step) whose centres fall in the AOI.
             c_lo = max(0, math.ceil(((x0 - t.c) / mx - n_x / 2) / sx) * sx)
             c_hi = min(src.width - n_x, int(((x1 - t.c) / mx - n_x / 2)))
             r_lo = max(0, math.ceil(((t.f - y1) / my - n_y / 2) / sy) * sy)
             r_hi = min(src.height - n_y, int(((t.f - y0) / my - n_y / 2)))
-            # scan the tiles this scene contributes (no pixels read yet)
-            plan = []                                  # (cx, cy, c, r, embedding to reuse or None)
+            # Scan the tiles this scene contributes (no pixels are read yet).
+            plan = []                                  # Entries: (cx, cy, c, r, embedding to reuse or None).
             for r in range(r_lo, r_hi + 1, sy):
                 cy = t.f - (r + n_y / 2) * my
                 for c in range(c_lo, c_hi + 1, sx):
@@ -267,9 +270,9 @@ def main():
                     hit = old.get((round(cx, 2), round(cy, 2)))
                     plan.append((cx, cy, c, r, np.asarray(hit[1], np.float16)
                                  if hit is not None and hit[0] == fi else None))
-            # reader threads cut windows ahead; this thread preps and embeds them in scan order
+            # Reader threads read windows ahead; this thread prepares and embeds them in scan order.
             reads = [(fi, c, r, n_x, n_y) for _, _, c, r, e in plan if e is None]
-            # read-ahead bounded by memory: a window is n_x * n_y * 2 bytes (0.3 GB at 3.6 km)
+            # Read-ahead is bounded by memory: a window is n_x * n_y * 2 bytes (~0.08 GB at 1.81 km and 0.28 m/px).
             ahead = max(2, min(depth, int(a.prefetch_gb * 1e9 // max(n_x * n_y * 2, 1))))
             stream = prefetched(reads, read_window, pool, ahead)
             for cx, cy, c, r, e in plan:

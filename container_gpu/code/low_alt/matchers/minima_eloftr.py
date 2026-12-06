@@ -1,8 +1,8 @@
 """MINIMA ELoFTR matcher (weights from LSXI7/MINIMA, Apache-2.0).
 
-MINIMA ships no inference code, so this runs upstream EfficientLoFTR (zju3dv, pinned at ffd4a46, the last
-Apache-2.0 commit) with the 'full' config, reparameterised, fp32, coarse thr 0.2. Images are grey, resized
-down to a multiple of 32; points are scaled back to the original pixels.
+MINIMA ships no inference code, so this module runs upstream EfficientLoFTR (zju3dv, pinned at ffd4a46,
+the last Apache-2.0 commit) with the 'full' config, reparameterised, in fp32, with a coarse threshold of
+0.2. Images are grey and resized down to a multiple of 32; points are scaled back to the original pixels.
 """
 import sys
 from copy import deepcopy
@@ -19,6 +19,8 @@ DF = 32
 
 
 class Matcher:
+    """X3 matcher plug-in (interface in matchers/__init__.py)."""
+
     def __init__(self, device="cuda", thr=0.2):
         sys.path.insert(0, str(REPO))
         from src.loftr import LoFTR, full_default_cfg, reparameter
@@ -32,6 +34,7 @@ class Matcher:
             torch.cuda.reset_peak_memory_stats()
 
     def _prep(self, img):
+        """Return the image resized down to a multiple of DF as a [0, 1] tensor, and its (x, y) scale."""
         h, w = img.shape
         wn, hn = w // DF * DF, h // DF * DF
         t = torch.from_numpy(cv2.resize(img, (wn, hn), interpolation=cv2.INTER_AREA))[None, None]
@@ -39,6 +42,7 @@ class Matcher:
 
     @torch.no_grad()
     def match(self, q, s, q_mask=None):
+        """Return point matches between grey frame q and RGB crop s in pixels; q_mask is not used."""
         sg = cv2.cvtColor(s, cv2.COLOR_RGB2GRAY)
         i0, k0 = self._prep(q)
         i1, k1 = self._prep(sg)

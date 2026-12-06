@@ -1,22 +1,30 @@
-"""Map preprocessing: /data/map -> /data/preprocess/high_alt/, once per map.
+"""Preprocess the maps once: /data/map -> /data/preprocess/high_alt/.
 
-For every GeoTIFF in map_dir (*.tif / *.tiff in any sub-folder, sorted by path; `map_cache/` and `ppt_derived/` skipped;
-unreadable or CRS-less files skipped with a warning):
-  1. base copy: a map finer than base_res (0.56 m; final map Cartosat-3 PAN 0.28 m) is mean-averaged down by
-     k = round(base_res / pixel) -> <out>/high_alt/maps/<stem>.base.tif (uint16). Coarser maps are used from map_dir.
-  2. hashed cache of the map to open: <out>/high_alt/map_cache/<stem>.x2/.x4/.x8.tif + <stem>.cache.json (cache.py), verified.
-  3. <out>/high_alt/manifest.json, written last (a failed run leaves none): format_version, component versions, source maps
-     (relative path, size, SHA-256), maps to open and cache root as paths relative to {"base": "preprocess" | "map"} (so it
-     survives preprocessing on another machine with the same /data layout), base_res, timings.
+For every GeoTIFF in map_dir (*.tif / *.tiff in any sub-folder, sorted by path; `map_cache/` and `ppt_derived/` are
+skipped, unreadable or CRS-less files are skipped with a warning):
+  1. Base copy: a map finer than base_res (0.56 m; the final map is Cartosat-3 PAN at 0.28 m) is mean-averaged down by
+     k = round(base_res / pixel) -> <out>/high_alt/maps/<name>.base.tif (uint16). Coarser maps are used from map_dir.
+  2. Hashed map cache of the map to open: <out>/high_alt/map_cache/<cache name>.x2 ... .x16.tif (cache.LEVELS) +
+     <cache name>.cache.json (cache.py), verified; <cache name> is <name>.base for a base copy, else <name>.
+  3. <out>/high_alt/manifest.json, written last (a failed run leaves none): format_version, component versions, source
+     maps (relative path, size, SHA-256), the maps to open and the cache root as paths relative to
+     {"base": "preprocess" | "map"} (so that the output remains valid when preprocessing runs on another machine with the
+     same /data layout), base_res, timings.
+<name> is artefact_name(path relative to map_dir): the file stem for a map at the top of map_dir, else its sub-folders and
+stem joined by "__" (268234931/BAND.tif -> 268234931__BAND), so same-named files in different sub-folders get their own
+artefacts. Serve looks the cache up under the same names (load_manifest()["cache_names"]).
 
-(7.2.0) also <out>/high_alt/coarse_feat/: precomputed coarse CFOG features of the whole map (coarse_feat.py), optional: a failure
-there is a WARNING and serve computes the coarse features on the fly; manifest key coarse_feat.
+Only with run(build_coarse=True), which code/preprocess does not use: also <out>/high_alt/coarse_feat/, the precomputed
+coarse CFOG features of the whole map (coarse_feat.py); a failure there is only a warning; manifest key coarse_feat
+(None otherwise).
 
 API used by runner/serve.py:
   run(map_dir, out_dir, log) -> manifest dict
-  load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "versions", "manifest"}
-  ensure_prepared(map_dir, preprocess_dir, scratch_dir, log) -> load_manifest result; falls back to run() into scratch_dir
-      (never writes preprocess_dir or map_dir) and leaves cache.set_cache_root(result["cache_root"]) set.
+  load_manifest(preprocess_dir, map_dir) -> {"maps", "cache_root", "cache_names", "versions", "manifest"}
+  ensure_prepared(map_dir, preprocess_dir, scratch_dir, log) -> load_manifest result, and leaves
+      cache.set_cache_root(result["cache_root"], result["cache_names"]) set; RuntimeError when the preprocessing output is
+      missing or does not match (only with GEOLOC_PREP_AT_SERVE=1, for tests, it falls back to run() into scratch_dir).
+      Never writes to preprocess_dir or map_dir.
 """
 from __future__ import annotations
 
@@ -44,8 +52,10 @@ MANIFEST = "manifest.json"
 
 
 def find_maps(map_dir, log=print):
-    """Map GeoTIFFs in map_dir (any sub-folder, symlinks followed), sorted by path; unopenable or CRS-less files are skipped
-    with a warning. RuntimeError when none is left."""
+    """Return the map GeoTIFFs in map_dir (any sub-folder, symlinks followed), sorted by path.
+
+    Files that cannot be opened or have no CRS are skipped with a warning. Raises RuntimeError when none is left.
+    """
     import rasterio
     map_dir = Path(map_dir)
     if not map_dir.is_dir():
@@ -75,8 +85,23 @@ def _rel(path, base) -> str:
     return Path(path).relative_to(base).as_posix()
 
 
+def artefact_name(rel) -> str:
+    """Return the name of a map file's artefacts from its path relative to the map folder: the stem for a file at the top
+    of the folder, else its sub-folders and stem joined by "__" (268234931/BAND.tif -> 268234931__BAND)."""
+    r = Path(rel)
+    return "__".join(r.parent.parts + (r.stem,))
+
+
+def cache_name(rel, base_copy) -> str:
+    """Return the name of a map's cache files: <name>.base for a base copy, <name> for a map used as it is.
+
+    run() names the base copy and the cache with it; load_manifest() gives serve the same names.
+    """
+    return artefact_name(rel) + (".base" if base_copy else "")
+
+
 def base_factor(path, base_res=BASE_RES) -> int:
-    """k = round(base_res / pixel size); k < 2 means the map is used as it is."""
+    """Return k = round(base_res / pixel size); k < 2 means the map is used as it is."""
     import rasterio
     if not base_res or base_res <= 0:
         return 1
@@ -86,8 +111,11 @@ def base_factor(path, base_res=BASE_RES) -> int:
 
 
 def base_copy(path, out, base_res=BASE_RES, strip=1024, log=print):
-    """Write the k x k plain-average base copy to `out` (always rebuilt): gray from the visible bands, uint16, nodata 0,
-    deflate, 512 px tiles. Returns the file to use (the original if it is not finer than base_res)."""
+    """Write the k x k plain-average base copy to `out` (always rebuilt) and return the file to use.
+
+    The copy is greyscale from the visible bands, uint16, no-data value 0, deflate, 512 px tiles. The original file is returned
+    if it is not finer than base_res.
+    """
     import rasterio
     from rasterio.windows import Window as RWindow
     from high_alt.map_prep.geo import visible_bands
@@ -112,7 +140,7 @@ def base_copy(path, out, base_res=BASE_RES, strip=1024, log=print):
                 data = ds.read(bands, window=RWindow(0, r0, W * k, nr)).astype(np.float32)
                 img = (cv2.cvtColor(np.ascontiguousarray(np.moveaxis(data[:3], 0, -1)), cv2.COLOR_RGB2GRAY)
                        if len(bands) >= 3 else data[0])
-                small = img.reshape(nr // k, k, W, k).mean(axis=(1, 3))       # area average, as prep_cartosat
+                small = img.reshape(nr // k, k, W, k).mean(axis=(1, 3))       # area average, as in prep_cartosat
                 dst.write(np.clip(small, 0, 65535).astype(np.uint16), 1, window=RWindow(0, r0 // k, W, nr // k))
         log(f"  {path.name}: {res:.2f} m -> {out.name} {res * k:.2f} m ({W}x{H} px, "
             f"{out.stat().st_size / 1e6:.0f} MB, {time.perf_counter() - t:.0f} s)")
@@ -120,7 +148,7 @@ def base_copy(path, out, base_res=BASE_RES, strip=1024, log=print):
 
 
 def _versions():
-    """(high_alt.versions(), None); on failure, per-component versions that import plus the error."""
+    """Return (high_alt.versions(), None); on failure, the versions of the components that import, plus the error."""
     try:
         import high_alt
         return high_alt.versions(), None
@@ -138,8 +166,11 @@ def _versions():
 
 
 def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BASE_RES, build_coarse=False) -> dict:
-    """Prepare every map in map_dir into <out_dir>/high_alt/ (coarse_feat/ only when build_coarse=True; default False); returns the manifest.
-    RuntimeError / cache.CacheError on failure; a failure of the coarse features alone is a WARNING (manifest coarse_feat None)."""
+    """Prepare every map in map_dir into <out_dir>/high_alt/ and return the manifest.
+
+    coarse_feat/ is built only when build_coarse=True (default False). Raises RuntimeError or cache.CacheError on failure;
+    a failure of the coarse features alone is only a warning (manifest coarse_feat None).
+    """
     t_all = time.perf_counter()
     map_dir, out_dir = Path(map_dir), Path(out_dir)
     root = out_dir / SUBDIR
@@ -153,29 +184,31 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
     log(f"high_alt map preprocessing {map_prep.__version__} (FORMAT_VERSION {map_prep.FORMAT_VERSION}): "
         f"{map_dir} -> {root}, base resolution {base_res} m")
 
-    # plan first, nothing written: which map is base-copied and the cache file names
+    # Plan first, before anything is written: which maps are base-copied and the cache file names.
     maps = find_maps(map_dir, log)
     plan = []
     for p in maps:
         k = base_factor(p, base_res)
-        use = root / MAPS_SUBDIR / f"{p.stem}.base.tif" if k >= 2 else p
-        plan.append((p, k, use))
+        name = cache_name(_rel(p, map_dir), k >= 2)
+        use = root / MAPS_SUBDIR / f"{name}.tif" if k >= 2 else p
+        plan.append((p, k, use, name))
     stems = {}
-    for p, _k, use in plan:
-        if use.stem in stems:
-            raise RuntimeError(f"two maps would share the cache / base-copy name {use.stem!r}: {stems[use.stem]} and "
+    for p, _k, _use, name in plan:
+        if name in stems:
+            raise RuntimeError(f"two maps would share the cache / base-copy name {name!r}: {stems[name]} and "
                                f"{p}; rename one of them")
-        stems[use.stem] = p
+        stems[name] = p
+    names = {use: name for _p, _k, use, name in plan}
     log(f"{len(maps)} map file(s): " + ", ".join(f"{_rel(p, map_dir)} ({'base copy x' + str(k) if k >= 2 else 'as is'})"
-                                                  for p, k, _ in plan))
+                                                  for p, k, _, _ in plan))
 
     cache_dir = root / CACHE_SUBDIR
     cache_dir.mkdir(parents=True, exist_ok=True)
     prev_root = cache.get_cache_root()
-    cache.set_cache_root(cache_dir)
+    cache.set_cache_root(cache_dir, names)
     sources, to_open, timings = [], [], {}
     try:
-        for p, k, use in plan:
+        for p, k, use, _name in plan:
             rel = _rel(p, map_dir)
             tm = timings[rel] = {}
             t = time.perf_counter()
@@ -197,7 +230,7 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
             cache.verify(use, log=log)
             tm["verify_s"] = round(time.perf_counter() - t, 2)
         coarse = None
-        if build_coarse:                       # 7.2.0: needs the cache root set (it reads the cached copies)
+        if build_coarse:                       # 7.2.0: needs the cache root set because it reads the cached copies
             from high_alt.map_prep import coarse_feat
             t = time.perf_counter()
             log(f"building precomputed coarse features (ladder {coarse_feat.LADDER[0]}-{coarse_feat.LADDER[-1]} m) ...")
@@ -232,6 +265,7 @@ def run(map_dir="/data/map", out_dir="/data/preprocess", log=print, base_res=BAS
 
 
 def _mod_version(name):
+    """Return a module's __version__, or None if it does not import."""
     try:
         return importlib.import_module(name).__version__
     except Exception:  # noqa: BLE001
@@ -239,6 +273,7 @@ def _mod_version(name):
 
 
 def _resolve(entry, preprocess_dir, map_dir, what):
+    """Resolve a manifest path entry {"base", "path"} to an absolute path; RuntimeError for a malformed entry."""
     bases = {"preprocess": Path(preprocess_dir), "map": Path(map_dir)}
     if not isinstance(entry, dict) or entry.get("base") not in bases or not isinstance(entry.get("path"), str):
         raise RuntimeError(f"preprocess manifest: bad {what} entry {entry!r} (expected {{'base': 'preprocess' | "
@@ -252,8 +287,12 @@ def _resolve(entry, preprocess_dir, map_dir, what):
 
 def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dict:
     """Read and check <preprocess_dir>/high_alt/manifest.json (no hashing; cache.verify does that).
-    Returns {"maps": absolute paths in order, "cache_root": absolute path, "versions": at preprocess time, "manifest": raw dict}.
-    RuntimeError when missing, unreadable, of another FORMAT_VERSION, or naming a missing file."""
+
+    Returns {"maps": absolute paths in order, "cache_root": absolute path, "cache_names": {map path: cache name} (as run()
+    named them; pass to cache.set_cache_root), "coarse_feat": absolute path or None, "versions": at preprocessing time,
+    "manifest": raw dict}. Raises RuntimeError when the manifest is missing, unreadable, of another FORMAT_VERSION, or
+    names a missing file.
+    """
     man_path = Path(preprocess_dir) / SUBDIR / MANIFEST
     if not man_path.is_file():
         raise RuntimeError(f"no high_alt preprocess manifest at {man_path}: run code/preprocess "
@@ -271,6 +310,8 @@ def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dic
     if not man.get("maps"):
         raise RuntimeError(f"{man_path}: no maps listed")
     maps = [_resolve(m, preprocess_dir, map_dir, "map") for m in man["maps"]]
+    names = {str(p.absolute()): cache_name(m["source"], m["base"] == "preprocess")
+             for p, m in zip(maps, man["maps"]) if isinstance(m.get("source"), str)}   # no source: cache.py uses the stem
     missing = [str(p) for p in maps if not p.is_file()]
     if missing:
         raise RuntimeError(f"{man_path}: map file(s) missing: {', '.join(missing)}")
@@ -279,13 +320,16 @@ def load_manifest(preprocess_dir="/data/preprocess", map_dir="/data/map") -> dic
         raise RuntimeError(f"{man_path}: cache folder missing: {root}")
     cf = man.get("coarse_feat")
     cf_dir = _resolve(cf, preprocess_dir, map_dir, "coarse_feat") if cf else None
-    return {"maps": [str(p.absolute()) for p in maps], "cache_root": str(root.absolute()),
+    return {"maps": [str(p.absolute()) for p in maps], "cache_root": str(root.absolute()), "cache_names": names,
             "coarse_feat": str(cf_dir.absolute()) if cf_dir is not None and cf_dir.is_dir() else None,
             "versions": man.get("versions"), "manifest": man}
 
 
 def _check_sources(man, map_dir, found, check_hashes=False):
-    """RuntimeError unless the manifest's sources are exactly the maps in map_dir (relative paths, sizes, SHA-256 if check_hashes)."""
+    """Raise RuntimeError unless the manifest's sources are exactly the maps in map_dir.
+
+    Compared: relative paths, sizes and, if check_hashes, SHA-256.
+    """
     rec = {s["path"]: s for s in man.get("sources", [])}
     now = {_rel(p, map_dir): p for p in found}
     if set(rec) != set(now):
@@ -298,44 +342,60 @@ def _check_sources(man, map_dir, found, check_hashes=False):
 
 
 def _inside(a, b) -> bool:
+    """Return True if path a is b or lies inside b (symlinks resolved)."""
     a, b = os.path.realpath(a), os.path.realpath(b)
     return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
 def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scratch_dir="/tmp/high_alt_prep", log=print,
                     verify=True, check_hashes=False) -> dict:
-    """Serve start-up; returns the load_manifest() result and leaves the cache root set.
+    """Check the preprocessing output at serve start-up; return the load_manifest() result and leave the cache root set.
 
-    Order: preprocess_dir if its manifest matches the maps now in map_dir; else scratch_dir from an earlier call; else warn
-    and run(map_dir, scratch_dir) (start-up is untimed). verify=True runs cache.verify per map and falls back on CacheError.
-    Never writes into preprocess_dir or map_dir."""
+    Serve loads the artefacts that the preprocessing pipeline wrote (end-term guidelines 1.1 / 1.3: ideaForge runs
+    code/preprocess on the GPU server, and the containers only load its output). This checks that preprocess_dir holds a
+    manifest of this FORMAT_VERSION for exactly the maps now in map_dir (paths, sizes, SHA-256 if check_hashes), that every
+    map copy and the cache folder exist, and, with verify=True, runs cache.verify for each map. If everything is present,
+    it returns at once. If anything essential is missing or does not match, it raises RuntimeError naming it; serve never
+    builds map artefacts by default (pipeline_high then answers no_match for every high-altitude frame).
+    GEOLOC_PREP_AT_SERVE=1 (local tests only) restores the old fallback: a scratch copy from an earlier call, else
+    run(map_dir, scratch_dir). The optional precomputed coarse features may be absent (serve then computes them per
+    frame). Never writes to preprocess_dir or map_dir.
+    """
     t0 = time.perf_counter()
     for d, name in ((preprocess_dir, "preprocess_dir"), (map_dir, "map_dir")):
         if _inside(scratch_dir, d):
             raise ValueError(f"scratch_dir {scratch_dir} is inside {name} {d}, which must stay unwritten")
+    at_serve = os.environ.get("GEOLOC_PREP_AT_SERVE", "0") == "1"
     found = find_maps(map_dir, log)
-    for d, label in ((preprocess_dir, "preprocess output"), (scratch_dir, "scratch copy")):
+    why = None
+    for d, label in ((preprocess_dir, "preprocess output"), (scratch_dir, "scratch copy"))[:2 if at_serve else 1]:
         try:
             res = load_manifest(d, map_dir)
             _check_sources(res["manifest"], map_dir, found, check_hashes)
-            cache.set_cache_root(res["cache_root"])
+            cache.set_cache_root(res["cache_root"], res["cache_names"])
             if verify:
                 for m in res["maps"]:
                     cache.verify(m, log=log)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:   # cache.CacheError is a RuntimeError
             cache.set_cache_root(None)
-            if label == "preprocess output" or Path(d, SUBDIR, MANIFEST).exists():
+            if label == "preprocess output":
+                why = e
+                log(f"WARNING: high_alt {label} in {d} not usable: {e}")
+            elif Path(d, SUBDIR, MANIFEST).exists():
                 log(f"WARNING: high_alt {label} in {d} not usable: {e}")
             continue
         log(f"high_alt maps from the {label} in {d} ({len(res['maps'])} map(s), cache {res['cache_root']}, "
             f"{time.perf_counter() - t0:.0f} s)")
         return res
-    log(f"WARNING: high_alt: preparing the map now into {scratch_dir} (base copy + hashed cache; about 1 min per map "
-        "on a CPU, more on the Jetson); /data/preprocess should have held it (run code/preprocess)")
-    run(map_dir, scratch_dir, log=log, build_coarse=False)   # /tmp is RAM: no precomputed coarse features here
+    if not at_serve:
+        raise RuntimeError(f"high_alt map artefacts missing or not matching the map in {map_dir}: {why}. Serve does not build "
+                           f"them: run code/preprocess on this map first (it writes {Path(preprocess_dir) / SUBDIR})")
+    log(f"WARNING: high_alt: GEOLOC_PREP_AT_SERVE=1, preparing the map now into {scratch_dir} (base copy + hashed cache; about "
+        "1 min per map on a CPU, more on the Jetson); /data/preprocess should have held it (run code/preprocess)")
+    run(map_dir, scratch_dir, log=log, build_coarse=False)   # /tmp is in RAM, so no precomputed coarse features here
     res = load_manifest(scratch_dir, map_dir)
     _check_sources(res["manifest"], map_dir, found)
-    cache.set_cache_root(res["cache_root"])                  # run() already verified every cache
+    cache.set_cache_root(res["cache_root"], res["cache_names"])   # run() already verified every cache
     log(f"high_alt maps prepared in {scratch_dir} ({time.perf_counter() - t0:.0f} s)")
     return res
 

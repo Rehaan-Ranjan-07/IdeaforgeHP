@@ -1,11 +1,11 @@
-"""Compute device for the torch parts of the pipeline."""
+"""Select the compute device for the torch parts of the pipeline."""
 from __future__ import annotations
 
 _DEVICE = None
 
 
 def device():
-    """'cuda' when a GPU is available (set PPT_DEVICE=cpu to force CPU)."""
+    """Return 'cuda' if a GPU is available, else 'cpu'; PPT_DEVICE=cpu forces it."""
     global _DEVICE
     if _DEVICE is None:
         import os

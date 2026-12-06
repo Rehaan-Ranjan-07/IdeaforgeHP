@@ -1,6 +1,6 @@
 """SAMF global descriptor: Swin-T + DSEM + MARM + NetVLAD, 8192-d, L2-normalised (third_party/samf).
 
-Preprocessing matches datasets_ws.py:
+Input preparation matches the training code (datasets_ws.py):
 - thermal query: grey to 3 channels, PIL contrast x3, ImageNet normalisation, 256 x 256, modality 1 ("ir")
 - satellite tile: 3 channels, ImageNet normalisation, 256 x 256, modality 0
 
@@ -50,29 +50,30 @@ def _fixed_args():
     block = src.split("# Fixed SAMF architecture options.")[1].split("return args")[0]
     a = argparse.Namespace(resize=[SIZE, SIZE])
     exec(block.replace("\n    ", "\n").replace("args.", "a."), {"a": a})
-    a.pretrain = "none"          # weights come from the checkpoint
+    a.pretrain = "none"          # The weights come from the checkpoint.
     return a
 
 
 def _load_net(ckpt, device):
+    """Return the vendored SAMF network with its checkpoint loaded (random weights with GEOLOC_DUMMY_WEIGHTS=1)."""
     import torch
     _stub_training_imports()
     if SAMF_DIR not in sys.path:
         sys.path.insert(0, SAMF_DIR)
-    from model import network    # vendored SAMF package
+    from model import network    # Vendored SAMF package.
     net = network.GeoLocalizationNet(_fixed_args())
     if dummy_weights():
         print(f"WARNING: GEOLOC_DUMMY_WEIGHTS=1 -- SAMF has RANDOM weights, {ckpt} not read. "
               "Pipeline smoke test only; every result is meaningless.", file=sys.stderr, flush=True)
         return net.eval().to(device)
     numpy_core_alias()
-    ck = torch.load(ckpt, map_location="cpu", weights_only=False)   # own checkpoint
+    ck = torch.load(ckpt, map_location="cpu", weights_only=False)   # Own checkpoint, so full unpickling is accepted.
     net.load_state_dict(ck["model_state_dict"], strict=True)
     return net.eval().to(device)
 
 
 def dummy_weights():
-    """True for the smoke test (GEOLOC_DUMMY_WEIGHTS=1): random weights, no checkpoint read."""
+    """Return True for the smoke test (GEOLOC_DUMMY_WEIGHTS=1): random weights, no checkpoint read."""
     return os.environ.get("GEOLOC_DUMMY_WEIGHTS") == "1"
 
 
@@ -88,7 +89,7 @@ def numpy_core_alias():
 
 
 def pil_contrast(rgb_u8, factor):
-    """PIL ImageEnhance.Contrast: blend with the image's mean grey level."""
+    """Apply PIL ImageEnhance.Contrast: a blend with the image's mean grey level."""
     if factor == 1:
         return rgb_u8
     grey = rgb_u8.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
@@ -97,7 +98,7 @@ def pil_contrast(rgb_u8, factor):
 
 
 class SamfEmbedder:
-    """Loaded once before READY; holds only the network, no per-image state (SPEC section 6)."""
+    """SAMF embedder, loaded once before READY; holds only the network and no per-image state (SPEC section 6)."""
 
     dim = 8192
 
@@ -108,7 +109,7 @@ class SamfEmbedder:
         self.contrast = contrast
 
     def _run(self, rgbs, modality, batch=int(os.environ.get("GEOLOC_SAMF_BATCH", 32))):
-        # GEOLOC_SAMF_BATCH: images per forward pass; speed only (fp16 autocast, no batch-dependent layers).
+        # GEOLOC_SAMF_BATCH: images per forward pass; affects speed only (fp16 autocast, no batch-dependent layers).
         import cv2
         import torch
         out = []
@@ -126,22 +127,23 @@ class SamfEmbedder:
         return np.concatenate(out) if out else np.zeros((0, self.dim), np.float32)
 
     def queries(self, greys):
-        """float32 [0, 1] UAV images, 256 x 256 -> (n, 8192)."""
+        """Embed float32 [0, 1] UAV images, 256 x 256 -> (n, 8192)."""
         rgbs = [pil_contrast(np.repeat((np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8)[..., None], 3, -1),
                              self.contrast) for g in greys]
         return self._run(rgbs, IR)
 
     def tiles(self, rgbs):
-        """uint8 satellite tiles, grey or RGB -> (n, 8192)."""
+        """Embed uint8 satellite tiles, grey or RGB -> (n, 8192)."""
         return self._run([r if r.ndim == 3 else np.repeat(r[..., None], 3, -1) for r in rgbs], RGB)
 
     def tiles01(self, greys):
-        """float32 [0, 1] grey tiles, 256 x 256 -> (n, 8192). No contrast boost: training applies it to thermal only."""
+        """Embed float32 [0, 1] grey tiles, 256 x 256 -> (n, 8192). No contrast boost: training applies it to thermal
+        images only."""
         return self.tiles([(np.clip(g, 0, 1) * 255 + 0.5).astype(np.uint8) for g in greys])
 
 
-# low_alt 2.0.0: SAMF-D1 (DINOv2-B/14 backbone, 252 px) replaces the paper's Swin SAMF when GEOLOC_SAMF_IMPL=d1 (F'').
-# Same interface (.dim, .queries, .tiles, .tiles01). A replacement, not an addition: both networks use the python package
+# 2.0.0: SAMF-D1 (DINOv2-B/14 backbone, 252 px) replaces the paper's Swin SAMF when GEOLOC_SAMF_IMPL=d1 (F'').
+# Same interface (.dim, .queries, .tiles, .tiles01). A replacement, not an addition: both networks use the Python package
 # names `model` and `parser`, so only one can be imported in a process. The tile banks and whitening must be built with the
 # same implementation (preprocess does, from the same setting).
 if os.environ.get("GEOLOC_SAMF_IMPL") == "d1":
