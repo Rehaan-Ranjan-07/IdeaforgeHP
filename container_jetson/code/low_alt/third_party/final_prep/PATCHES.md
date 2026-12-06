@@ -7,3 +7,12 @@
 2. `main.py`: `Preprocessor.process(raw16, meta, window=None, gsd=None, anchor=None)` passes the three optional
    arguments to `DemBlock.process` so a pipeline can ask for its own output grid (D's 320 x 320 window) and DEM anchor
    (the search centre). With the defaults (None) the result is unchanged.
+
+## 6 Dec 2026: CLAHE (new delivery `final_preprocess_pipeline`, source package `code.tar` of 6 Dec)
+- Taken unchanged from the new delivery: `tirpp/enhance.py` (mask-aware `clahe` that fills outside the mask with the nearest valid value
+  via `scipy.ndimage.distance_transform_edt`, no `denoise.fill_invalid`) and, in `main.py`, CLAHE after Restormer + MaDCoW
+  (`clahe_after=True`, clip 2.0, blend 1.0, extra output `ortho_clahe`). The source package had already ported it into the patched
+  `main.py` (point 2); that file is copied as is (only the first docstring line differs, as before).
+- The 0.05 px inverse-map fix (point 1) is still applied.
+- Use in F'' (low_alt 2.2.0, `prep_v2.GEOLOC_PREP_FINAL_FRAME=clahe`, the default): the final image after CLAHE is D's frame for both
+  retrieval and matching; B's back-end receives D's match frame, so it sees it too. `GEOLOC_PREP_FINAL_FRAME=plain` = the 5 Dec F''.

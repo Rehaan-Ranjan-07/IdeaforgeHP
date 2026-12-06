@@ -3,6 +3,38 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.2.0 (2026-12-06): CLAHE frame and the a-contrario confidence (6 Dec `final_low_jet` package)
+
+Answers change: D's frame is now the CLAHE image. Source: the 6 Dec `code.tar` (sha256 c55aa729...; its README: "CLAHE after Restormer +
+MaDCoW, the final image after CLAHE is D's frame for both retrieval and matching, and therefore also B's"). Everything else in that
+package's D / B / E0 is as in 2.1.1 (the X4 converged-solver check it adds was already in 2.0.0); the satellite assets are unchanged
+(CLAHE applies to drone frames only), so no preprocessing rerun is needed.
+- `third_party/final_prep/`: `main.py` and `tirpp/enhance.py` re-taken from the package. CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0) on the
+  denoised + MaDCoW frame in both altitude branches, remapped in the same single DEM / ortho step, extra output `ortho_clahe`;
+  `clahe` fills outside the mask with the nearest valid value (`scipy.ndimage`, already in the image) instead of `denoise.fill_invalid`.
+- `prep_v2.GEOLOC_PREP_FINAL_FRAME=clahe|plain` (default **clahe**): clahe = the CLAHE ortho is both the retrieval tile and the match tile
+  (CFOG, X3, and B, which gets D's match frame); plain = 2.1.1 (plain ortho for retrieval, Wallis ortho for matching). The frame cache key
+  and `geo["prep_frame"]` carry the setting.
+- Confidence (`Fix.confidence`, the RESULT line's last field): `confidence.py` (= `final/confidence.py`, verbatim) via `f2.answer_confidence`,
+  as `f2_combine.py`: posterior of the answer's place over D's verified X3 places (log10 NFA against the frame's own wrong-place null,
+  `f2.x3_conf_places` = `x3_rerank.py`'s `x3_conf_places`) and B's checked place (`log10_nfa_b(sig_blocks, thr)`), places within 2 sigma
+  merged. No fitted number. Replaces X3's inlier ratio (D) and the fixed 0.5 (B alone). Refusals are unchanged (no_match, no confidence).
+- `f2.json` `x3_conf` (`GEOLOC_X3_CONF=0|1`, default on, as `ours_run.sh`): after X3's early stop the remaining candidates (up to 10) are
+  matched for the confidence only (never a winner, never change the answer). **Port difference:** they stop once less than `reserve_s`
+  (3 s) of the frame budget is left, so X4, B's reply and E0 still fit; the source ran them unconditionally in batch. With fewer than 3
+  null samples the confidence falls back to the uniform null (`log10_nfa_d`), as the source does. Off: the confidence uses only the
+  candidates matched before the early stop.
+
+Checks (x86, py3.10, OpenCV 4.10, CPU; `tests/low_alt`: 41 passed, 9 new): the two synthetic frames (180 m low branch, 650 m high branch)
+through `prep_v2._compute_final` vs the package's own `Preprocessor` (torch MaDCoW) on the same window: same valid masks, CLAHE tiles
+corr >= 0.999999, max |diff| 0.0165 / 0.0020 on a 0-1 range (plain and Wallis tiles differ by the same order: it is the numpy MaDCoW port,
+not CLAHE); CLAHE doubles the mean gradient vs the plain tile. `x3_conf_places` equals the source's lines on 300 random candidate logs;
+`answer_confidence` equals `f2_combine.py`'s rule; `confidence.py` body sha256 0be2a323... **Not checked:** a full frame through `Localizer`
+(no SAMF-D1 / Config A / MINIMA weights here), the Jetson, any score (the package README: "the final Dahisar / Pokaran scores of the CLAHE
+version will be added after its runs"), and the latency of the confidence-only matches on the Orin: X3 was ~5.1 s/frame for 10 candidates
+there (about 0.5 s a match), so after an early stop at rank r they add about (10 - r - 1) x 0.5 s, up to ~4.5 s, sharing the GPU with B.
+`GEOLOC_X3_CONF=0` removes that cost (the confidence is then built from fewer null samples).
+
 ## router 1.2.0 (2026-12-05): GPU cache released after every frame
 
 `altitude_router.release_gpu_cache()` runs `torch.cuda.empty_cache()` after each frame (also in B's worker after each request); `GEOLOC_EMPTY_CACHE=0`

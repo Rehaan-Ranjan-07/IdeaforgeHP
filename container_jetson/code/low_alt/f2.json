@@ -1,5 +1,5 @@
 {
-  "_note": "low_alt 2.0.0 = F'' (final_low_jet, audit 3, 5 Dec 2026), kept apart from constants.json (the frozen 1.x constants stay byte-identical). GEOLOC_LOW_MODE=legacy restores the 1.x behaviour exactly (frozen rule, no X4, 1-tile NMS, all 10 X3 candidates, preprocessing chain of constants.json, paper SAMF). Origins and exposure of each number: FINAL_AUDIT.md / constants_sweep/ in the `final_low_jet` package. 2.1.0 adds B's back-end (b) and E0.",
+  "_note": "low_alt 2.0.0 = F'' (final_low_jet, audit 3, 5 Dec 2026), kept apart from constants.json (the frozen 1.x constants stay byte-identical). GEOLOC_LOW_MODE=legacy restores the 1.x behaviour exactly (frozen rule, no X4, 1-tile NMS, all 10 X3 candidates, preprocessing chain of constants.json, paper SAMF). Origins and exposure of each number: FINAL_AUDIT.md / constants_sweep/ in the `final_low_jet` package. 2.1.0 adds B's back-end (b) and E0. 2.2.0 (6 Dec package): the CLAHE frame (prep_v2 GEOLOC_PREP_FINAL_FRAME, default clahe) and the a-contrario confidence; x3_conf = the confidence-only X3 matches after an early stop (GEOLOC_X3_CONF), skipped once less than reserve_s seconds of the frame budget are left, never a winner.",
   "mode": "f2",
   "prep": {
     "GEOLOC_PREP": "v2",
@@ -12,6 +12,10 @@
     "max_alt_m": 250.0
   },
   "x3_early_stop_inliers": 30,
+  "x3_conf": {
+    "on": true,
+    "reserve_s": 3.0
+  },
   "answer": "x3_valid",
   "x4": {
     "on": true,

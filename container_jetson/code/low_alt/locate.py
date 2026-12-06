@@ -5,7 +5,7 @@ Reproduces the validated batch pipeline per frame:
     eval/q01b_queries_direct.py   new preprocessing -> north-up tile -> 256 px query (+ inverted) -> frame kept as 8-bit
     eval/q04_vote_cfog.py         square search (SAMF + Config A, whitened), multi-crop vote, CFOG rerank, refine
     eval/x3_rerank.py             MINIMA-ELoFTR on CFOG's top 10, similarity fit
-    eval/score_frozen.py          frozen R2na_x3 answer rule
+    eval/score_frozen.py          frozen R2na_x3 answer rule (legacy); F'': X3 valid fit, X4, E0 with B, a-contrario confidence
 
 Constants come from constants.json. Everything loaded at start-up (models, map pyramid, tile banks, whitening,
 matcher) is immutable, so a frame cannot change it or learn from it (each image is answered on its own).
@@ -572,9 +572,11 @@ class Localizer:
         else:
             qx, mx, g = q8, mask, bg
         sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
-        valid_fits, reasons = [], []
+        valid_fits, reasons, cand_log = [], [], []
         x3_list = s1[:x3c["n_cands"]]
         es = int(self.f2["x3_early_stop_inliers"] or 0)
+        xc = self.f2.get("x3_conf") or {}
+        conf_on = bool(xc.get("on")) and self.f2["answer"] == "x3_valid"
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
         futs = None
@@ -597,17 +599,49 @@ class Localizer:
             pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
             ps = np.asarray(res["pts_s"], np.float64).reshape(-1, 2)
             fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
+            ent = dict(rank=kk, inl=int(fit.get("inliers", 0)), matches=int(fit.get("matches", 0)), valid="centre_px" in fit)
+            cand_log.append(ent)
             if "centre_px" in fit:
                 we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
                 valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n,
                                        _inl=fit["_inl"], _crop=(ce, cn, sw, sh)))
+                ent.update(e=round(we - off_e, 2), n=round(wn - off_n, 2))
                 if es and fit["inliers"] >= es:                             # F'': first valid fit with enough inliers ends X3
-                    if futs is not None:
+                    if futs is not None and not conf_on:
                         for f_ in futs[kk + 1:]:
                             f_.cancel()
                     break
             else:
                 reasons.append(fit["reason"])
+        n_main = len(cand_log)
+        if conf_on and n_main < len(x3_list):
+            # 2.2.0 (x3_rerank GEOLOC_X3_CONF): after an early stop the remaining candidates are matched for the CONFIDENCE only (never
+            # a winner): their inlier counts are this frame's own wrong-place null. Skipped once less than reserve_s is left, so they
+            # never cost an answer (X4, B's reply and E0 still fit in the frame budget).
+            tc = time.perf_counter()
+            for kk in range(n_main, len(x3_list)):
+                if time.perf_counter() - t_start > limit - float(xc.get("reserve_s", 3.0)):
+                    trace["x3_conf_cut"] = len(x3_list) - kk
+                    break
+                cd = x3_list[kk]
+                ce, cn = cd["centre_e"], cd["centre_n"]
+                grey_s, _cov = futs[kk].result() if futs is not None else C.read_box(self.srcs, *box(cd), sw, sh)
+                s = np.zeros((sh, sw, 3), np.uint8) if grey_s is None else cv2.cvtColor((grey_s * 255 + 0.5).astype(np.uint8), cv2.COLOR_GRAY2RGB)
+                res = self.matcher.match(qx, s, mx)
+                pq = np.asarray(res["pts_q"], np.float64).reshape(-1, 2)
+                ps = np.asarray(res["pts_s"], np.float64).reshape(-1, 2)
+                fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
+                ent = dict(rank=kk, confonly=True, inl=int(fit.get("inliers", 0)), matches=int(fit.get("matches", 0)), valid="centre_px" in fit)
+                if "centre_px" in fit:
+                    we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
+                    ent.update(e=round(we - off_e, 2), n=round(wn - off_n, 2))
+                cand_log.append(ent)
+            if futs is not None:
+                for f_ in futs[len(cand_log):]:
+                    f_.cancel()
+            trace["seconds"]["x3_conf"] = time.perf_counter() - tc
+        conf_places = F2.x3_conf_places(cand_log, m["alt"], m["cam_fx"]) if self.f2["answer"] == "x3_valid" else None
+        trace.update(x3_cand_log=cand_log, x3_conf_places=conf_places)
         valid_fits.sort(key=lambda d: -d["inliers"])
         if valid_fits:
             win = valid_fits[0]
@@ -640,7 +674,7 @@ class Localizer:
                 drone_e, drone_n = e4, n4
                 trace["x4"] = x4
                 trace["seconds"]["x4"] = time.perf_counter() - ts
-            return self._decide(m, ok_d, (drone_e, drone_n), p, x3, None, b_req, b_sent, t_start, limit, trace, image_path)
+            return self._decide(m, ok_d, (drone_e, drone_n), p, x3, conf_places, b_req, b_sent, t_start, limit, trace, image_path)
         sig = Rule.signals(x1, x3, S.texture(image_path))
         ok, p = self.rule.answer(sig)
         trace.update(signals=sig, prob=p, answered=bool(ok))
@@ -650,19 +684,21 @@ class Localizer:
         lat, lon = S.to_wgs84(drone_e, drone_n, self.crs)
         return Fix(lat, lon, p)
 
-    def _decide(self, m, ok_d, d_en, p, x3, _unused, b_req, b_sent, t_start, limit, trace, image_path):
-        """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance."""
+    def _decide(self, m, ok_d, d_en, p, x3, places, b_req, b_sent, t_start, limit, trace, image_path):
+        """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance.
+        Confidence (2.2.0, f2_combine.py): a-contrario posterior of the answer's place over D's verified places (`places`, from
+        F2.x3_conf_places; None when D stopped before X3) and B's checked place."""
         rep = self._b_collect(b_req, b_sent, t_start, limit, trace)
         sigma = math.hypot(8.0, 3.0 * max(float(m["alt"]), 100.0) / float(m["cam_fx"]))
         src, en = F2.e0(ok_d, d_en, rep, sigma)
         ok = en is not None
+        if ok:
+            p = F2.answer_confidence(en, places, rep, sigma)
         trace.update(e0=src, prob=p, answered=ok, sigma_m=sigma)
         if not ok:
             trace.setdefault("reason", f"e0 {src}")
         trace["seconds"]["total"] = time.perf_counter() - t_start
         if not ok:
             return None
-        if src in ("B", "B+D") and rep is not None and src == "B":
-            p = 0.5
         lat, lon = S.to_wgs84(en[0], en[1], self.crs)
         return Fix(lat, lon, p)

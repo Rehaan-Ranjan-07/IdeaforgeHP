@@ -1,7 +1,8 @@
-"""low_alt 2.0.0 = F'' on D's side: settings, reach NMS, X4 pose with the BIC accept.
+"""low_alt 2.0.0 = F'' on D's side: settings, reach NMS, X4 pose with the BIC accept; 2.2.0: the a-contrario confidence.
 
 Port of final_low_jet/code (kit/ours/code/eval/x4_pose.py + final/x4_bic.py, x3_rerank.py's early stop, q04_vote_cfog.py's
-GEOLOC_NMS_REACH). The numbers are the source's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
+GEOLOC_NMS_REACH; 2.2.0: x3_rerank.py's GEOLOC_X3_CONF places and f2_combine.py's confidence column, final/confidence.py
+vendored as low_alt/confidence.py). The numbers are the source's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
 its mode, and legacy turns every F'' part off (the 1.x pipeline, constants.json and rule/ as they were).
 
 scipy is imported inside functions (see low_alt/__init__.py).
@@ -24,9 +25,12 @@ def settings():
     s["mode"] = mode
     if mode == "legacy":
         s.update(nms_reach={"on": False, "max_alt_m": 0.0}, x3_early_stop_inliers=0, answer="frozen_rule",
-                 x4={"on": False}, samf="paper", prep=None, b={"on": False})
-    elif "GEOLOC_LOW_B" in os.environ:
-        s["b"] = dict(s["b"], on=os.environ["GEOLOC_LOW_B"] == "1")
+                 x4={"on": False}, samf="paper", prep=None, b={"on": False}, x3_conf={"on": False, "reserve_s": 0.0})
+    else:
+        if "GEOLOC_LOW_B" in os.environ:
+            s["b"] = dict(s["b"], on=os.environ["GEOLOC_LOW_B"] == "1")
+        if "GEOLOC_X3_CONF" in os.environ:
+            s["x3_conf"] = dict(s["x3_conf"], on=os.environ["GEOLOC_X3_CONF"] == "1")
     if "GEOLOC_B_START" in os.environ and s.get("b"):
         if os.environ["GEOLOC_B_START"] not in ("lazy", "eager"):
             raise ValueError(f"GEOLOC_B_START={os.environ['GEOLOC_B_START']!r}: expected lazy or eager")
@@ -119,6 +123,38 @@ def x4_bic(pq, ps, g, q_w, q_h, crop, axis_offset, alt, x3_en, cfg):
         return x3_en[0], x3_en[1], info
     info["x4_accepted"] = 1
     return r["e"], r["n"], info
+
+
+# ----------------------------------------------------------------------------------------------------- confidence
+def x3_conf_places(cand_log, alt, cam_fx):
+    """x3_rerank.py's x3_conf_places (GEOLOC_X3_CONF, 6 Dec package): evidence of every valid X3 fit against this frame's own null.
+    cand_log: one dict per matched candidate in match order, rank / inl / matches / valid / e / n (e, n rounded to 0.01 m as the
+    source logs them) and confonly=True for the confidence-only matches after an early stop. Returns [[e, n, log10 NFA]], answer
+    fits first, then the confidence-only fits (the source's order)."""
+    from . import confidence as CONF
+    conf_inl = [(e_["rank"], e_["inl"]) for e_ in cand_log]
+    same = 2.0 * math.hypot(8.0, 3.0 * max(float(alt), 100.0) / float(cam_fx))   # E0 radius: one place
+    fits = [e_ for e_ in cand_log if e_["valid"] and e_.get("e") is not None]
+
+    def place(e_):
+        null = [n_ for k_, n_ in conf_inl if not any(f_["rank"] == k_ and math.hypot(f_["e"] - e_["e"], f_["n"] - e_["n"]) <= same for f_ in fits)]
+        lv = CONF.log10_nfa_d_frame(e_["inl"], null, len(conf_inl))
+        if lv is None:
+            lv = CONF.log10_nfa_d(e_["matches"], e_["inl"], len(conf_inl))
+        return [e_["e"], e_["n"], round(lv, 3)]
+    return [place(e_) for e_ in fits if not e_.get("confonly")] + [place(e_) for e_ in fits if e_.get("confonly")]
+
+
+def answer_confidence(answer_en, places, b, sigma):
+    """f2_combine.py's confidence column: a-contrario posterior of the answer's place over D's verified places and B's checked place
+    (B's place counts whenever B checked one, also when its block test refused it). Places within 2 sigma are one place."""
+    from . import confidence as CONF
+    pl = [tuple(p) for p in (places or [])]
+    if b is not None and b.get("est_e") is not None and b.get("sig_blocks") is not None and b.get("thr") is not None:
+        be, bn = float(b["est_e"]), float(b["est_n"])
+        if math.isfinite(be) and math.isfinite(bn):
+            pl.append((be, bn, CONF.log10_nfa_b(float(b["sig_blocks"]), float(b["thr"]))))
+    return CONF.confidence(answer_en, pl, 2 * sigma)
 
 
 # ------------------------------------------------------------------------------------------------------------- E0

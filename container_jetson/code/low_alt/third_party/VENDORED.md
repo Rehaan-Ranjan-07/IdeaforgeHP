@@ -61,4 +61,6 @@ The DEM tile itself is data, not code: `data/dem/` (Copernicus GLO-30, N27 E071)
 
 `final_prep/` = `code/preprocess/` (finalised UAV preprocessing, `PATCHES.md` there) without weights, caches and the example CSV. One file differs:
 `tirpp/madcow.py` is a shim onto `low_alt/madcow_np.py` (torch-free, Jetson-bit-exact) instead of the delivered torch implementation.
+low_alt 2.2.0 (6 Dec 2026): `main.py` and `tirpp/enhance.py` re-taken from the 6 Dec package (CLAHE after Restormer + MaDCoW, extra output
+`ortho_clahe`; `clahe` no longer imports `denoise`); see `final_prep/PATCHES.md`.
 `samf_d1/` = `kit/ours/d1/` inference files only: `samf_d1_embed.py`, `samf_dinov2/{model,parser.py}`, `dinov2-base/config.json` (training, test and dataset scripts left out).

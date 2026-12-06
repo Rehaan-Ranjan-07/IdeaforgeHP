@@ -401,3 +401,148 @@ def test_release_gpu_cache_per_frame(monkeypatch):
     ar.release_gpu_cache()                                                     # never fails a frame
     monkeypatch.delitem(sys.modules, "torch")
     ar.release_gpu_cache()                                                     # torch not loaded: nothing happens
+
+
+# ------------------------------------------------------------------------------- 2.2.0: CLAHE frame (6 Dec package)
+def test_final_prep_clahe_is_on_by_default_and_needs_no_denoise():
+    src = open(os.path.join(FINAL, "main.py")).read()
+    assert "clahe_after=True, clahe_clip=2.0, clahe_blend=1.0" in src and "ortho_clahe=" in src
+    assert "fill_invalid" not in open(os.path.join(FINAL, "tirpp", "enhance.py")).read()
+    r = run_py(f"""
+        import sys
+        import numpy as np
+        sys.path.insert(0, {FINAL!r})
+        from tirpp.enhance import clahe
+        rs = np.random.RandomState(0)
+        x = rs.rand(64, 80).astype(np.float32) * 0.2 + 0.4
+        v = np.ones(x.shape, bool); v[:, :10] = False
+        y, _ = clahe(x, v, clip=2.0, blend=1.0)
+        assert y.shape == x.shape and (y[~v] == 0).all() and y[v].std() > x[v].std()
+        print("ok")
+    """)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_prep_v2_final_frame_values():
+    base = {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"}
+    ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", base)
+    assert ok.returncode == 0 and ok.stdout.strip() == "clahe", ok.stderr               # default: the CLAHE frame
+    ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", dict(base, GEOLOC_PREP_FINAL_FRAME="plain"))
+    assert ok.returncode == 0 and ok.stdout.strip() == "plain", ok.stderr
+    r = run_py("import low_alt.prep_v2", dict(base, GEOLOC_PREP_FINAL_FRAME="wallis"))
+    assert r.returncode != 0 and "GEOLOC_PREP_FINAL_FRAME" in r.stderr
+
+
+@pytest.mark.parametrize("frame", ["clahe", "plain", "missing"])
+def test_prep_v2_final_frame_picks_the_tiles(tmp_path, frame):
+    """clahe: the CLAHE ortho is both the retrieval and the match tile; plain: ortho / Wallis ortho (5 Dec F'')."""
+    pytest.importorskip("cv2")
+    img = tmp_path / "f.png"
+    r = run_py(f"""
+        import types
+        import cv2, numpy as np
+        cv2.imwrite({str(img)!r}, np.full((256, 320), 3000, np.uint16))
+        from low_alt import prep_v2
+        class PP:
+            dem = types.SimpleNamespace(heights=lambda meta, anchor: dict(h=200.0, dz=float("nan")))
+            def process(self, raw, meta, window=None, gsd=None, anchor=None):
+                o = dict(mask=np.ones((320, 320), bool), ortho=np.full((320, 320), 0.1, np.float32),
+                         ortho_wallis=np.full((320, 320), 0.2, np.float32), ortho_clahe=np.full((320, 320), 0.3, np.float32),
+                         branch="low", dem_weight=0.0, dem_mode="flat", h=200.0, times_ms={{}})
+                if {frame!r} == "missing":
+                    o["ortho_clahe"] = None
+                return o
+        prep_v2._cache["final"] = PP()
+        prep_v2._cache["F"] = types.SimpleNamespace(R_nc_from_ps=lambda y, p, r: np.eye(3), Window=lambda *a: a)
+        meta = dict(alt=200.0, yaw=0.0, pitch=0.0, roll=0.0, cam_fx=200.0, cam_fy=200.0)
+        try:
+            tile, valid, geo, tile_m = prep_v2._compute_final({str(img)!r}, meta, None)
+        except RuntimeError as e:
+            print("raised", e)
+        else:
+            print(geo["prep_frame"], float(tile.mean()), float(tile_m.mean()), tile is tile_m)
+    """, {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match",
+          "GEOLOC_PREP_FINAL_FRAME": "clahe" if frame == "missing" else frame})
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.split()
+    if frame == "clahe":
+        assert out[0] == "clahe" and abs(float(out[1]) - 0.3) < 1e-6 and abs(float(out[2]) - 0.3) < 1e-6 and out[3] == "False"
+    elif frame == "plain":
+        assert out[0] == "plain" and abs(float(out[1]) - 0.1) < 1e-6 and abs(float(out[2]) - 0.2) < 1e-6
+    else:
+        assert out[0] == "raised" and "ortho_clahe" in r.stdout
+
+
+# ------------------------------------------------------------------------------- 2.2.0: confidence (6 Dec package)
+def test_confidence_module_is_the_source_file():
+    """low_alt/confidence.py = final/confidence.py of the 6 Dec package (only a vendoring line put before its docstring)."""
+    import hashlib
+    lines = open(os.path.join(CODE, "low_alt", "confidence.py")).read().splitlines(keepends=True)
+    assert lines[0].startswith('"""Vendored verbatim') and lines[2].startswith("Confidence of an F'' answer")
+    assert hashlib.sha256("".join(lines[3:]).encode()).hexdigest().startswith("0be2a323b52c797d")
+
+
+def test_x3_conf_settings(monkeypatch):
+    monkeypatch.delenv("GEOLOC_LOW_MODE", raising=False)
+    monkeypatch.delenv("GEOLOC_X3_CONF", raising=False)
+    assert F2.settings()["x3_conf"] == {"on": True, "reserve_s": 3.0}
+    monkeypatch.setenv("GEOLOC_X3_CONF", "0")
+    assert not F2.settings()["x3_conf"]["on"]
+    monkeypatch.setenv("GEOLOC_LOW_MODE", "legacy")
+    monkeypatch.setenv("GEOLOC_X3_CONF", "1")
+    assert not F2.settings()["x3_conf"]["on"]                                  # legacy: every F'' part off
+
+
+def _source_conf_places(cand_log, alt, cam_fx):
+    """x3_rerank.py (6 Dec package) lines for x3_conf_places, verbatim apart from names."""
+    from low_alt import confidence as CONF
+    conf_inl = [(e_["rank"], e_["inl"]) for e_ in cand_log]
+    conf_places = []
+    same = 2.0 * math.hypot(8.0, 3.0 * max(float(alt), 100.0) / float(cam_fx))
+    fits = [e_ for e_ in cand_log if e_["valid"] and e_.get("e") is not None]
+    for e_ in fits:
+        if e_.get("confonly"):
+            continue
+        null = [n_ for k_, n_ in conf_inl if not any(f_["rank"] == k_ and math.hypot(f_["e"] - e_["e"], f_["n"] - e_["n"]) <= same for f_ in fits)]
+        l = CONF.log10_nfa_d_frame(e_["inl"], null, len(conf_inl))
+        if l is None:
+            l = CONF.log10_nfa_d(e_["matches"], e_["inl"], len(conf_inl))
+        conf_places.append([e_["e"], e_["n"], round(l, 3)])
+    for e_ in fits:
+        if e_.get("confonly"):
+            null = [n_ for k_, n_ in conf_inl if not any(f_["rank"] == k_ and math.hypot(f_["e"] - e_["e"], f_["n"] - e_["n"]) <= same for f_ in fits)]
+            l = CONF.log10_nfa_d_frame(e_["inl"], null, len(conf_inl))
+            conf_places.append([e_["e"], e_["n"], round(l if l is not None else CONF.log10_nfa_d(e_["matches"], e_["inl"], len(conf_inl)), 3)])
+    return conf_places
+
+
+def test_x3_conf_places_match_the_source():
+    rs = np.random.RandomState(3)
+    for trial in range(300):
+        n_main = rs.randint(1, 11)
+        log = []
+        for k in range(rs.randint(n_main, 11)):
+            inl = int(rs.choice([0, 3, 8, 15, 22, 40, 120]))
+            ent = dict(rank=k, inl=inl, matches=inl + int(rs.randint(0, 200)), valid=bool(inl >= 15 and rs.rand() < 0.8))
+            if k >= n_main:
+                ent["confonly"] = True
+            if ent["valid"]:
+                ent.update(e=round(float(rs.choice([0.0, 30.0, 900.0, 2500.0]) + rs.normal(0, 5)), 2), n=round(float(rs.normal(0, 400)), 2))
+            log.append(ent)
+        alt = float(rs.choice([80.0, 150.0, 400.0, 700.0]))
+        assert F2.x3_conf_places(log, alt, 200.27) == _source_conf_places(log, alt, 200.27), trial
+
+
+def test_answer_confidence_matches_f2_combine():
+    from low_alt import confidence as CONF
+    sg = 15.0
+    D = [[0.0, 0.0, -12.0]]                                                    # one strong D place
+    assert F2.answer_confidence((0.0, 0.0), D, None, sg) == CONF.confidence((0.0, 0.0), [(0.0, 0.0, -12.0)], 2 * sg)
+    assert F2.answer_confidence((0.0, 0.0), D, None, sg) > 0.999
+    b = dict(status="no_match", est_e=1000.0, est_n=0.0, sig_blocks=9.0, thr=2.0)   # B checked a far place (refused): still a competitor
+    want = CONF.confidence((0.0, 0.0), [(0.0, 0.0, -12.0), (1000.0, 0.0, CONF.log10_nfa_b(9.0, 2.0))], 2 * sg)
+    assert F2.answer_confidence((0.0, 0.0), D, b, sg) == want and want < F2.answer_confidence((0.0, 0.0), D, None, sg)
+    assert F2.answer_confidence((0.0, 0.0), D, dict(status="no_match", reason="no candidate"), sg) == F2.answer_confidence((0.0, 0.0), D, None, sg)
+    only_b = F2.answer_confidence((1000.0, 0.0), None, dict(b, status="ok"), sg)  # B alone: its block evidence vs "none of them"
+    assert abs(only_b - 1.0 / (1.0 + 10 ** CONF.log10_nfa_b(9.0, 2.0))) < 1e-12
+    assert F2.answer_confidence((500.0, 0.0), D, None, sg) == 0.0              # answer at no verified place

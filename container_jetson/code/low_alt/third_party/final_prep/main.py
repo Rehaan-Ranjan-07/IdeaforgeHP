@@ -50,7 +50,7 @@ sys.path.insert(0, str(HERE))
 
 from dem_block import DemBlock                                   # noqa: E402
 from thermal_prep import ThermalPrep                             # noqa: E402
-from tirpp.enhance import adaptive_wallis, robust_normalize      # noqa: E402
+from tirpp.enhance import adaptive_wallis, clahe, robust_normalize      # noqa: E402
 from tirpp.geometry import Camera                                # noqa: E402
 from tirpp.madcow import MaDCoWWarper                            # noqa: E402
 
@@ -59,7 +59,7 @@ SENSOR_HW = (256, 320)
 
 class Preprocessor:
     def __init__(self, weights_dir=HERE / "weights", dem=HERE / "dem_tiles", alt_threshold=500.0, device=None,
-                 high_sensor_fix=True, wallis=True, tta=False, dem_type="dsm"):
+                 high_sensor_fix=True, wallis=True, tta=False, dem_type="dsm", clahe_after=True, clahe_clip=2.0, clahe_blend=1.0):
         weights_dir = Path(weights_dir)
         ckpt, maps = weights_dir / "restormer_thermal_merged.pth", weights_dir / "camera_maps.npz"
         for f in (ckpt, maps):
@@ -71,6 +71,7 @@ class Preprocessor:
         self.thr = float(alt_threshold)
         self.high_sensor_fix = high_sensor_fix
         self.wallis = wallis
+        self.clahe_after, self.clahe_clip, self.clahe_blend = clahe_after, clahe_clip, clahe_blend
         self._warpers = {}
 
     # ------------------------------------------------------------------ helpers
@@ -129,6 +130,9 @@ class Preprocessor:
             wal, _ = adaptive_wallis(frame, mask)
             wal[~mask] = 0
             imgs.append(wal)
+        if self.clahe_after:   # CLAHE on the denoised + MaDCoW frame (same stage as Wallis, not stacked on it); extra ortho image
+            cl, _ = clahe(frame, mask, clip=self.clahe_clip, blend=self.clahe_blend)
+            imgs.append(cl)
         t4 = time.perf_counter(); t["wallis"] = t4 - t3
 
         return dict(branch=branch, alt=alt, dn=dn, rng=rng, imgs=imgs, mask=mask, W=W, t=t, t0=t0, t4=t4, frame=frame)
@@ -142,7 +146,8 @@ class Preprocessor:
         t5 = time.perf_counter(); t["dem"] = t5 - t4
         t["total"] = t5 - t0
         return dict(branch=branch, alt=alt, day_night=dn, p99_p1_range=rng,
-                    ortho=d["ortho"][0], ortho_wallis=d["ortho"][1] if self.wallis else None, mask=d["mask"],
+                    ortho=d["ortho"][0], ortho_wallis=d["ortho"][1] if self.wallis else None,
+                    ortho_clahe=d["ortho"][-1] if self.clahe_after else None, mask=d["mask"],
                     window=d["window"], h=d["h"], dem_mode=d["mode"], dem_weight=d["w"],
                     warped=frame, warped_mask=mask, map_x=W.map_x, map_y=W.map_y,
                     times_ms={k: round(v * 1e3, 1) for k, v in t.items()})
@@ -169,6 +174,9 @@ def main():
     ap.add_argument("--frames", nargs="*", default=None)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--no-wallis", action="store_true")
+    ap.add_argument("--no-clahe", action="store_true", help="skip CLAHE (default: ON, writes ortho_clahe/; applied after Restormer + MaDCoW)")
+    ap.add_argument("--clahe-clip", type=float, default=2.0)
+    ap.add_argument("--clahe-blend", type=float, default=1.0)
     ap.add_argument("--high-no-sensor-fix", action="store_true",
                     help="skip devignette/destripe in the >= threshold branch")
     ap.add_argument("--tta", action="store_true", help="Restormer x8 test-time augmentation (slower)")
@@ -176,7 +184,7 @@ def main():
     a = ap.parse_args()
 
     pp = Preprocessor(a.weights, a.dem, a.alt_threshold, a.device, not a.high_no_sensor_fix, not a.no_wallis,
-                      a.tta, a.dem_type)
+                      a.tta, a.dem_type, not a.no_clahe, a.clahe_clip, a.clahe_blend)
     print(f"Restormer on {pp.prep.dev} | DEM: {'tiles from ' + str(a.dem) if pp.dem_used else 'none -> flat ground'} | "
           f"threshold {pp.thr:.0f} m", flush=True)
     meta = {r["filename"]: r for r in csv.DictReader(open(a.meta))}
@@ -185,7 +193,7 @@ def main():
         names = names[:a.limit]
     if not names:
         sys.exit("no frame of the metadata file was found in --images")
-    subs = ["ortho", "mask"] + ([] if a.no_wallis else ["ortho_wallis"]) + (["warped", "maps"] if a.save_warped else [])
+    subs = ["ortho", "mask"] + ([] if a.no_wallis else ["ortho_wallis"]) + ([] if a.no_clahe else ["ortho_clahe"]) + (["warped", "maps"] if a.save_warped else [])
     for s in subs:
         (a.out / s).mkdir(parents=True, exist_ok=True)
 
@@ -203,6 +211,8 @@ def main():
         cv2.imwrite(str(a.out / "mask" / f"{stem}.png"), o["mask"].astype(np.uint8) * 255)
         if o["ortho_wallis"] is not None:
             cv2.imwrite(str(a.out / "ortho_wallis" / f"{stem}.png"), to_u16(o["ortho_wallis"], o["mask"]))
+        if o["ortho_clahe"] is not None:
+            cv2.imwrite(str(a.out / "ortho_clahe" / f"{stem}.png"), to_u16(o["ortho_clahe"], o["mask"]))
         if a.save_warped:
             cv2.imwrite(str(a.out / "warped" / f"{stem}.png"), to_u16(o["warped"], o["warped_mask"]))
             np.savez_compressed(a.out / "maps" / f"{stem}.npz", map_x=o["map_x"], map_y=o["map_y"])

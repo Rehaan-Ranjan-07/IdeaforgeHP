@@ -20,6 +20,10 @@ Independent switches (env vars):
                                    MaDCoW -> Wallis below 500 m, sensor fix -> MaDCoW -> Restormer above, one DEM block. Needs
                                    GEOLOC_PREP_WALLIS=match and neither _THERMAL nor _MADCOW; its MaDCoW is low_alt/madcow_np.py
                                    (final_prep/tirpp/madcow.py is a shim), its DEM gate and anchor are its own (nadir_crop_final)
+    GEOLOC_PREP_FINAL_FRAME=clahe|plain   which output of the finalised preprocessing is D's frame (low_alt 2.2.0). clahe
+                                   (default): the final image after CLAHE (Restormer + MaDCoW + CLAHE) is BOTH the retrieval
+                                   tile and the match tile (CFOG / X3 / B); plain: the 5 Dec F'' (retrieval = plain ortho,
+                                   match = Wallis ortho)
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -73,6 +77,7 @@ DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or fold
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
 DEM_ON = bool(DEM)
 FINAL = os.environ.get("GEOLOC_PREP_FINAL", "")                # folder of the finalised preprocessing (third_party/final_prep); "" = off
+FINAL_FRAME = _env("GEOLOC_PREP_FINAL_FRAME", "clahe", ("clahe", "plain"))   # source: geoloc/prep_v2.py of the 6 Dec package
 CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk frame cache (see nadir_crop_v2)
 H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
 
@@ -354,8 +359,14 @@ def _compute_final(path, meta, centre):
     valid = np.asarray(o["mask"], bool)
     if valid.mean() < MIN_VALID:
         raise RuntimeError(f"nadir tile is {valid.mean():.0%} valid")
-    tile = np.where(valid, o["ortho"], 0).astype(np.float32)
-    tile_m = np.where(valid, o["ortho_wallis"], 0).astype(np.float32) if o["ortho_wallis"] is not None else None
+    if FINAL_FRAME == "clahe":                                 # the final image after CLAHE is the frame everywhere
+        if o.get("ortho_clahe") is None:
+            raise RuntimeError("GEOLOC_PREP_FINAL_FRAME=clahe but the preprocessing produced no ortho_clahe (clahe_after off?)")
+        tile = np.where(valid, o["ortho_clahe"], 0).astype(np.float32)
+        tile_m = tile.copy()
+    else:
+        tile = np.where(valid, o["ortho"], 0).astype(np.float32)
+        tile_m = np.where(valid, o["ortho_wallis"], 0).astype(np.float32) if o["ortho_wallis"] is not None else None
     now = time.perf_counter()
     STATS["frames"] += 1
     STATS["seconds"] += now - t_start
@@ -366,7 +377,7 @@ def _compute_final(path, meta, centre):
     geo = dict(offset_n_m=float(n_c), offset_e_m=float(e_c), bearing=0.0,
                tilt=float(np.degrees(np.arccos(np.clip(R[2, 2], -1, 1)))), footprint_m=float(CROP_PX * gsd), crop_px=CROP_PX,
                prep_madcow_ok=1, prep_warp_s=float(o["times_ms"].get("madcow", 0)) / 1e3, prep_s=float(now - t_start),
-               prep_branch=o["branch"], dem_w=float(o["dem_weight"]), dem_mode=o["dem_mode"], dem_h=float(o["h"]),
+               prep_branch=o["branch"], prep_frame=FINAL_FRAME, dem_w=float(o["dem_weight"]), dem_mode=o["dem_mode"], dem_h=float(o["h"]),
                dem_dz=float(hd["dz"]) if hd["dz"] == hd["dz"] else float("nan"))
     return tile, valid, geo, tile_m
 
@@ -378,7 +389,7 @@ def nadir_crop_final(path, meta, centre):
     import json
     stem = os.path.splitext(os.path.basename(path))[0]
     c = "none" if centre is None else f"{float(centre[0]):.6f}_{float(centre[1]):.6f}"
-    f = os.path.join(CACHE, f"{stem}_final_d{int(DEM_ON)}_a{float(meta['alt']):.3f}_c{c}.npz")
+    f = os.path.join(CACHE, f"{stem}_final_{FINAL_FRAME}_d{int(DEM_ON)}_a{float(meta['alt']):.3f}_c{c}.npz")
     if os.path.exists(f):
         try:
             z = np.load(f, allow_pickle=False)
@@ -425,7 +436,7 @@ def summary():
     """End-of-run line: frames processed and MaDCoW fallbacks."""
     n = max(STATS["frames"], 1)
     if FINAL:
-        s = f"prep_v2 FINAL ({FINAL}): {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame"
+        s = f"prep_v2 FINAL ({FINAL}, frame={FINAL_FRAME}): {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame"
         if DEM_ON:
             s += f" dem={os.path.basename(DEM)} ({STATS['dem_active']}/{STATS['dem_frames']} frames with w>0)"
         return s
