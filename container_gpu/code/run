@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Entry point (serve protocol: interface/SPEC.md).
+
+GDAL's raster block cache is capped at GDAL_CACHEMAX = 512 MB unless the environment sets it (run 1.3.0; both pipelines read map
+windows through rasterio in this process, and the RAM is shared with the GPU).
+
+    /data/code/run serve
+
+1. Load everything (models, /data/preprocess indexes, map tiles), then print READY. Start-up is untimed (limit 10 min),
+   so build any TensorRT engines here, under /tmp
+   (never ship them in preprocess/; Jetson-only prebuilt engines in models/ are allowed with a build fallback).
+   The map artefacts come from code/preprocess only: each pipeline checks its own in /data/preprocess and never builds them
+   (run 1.4.0). A pipeline whose essential artefacts are missing logs what is missing and answers no_match; when neither
+   pipeline could load, serve stops here (exit 1, no READY).
+2. Read the metadata header line from stdin, then one row per image; the image is /data/dataset/images/<filename>.
+3. For each row print exactly one line within 30 s, flushed:
+       RESULT,<filename>,match,<lat>,<lon>,<confidence>
+       RESULT,<filename>,no_match,,,
+   lat/lon is the UAV position (WGS84).
+
+Only lines starting with RESULT, count; log to stderr. All folders except /tmp are read-only.
+Folders can be overridden for local tests: GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR, GEOLOC_PREPROCESS_DIR, GEOLOC_IMAGES_DIR.
+"""
+import csv
+import os
+import sys
+
+MAP = os.environ.get("GEOLOC_MAP_DIR", "/data/map")
+MODELS = os.environ.get("GEOLOC_MODELS_DIR", "/data/models")
+PREPROCESS = os.environ.get("GEOLOC_PREPROCESS_DIR", "/data/preprocess")
+IMAGES = os.environ.get("GEOLOC_IMAGES_DIR", "/data/dataset/images")
+
+
+def load():
+    """Load both pipelines once, before READY."""
+    import altitude_router
+    return altitude_router.AltitudeRouter()
+
+
+def localize_one(image_path, meta, router):
+    """Return (lat, lon, confidence) or None for no_match.
+
+    image_path: 16-bit grayscale PNG, 320x256, not undistorted.
+    meta: metadata row as a dict of strings (interface/metadata.schema.json).
+    """
+    return router.localize_one(image_path, meta)
+
+
+def main():
+    if sys.argv[1:] != ["serve"]:
+        sys.exit("usage: run serve")
+    os.environ.setdefault("GDAL_CACHEMAX", "512")      # MB; before any raster is opened (run 1.3.0)
+    state = load()
+    states = getattr(state, "states", None)
+    if states and all(v is None for v in states.values()):
+        sys.exit("serve stopped before READY: no pipeline could load (essential map artefacts or models missing; the log above "
+                 "names them). Run code/preprocess on this map into /data/preprocess first.")
+    print("READY", flush=True)
+    header = next(csv.reader([sys.stdin.readline()]))
+    for line in iter(sys.stdin.readline, ""):
+        if not line.strip():
+            continue
+        meta = dict(zip(header, next(csv.reader([line]))))
+        name = meta.get("filename", "")
+        if not name:
+            print(f"row without a filename, skipped: {line.strip()[:200]!r}", file=sys.stderr, flush=True)
+            continue
+        try:
+            fix = localize_one(f"{IMAGES}/{name}", meta, state)
+        except Exception as e:  # one bad image must not end the run
+            print(f"{name}: {e!r}", file=sys.stderr, flush=True)
+            fix = None
+        if fix is None:
+            print(f"RESULT,{name},no_match,,,", flush=True)
+        else:
+            lat, lon, conf = fix
+            print(f"RESULT,{name},match,{lat:.8f},{lon:.8f},{conf:.3f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

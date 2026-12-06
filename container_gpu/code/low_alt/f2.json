@@ -1,0 +1,41 @@
+{
+  "_note": "low_alt 2.0.0 = F'' (final_low_jet, audit 3, 5 Dec 2026), kept apart from constants.json (the frozen 1.x constants stay byte-identical). GEOLOC_LOW_MODE=legacy restores the 1.x behaviour exactly (frozen rule, no X4, 1-tile NMS, all 10 X3 candidates, preprocessing chain of constants.json, paper SAMF). Origins and exposure of each number: FINAL_AUDIT.md / constants_sweep/ in the `final_low_jet` package. 2.1.0 adds B's back-end (b) and E0. 2.2.0 (6 Dec package): the CLAHE frame (prep_v2 GEOLOC_PREP_FINAL_FRAME, default clahe) and the a-contrario confidence; x3_conf = the confidence-only X3 matches after an early stop (GEOLOC_X3_CONF), skipped once less than reserve_s seconds of the frame budget are left, never a winner. 2.2.1: confidence.on = false by default (GEOLOC_LOW_CONF=1 turns it on): Fix.confidence is then 2.1.1's (X3 inlier ratio, 0.5 for B alone) and the x3_conf matches never run. 3.3.0: b.start = eager (B's worker starts in load(), before READY). 3.4.0: b.start = lazy again, so B never loads for high-altitude frames (it starts on the first low-altitude frame), and b.wait_on_start = true: a frame that arrives while B is starting waits for it within its own time budget instead of using D alone; GEOLOC_B_START=eager restores 3.3.0.",
+  "mode": "f2",
+  "prep": {
+    "GEOLOC_PREP": "v2",
+    "GEOLOC_PREP_WALLIS": "match",
+    "GEOLOC_TAD": "off",
+    "GEOLOC_PYR_X2": "1"
+  },
+  "nms_reach": {
+    "on": true,
+    "max_alt_m": 250.0
+  },
+  "x3_early_stop_inliers": 30,
+  "confidence": {
+    "on": false
+  },
+  "x3_conf": {
+    "on": true,
+    "reserve_s": 3.0
+  },
+  "answer": "x3_valid",
+  "x4": {
+    "on": true,
+    "prior_deg": 3.0,
+    "prior_h_frac": 0.15,
+    "f_scale_px": 2.0,
+    "min_points": 18
+  },
+  "samf": "d1",
+  "b": {
+    "on": true,
+    "overlap": true,
+    "budget_s": 8.5,
+    "min_budget_s": 2.0,
+    "safety_s": 2.0,
+    "index_subdir": "B",
+    "start": "lazy",
+    "wait_on_start": true
+  }
+}

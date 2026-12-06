@@ -1,0 +1,8 @@
+# Made by scripts/sync_code.sh from ../container_jetson; never edit them here.
+# code/ is committed (sync_code.sh --check keeps it equal to the committed container_jetson/code).
+# models/ is not: the weights stay in ../container_jetson/models (see the README there) and in frozen/solution.tar.
+/models/
+*.tar
+*.tar.gz
+__pycache__/
+*.pyc

@@ -4,8 +4,8 @@ Jetson Orin NX 16 GB (15 W) submission, following the end-term team kit (`interf
 `run serve` protocol, `code/preprocess`, 10 min start-up, two images (this one and `../container_gpu`) with the same setup.
 
 **This folder is the single source of the pipeline.** `code/` and `models/` here run unchanged on the GPU server;
-`../container_gpu/scripts/sync_code.sh` copies them there (not committed yet: at this commit `../container_gpu/` holds only
-`.gitkeep`). The code has no Jetson-only paths (it uses `cuda` when
+`../container_gpu/scripts/sync_code.sh` copies them there (`--check` verifies the copy and the shared pins). The code has no
+Jetson-only paths (it uses `cuda` when
 available), so there is no `x86/` package and no `PLATFORM_DIFFERENCES.md`. Do not add a platform-specific change that
 improves accuracy on only one platform: ideaForge compares the two runs and penalises it. The platform differences
 (base image, CUDA, torch wheel, `--runtime nvidia` vs `--gpus all`) are tabled in `../container_gpu/README.md`.
@@ -119,5 +119,5 @@ After 6 Dec keep the overall approach; list every later change in the report.
 - Measure on the Jetson (above); altitude split is set to 750 m (low_alt F'' below, high_alt from 750 m; was 500 m); re-check after Jetson measurements. Image preprocessing order is fixed per pipeline, not switched on altitude (6 Dec): low_alt Restormer -> MaDCoW -> DEM, high_alt MaDCoW -> Restormer -> DEM.
 - After the map release: put the DEM tiles of the released region in `models/dem/` (the preprocessing runs offline on the
   GPU server, so they must be in `models/` before the final freeze).
-- Build and test `../container_gpu` on an x86 + GPU machine (Blackwell if available); run
-  `preprocess` there and serve on both platforms with the same output.
+- Re-test `../container_gpu` (steps in its README) with the current code on an x86 + GPU machine (Blackwell if available);
+  run `preprocess` there and serve on both platforms with the same output (last x86 run: low_alt 2.1.1, 6 Dec).

@@ -1,4 +1,0 @@
-numpy
-opencv-python
-torch            # Restormer (GPU recommended) and MaDCoW's solver (CPU)
-rasterio         # only needed when a DEM .tif is placed in dem_tiles/
