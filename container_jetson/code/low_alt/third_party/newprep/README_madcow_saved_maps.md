@@ -1,10 +1,10 @@
 # MaDCoW with saved maps -> nadir ortho (option A of PREPROCESSING_REVIEW.md)
 
-`code/nadir.py` is **byte-identical** to the one in `madcow_rect_nadir10.zip`. The only change is upstream of it: MaDCoW's
+`code/nadir.py` is **byte-identical** to the one in the source MaDCoW package. The only change is upstream of it: MaDCoW's
 warp is saved when it runs (one `np.savez_compressed(... map_x, map_y)` line), so nadir.py reads exact maps instead of
 rebuilding them (`--maps`).
 
-## Run (10 Dahisar frames are already done in `out/`)
+## Run (10 frames are already done in `out/`)
 ```
 python code/run_madcow_saved_maps.py --images <raw dir> --meta meta/metadata.csv --out out [--frames a.png ...]
 python code/nadir.py --processed out/frames --maps out/maps --meta meta/metadata.csv --out out/nadir
@@ -23,7 +23,7 @@ Chain used: robust normalise (0.1-99.9 %) -> MaDCoW-rect -> **save maps** -> Wal
 | `out/nadir/ortho16, ortho8, mask, results.csv` | north-up nadir ortho + georeference (same format as the old zip) |
 | `out/madcow_log.csv` | per-frame MaDCoW solve / save timings |
 
-## Results (10 Dahisar frames, Apple M3 Pro; vs the raw-frame ortho on the same grid)
+## Results (10 frames; vs the raw-frame ortho on the same grid)
 | Mean | Old zip (rebuilt maps) | This package (saved maps) |
 |---|---|---|
 | PSNR (dB) | 20.6 | 29.2 |
