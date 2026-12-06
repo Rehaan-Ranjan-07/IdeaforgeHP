@@ -3,6 +3,23 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## Unreleased (2026-12-06): neuron-pruned Restormer is the default checkpoint; the loader takes the original or a pruned file
+
+`models/high_alt/weights/restormer_thermal_merged.pth` is now the pruned model (same file name, so no path changes): 3,105 of 19,896 GDFN hidden
+neurons removed (35 of the 44 blocks get a narrower feed-forward layer; all blocks are kept), repaired block by block against the unpruned
+model's output. Parameters 26.1 M -> 23.0 M, 193.4 -> 183.7 GMACs at 256x320 (5.0 % fewer). Answers are NOT bit-identical to 8.0.0: on 300 held-out
+frames the pruned output is 61.1 dB PSNR (p5 54.8, min 49.4) from the unpruned output; geolocation answers were not re-run. Speed: about 3 % faster
+on a data-centre GPU at 256x320 (fp32 334 -> 324 ms, fp16 192 -> 187 ms); not measured on the Jetson. No version number is bumped here.
+SHA-256 of the file `3ae8c1d16c9a1230700fd13d46db67c8cc927b1fb8be06cffaaca74233d15f0d` (unpruned original `9ce6941ddf3208d21709c07dc0ab65a3c25d61044828df061e8af4256c2894dd`).
+
+Loader (`image_proc/restormer_arch.py`, same edit in the two `low_alt/third_party` copies): `Restormer(..., hid=None)` takes an optional
+per-block GDFN hidden width (`{"stage.i": width}`), `hid=None` is the original shape. `load_restormer(path, weights_only=False)` loads strictly;
+the widths of a pruned model come from `ck["hid"]` inside the .pth (this file), else `"hid"` in `<ckpt>.json` beside it, else the original model.
+`slice_state_dict(sd, keep)` cuts kept neurons out of a state dict. `ThermalPrep` in `image_proc`, `final_prep` and `newprep` loads through it;
+`low_alt/prep_v2.py` also links the `.json` beside a checkpoint. Checked: the unpruned weights give bit-identical output with the old and the
+new code; `tests/high_alt/test_restormer_pruned.py` (all three copies); `tests/high_alt/test_preprocess.py` passes with the pruned file.
+`low_alt` reads its own copy (`models/low_alt/thermal/restormer_thermal_merged.pth`, not in the repo): deploy the same file there.
+
 ## Unreleased (2026-12-06): final_highalt reviewed, no pipeline change; map_preprocessing tool added
 
 `final_highalt` (the final high-alt package) differs from `code_v9_prepalt` only in its preprocessing wrapper; the search, matching,

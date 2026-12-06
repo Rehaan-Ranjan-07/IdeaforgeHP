@@ -122,6 +122,7 @@ def _save_pruned(A, tmp_path, embed):
 def test_loads_pruned_checkpoint_strictly(A, tmp_path, embed):
     path, hid = _save_pruned(A, tmp_path, embed)
     net = A.load_restormer(str(path), weights_only=True)
+    path.unlink()                                                             # checkpoints are ~90 MB: do not pile them up in tmp
     assert net.encoder_level1[0].ffn.project_out.in_channels == hid["encoder_level1.0"]
     with torch.no_grad():
         assert net(torch.rand(1, 1, 40, 48)).shape == (1, 1, 40, 48)
@@ -130,9 +131,11 @@ def test_loads_pruned_checkpoint_strictly(A, tmp_path, embed):
 def test_pruned_weights_without_widths_fail_loudly(A, tmp_path):
     path, _ = _save_pruned(A, tmp_path, embed=True)
     ck = torch.load(path, weights_only=True)
+    path.unlink()
     torch.save({"params": ck["params"]}, tmp_path / "nowidths.pth")           # widths lost
     with pytest.raises(RuntimeError):
         A.load_restormer(str(tmp_path / "nowidths.pth"))
+    (tmp_path / "nowidths.pth").unlink()
 
 
 def test_original_checkpoint_loads_both_formats(A, tmp_path):
@@ -142,4 +145,5 @@ def test_original_checkpoint_loads_both_formats(A, tmp_path):
     torch.save({"params": sd}, tmp_path / "wrapped.pth")
     for name in ("plain.pth", "wrapped.pth"):
         net = A.load_restormer(str(tmp_path / name), weights_only=True)
+        (tmp_path / name).unlink()
         assert net.refinement[3].ffn.project_out.in_channels == 255

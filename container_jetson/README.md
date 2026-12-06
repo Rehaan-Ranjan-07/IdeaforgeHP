@@ -43,7 +43,7 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
     `matchers/minima_eloftr.py`, ...), `constants.json`, `rule/`, `mapprep/` (preprocess steps), `third_party/` (vendored,
     verbatim), `docs/` (the source's declarations, platform notes, licences).
 - `models/` (mounted at `/data/models`, not committed):
-  - `high_alt/weights/`: `camera_maps.npz`, `restormer_thermal_merged.pth` (from `code_v7_fast`, SHA-256 checked).
+  - `high_alt/weights/`: `camera_maps.npz`, `restormer_thermal_merged.pth` (the `code_v7_fast` Restormer with GDFN hidden neurons pruned; widths stored in the file; SHA-256 `3ae8c1d16c9a1230700fd13d46db67c8cc927b1fb8be06cffaaca74233d15f0d`; the unpruned original is `9ce6941ddf3208d21709c07dc0ab65a3c25d61044828df061e8af4256c2894dd`).
   - `low_alt/`: `samf/`, `configA/`, `torch/` (DINOv2 hub cache), `thermal/`, `minima/` (**still to add**; list in
     `models/README.md`).
   - `dem/` (shared by both pipelines): Copernicus GLO-30 tiles cropped to the region (**still to add**; without them the pipeline runs without the
