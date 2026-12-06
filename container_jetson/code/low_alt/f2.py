@@ -1,5 +1,6 @@
-"""low_alt 2.0.0 = F'' on D's side: settings, reach NMS, X4 pose with the BIC accept; 2.2.0: the a-contrario confidence.
+"""F'' components on D's side: settings, reach NMS, X4 pose with the BIC test (2.0.0), a-contrario confidence (2.2.0), E0.
 
+D is this package's retrieval, CFOG and X3 path; B is the second back-end (b_client.py); E0 combines their answers.
 Port of the source package's code (eval/x4_pose.py + final/x4_bic.py, x3_rerank.py's early stop, q04_vote_cfog.py's
 GEOLOC_NMS_REACH; 2.2.0: x3_rerank.py's GEOLOC_X3_CONF places and f2_combine.py's confidence column, final/confidence.py
 vendored as low_alt/confidence.py). The numbers are the source's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
@@ -17,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def settings():
-    """f2.json with the mode override applied. Legacy: every part off."""
+    """Return f2.json with the environment overrides applied; legacy mode turns every F'' part off."""
     s = json.load(open(os.path.join(HERE, "f2.json")))
     mode = os.environ.get("GEOLOC_LOW_MODE", s["mode"]).strip().lower()
     if mode not in ("f2", "legacy"):
@@ -34,7 +35,7 @@ def settings():
             s["confidence"] = dict(s["confidence"], on=os.environ["GEOLOC_LOW_CONF"] == "1")
         if "GEOLOC_X3_CONF" in os.environ:
             s["x3_conf"] = dict(s["x3_conf"], on=os.environ["GEOLOC_X3_CONF"] == "1")
-    if not s["confidence"]["on"]:                 # 2.2.1: the confidence-only X3 matches serve the confidence alone
+    if not s["confidence"]["on"]:                 # 2.2.1: confidence-only X3 matches are useful only for the confidence.
         s["x3_conf"] = dict(s["x3_conf"], on=False)
     if "GEOLOC_B_START" in os.environ and s.get("b"):
         if os.environ["GEOLOC_B_START"] not in ("lazy", "eager"):
@@ -46,8 +47,9 @@ def settings():
 
 
 def nms_reach(xy, radius, k):
-    """Greedy NMS in score order (xy sorted best first), Chebyshev box: a tile is suppressed only if its centre lies inside an
-    already kept tile's CFOG reach (|dE|, |dN| <= radius = cfog_margin x tile side). q04_vote_cfog.search, GEOLOC_NMS_REACH=1."""
+    """Greedy NMS in score order (xy sorted best first) with a Chebyshev box: a tile is suppressed only if its centre lies
+    inside an already kept tile's CFOG reach (|dE|, |dN| <= radius = cfog_margin x tile side). Source: q04_vote_cfog.search
+    with GEOLOC_NMS_REACH=1."""
     alive = np.ones(len(xy), bool)
     keep = []
     for j in range(len(xy)):
@@ -62,6 +64,7 @@ def nms_reach(xy, radius, k):
 
 # ------------------------------------------------------------------------------------------------------------- X4
 def _rotvec(w):
+    """Return the rotation matrix of rotation vector w (Rodrigues' formula)."""
     th = float(np.linalg.norm(w))
     if th < 1e-12:
         return np.eye(3)
@@ -71,14 +74,16 @@ def _rotvec(w):
 
 
 def to_world(px, py, ce, cn, g, w, h):
-    """Pixel of a north-up w x h crop at g m/px centred on (ce, cn) -> map (E, N) (x3_rerank.to_world)."""
+    """Convert a pixel of a north-up w x h crop at g m/px centred on (ce, cn) to map (E, N) (x3_rerank.to_world)."""
     return ce + (px - (w - 1) / 2) * g, cn + ((h - 1) / 2 - py) * g
 
 
 def x4_solve(G_rep, M, h0, pos0, g, prior_deg, prior_h_frac, f_scale_px, min_points):
-    """x4_pose.solve. G_rep (n, 2): ground E, N of each matched query pixel relative to the camera's nadir under the reported
-    attitude; M (n, 2): its matched map E, N; pos0: start position (E, N); g: m/px. Attitude error (3 angles) + position + height
-    fitted with the reported attitude as a soft prior. Returns a dict or None (fewer than min_points)."""
+    """Fit attitude error (3 angles), position and height, with the reported attitude as a soft prior (x4_pose.solve).
+
+    G_rep (n, 2): ground E, N of each matched query pixel relative to the camera's nadir under the reported attitude;
+    M (n, 2): its matched map E, N; pos0: start position (E, N); g: m/px. Returns a dict, or None with fewer than
+    min_points matches."""
     from scipy.optimize import least_squares
     n = len(M)
     if n < min_points:
@@ -110,8 +115,9 @@ def x4_solve(G_rep, M, h0, pos0, g, prior_deg, prior_h_frac, f_scale_px, min_poi
 
 
 def x4_bic(pq, ps, g, q_w, q_h, crop, axis_offset, alt, x3_en, cfg):
-    """x4_bic.py: keep the free-attitude fit iff it lowers BIC, n2 ln(rms_fixed^2 / rms_free^2) > 3 ln(n2) (3 extra angles,
-    n2 = 2 x points), and the solver converged. Returns (e, n, info): the X4 position when accepted, else X3's."""
+    """Keep the free-attitude fit only if the solver converged and the fit lowers BIC (x4_bic.py):
+    n2 ln(rms_fixed^2 / rms_free^2) > 3 ln(n2), with 3 extra angles and n2 = 2 x points.
+    Returns (e, n, info): the X4 position when accepted, otherwise X3's."""
     ce, cn, sw, sh = crop
     oe, on = axis_offset
     G_rep = np.column_stack(to_world(pq[:, 0], pq[:, 1], oe, on, g, q_w, q_h))
@@ -132,13 +138,15 @@ def x4_bic(pq, ps, g, q_w, q_h, crop, axis_offset, alt, x3_en, cfg):
 
 # ----------------------------------------------------------------------------------------------------- confidence
 def x3_conf_places(cand_log, alt, cam_fx):
-    """x3_rerank.py's x3_conf_places (GEOLOC_X3_CONF, 6 Dec package): evidence of every valid X3 fit against this frame's own null.
+    """Return the evidence of every valid X3 fit against this frame's own null (x3_rerank.py's x3_conf_places,
+    GEOLOC_X3_CONF, 6 Dec package).
+
     cand_log: one dict per matched candidate in match order, rank / inl / matches / valid / e / n (e, n rounded to 0.01 m as the
     source logs them) and confonly=True for the confidence-only matches after an early stop. Returns [[e, n, log10 NFA]], answer
     fits first, then the confidence-only fits (the source's order)."""
     from . import confidence as CONF
     conf_inl = [(e_["rank"], e_["inl"]) for e_ in cand_log]
-    same = 2.0 * math.hypot(8.0, 3.0 * max(float(alt), 100.0) / float(cam_fx))   # E0 radius: one place
+    same = 2.0 * math.hypot(8.0, 3.0 * max(float(alt), 100.0) / float(cam_fx))   # E0 radius (2 sigma): one place.
     fits = [e_ for e_ in cand_log if e_["valid"] and e_.get("e") is not None]
 
     def place(e_):
@@ -151,8 +159,9 @@ def x3_conf_places(cand_log, alt, cam_fx):
 
 
 def answer_confidence(answer_en, places, b, sigma):
-    """f2_combine.py's confidence column: a-contrario posterior of the answer's place over D's verified places and B's checked place
-    (B's place counts whenever B checked one, also when its block test refused it). Places within 2 sigma are one place."""
+    """Return the a-contrario posterior of the answer's place over D's verified places and B's checked place
+    (f2_combine.py's confidence column). B's place counts whenever B checked one, even when its block test refused it.
+    Places within 2 sigma are one place."""
     from . import confidence as CONF
     pl = [tuple(p) for p in (places or [])]
     if b is not None and b.get("est_e") is not None and b.get("sig_blocks") is not None and b.get("thr") is not None:
@@ -164,8 +173,9 @@ def answer_confidence(answer_en, places, b, sigma):
 
 # ------------------------------------------------------------------------------------------------------------- E0
 def e0(d_valid, d_en, b, sigma, k_sigma=2.0):
-    """f2_combine.py: D answers iff its X3 fit is valid (d_en = its position, X4's when accepted; without a valid fit it is the CFOG
-    position, used only to check B). B answers iff status == ok (b = reply dict with est_e / est_n, or None).
+    """Combine D's and B's answers (E0, f2_combine.py). D answers iff its X3 fit is valid (d_en = its position, X4's when
+    accepted; without a valid fit it is the CFOG position, used only to check B). B answers iff status == ok (b = reply dict
+    with est_e / est_n, or None).
       both answer : within k_sigma x sigma -> D's position ("agree"), else refuse
       only D      : D's position
       only B      : B's position, or D's CFOG position when that agrees with B within k_sigma x sigma ("B+D")

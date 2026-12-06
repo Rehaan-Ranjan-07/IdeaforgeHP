@@ -1,7 +1,7 @@
-"""Shared paths and the metadata adapter for the SAMF evaluation.
+"""Shared paths, map helpers and the metadata adapter of the mapprep scripts (from the SAMF evaluation).
 
-Data, map and weights are not in git; configure them via environment variables.
-Two metadata layouts: SPEC (SAMF_EVAL_META set) or the older mideval layout
+Data, map and weights are not in git; they are configured through environment variables.
+Two metadata layouts are supported: SPEC (SAMF_EVAL_META set) or the older mideval layout
 (in_dev/ under SAMF_EVAL_DATA). Ground truth is read only by truth(), for scoring.
 
 Environment variables:
@@ -42,7 +42,7 @@ LIMIT = int(os.environ.get("SAMF_EVAL_LIMIT", "0"))
 PRIOR_OFFSET_M = float(os.environ.get("SAMF_EVAL_PRIOR_OFFSET_M", "0"))
 PRIOR_SEED = int(os.environ.get("SAMF_EVAL_PRIOR_SEED", "0"))
 
-# reporting bands, metres above take-off
+# Reporting bands, metres above take-off.
 ALT_BINS = [(100, 250), (250, 500), (500, 1000), (1000, 1500), (1500, 3100)]
 
 MAP_EXT = (".tif", ".tiff")
@@ -63,7 +63,7 @@ def _date_of_pass(tif):
 
 
 def map_files(map_dir):
-    """GeoTIFFs under map_dir, newest DateOfPass first, then by path. The first wins where scenes overlap."""
+    """Return the GeoTIFFs under map_dir, newest DateOfPass first, then by path; where scenes overlap, the first wins."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -82,14 +82,14 @@ if MAP_DIR:
     if not MAPS:
         raise FileNotFoundError(f"no GeoTIFF under SAMF_EVAL_MAP_DIR={MAP_DIR}")
 else:
-    # old dev-set layout (931 first); code/preprocess always sets SAMF_EVAL_MAP_DIR
+    # Old dev-set layout (931 first); code/preprocess always sets SAMF_EVAL_MAP_DIR.
     MAPS = [f"{DATA}/map/268234931/BAND.tif", f"{DATA}/map/268234921/BAND.tif"]
 
 _UTM = []
 
 
 def utm():
-    """The first scene's CRS; mixed projections raise."""
+    """Return the CRS shared by all scenes (cached); mixed projections raise ValueError."""
     if not _UTM:
         import rasterio
         crs = []
@@ -120,7 +120,7 @@ def _limit(names):
 
 
 def rows():
-    """Rows with the SPEC column names, sorted by filename; no position columns."""
+    """Return the metadata rows with SPEC column names, sorted by filename, without position columns."""
     out = []
     if META:
         for r in _spec_rows():
@@ -128,13 +128,13 @@ def rows():
             for k in ("alt", "yaw", "pitch", "roll", "cam_fx", "cam_fy", "cam_cx", "cam_cy",
                       "cam_k1", "cam_k2", "cam_k3", "cam_p1", "cam_p2"):
                 d[k] = _num(r.get(k)) or 0.0
-            t = _num(r.get("alt_takeoff_pt_dem"))   # NaN (not 0) when missing
+            t = _num(r.get("alt_takeoff_pt_dem"))   # NaN (not 0) when missing.
             d["alt_takeoff_pt_dem"] = float("nan") if t is None else t
             out.append(d)
     else:
         with open(f"{DATA}/in_dev/camera.json") as fh:
             cam = json.load(fh)
-        k1, k2, p1, p2, k3 = cam["dist"]   # OpenCV order
+        k1, k2, p1, p2, k3 = cam["dist"]   # OpenCV order.
         with open(f"{DATA}/in_dev/metadata.csv", newline="") as fh:
             for r in csv.DictReader(fh):
                 out.append(dict(
@@ -148,7 +148,7 @@ def rows():
 
 
 def _offset(name, lat, lon):
-    """Deterministic per (seed, filename) offset up to PRIOR_OFFSET_M, uniform over the disc."""
+    """Return (lat, lon) shifted by a deterministic offset per (seed, filename), up to PRIOR_OFFSET_M, uniform on the disc."""
     if PRIOR_OFFSET_M <= 0:
         return lat, lon
     h = hashlib.sha256(f"{PRIOR_SEED}:{name}".encode()).digest()
@@ -160,7 +160,7 @@ def _offset(name, lat, lon):
 
 
 def priors():
-    """{filename: (lat, lon)} search centre: lat_sc/lon_sc (SPEC) or prior_lat/prior_lon (in_dev)."""
+    """Return {filename: (lat, lon)} search centres: lat_sc/lon_sc (SPEC) or prior_lat/prior_lon (in_dev)."""
     if META:
         p = {r["filename"]: (float(r["lat_sc"]), float(r["lon_sc"])) for r in _spec_rows()}
     else:
@@ -170,7 +170,7 @@ def priors():
 
 
 def truth():
-    """{filename: (lat, lon)} UAV GPS position. Scoring only."""
+    """Return {filename: (lat, lon)} UAV GPS positions; used for scoring only."""
     if META:
         return {r["filename"]: (float(r["lat_gtruth"]), float(r["lon_gtruth"])) for r in _spec_rows()}
     with open(f"{DATA}/in_dev/truth.csv", newline="") as fh:
@@ -178,20 +178,21 @@ def truth():
 
 
 def to_utm(lats, lons):
-    """WGS84 -> the map's projected metres."""
+    """Convert WGS84 coordinates to the map's projected metres, as an (N, 2) array."""
     from rasterio.warp import transform
     xs, ys = transform("EPSG:4326", utm(), list(lons), list(lats))
     import numpy as np
     return np.stack([xs, ys], axis=1)
 
 
-GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"   # off by default
+GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"   # Off by default.
 
 
 def grid_correction(lat, lon):
-    """(alpha_deg, k) of the map projection at (lat, lon).
-    alpha = meridian convergence (true-north bearing b is grid bearing b + alpha);
-    k = point scale, map metres per WGS84 ground metre."""
+    """Return (alpha_deg, k) of the map projection at (lat, lon).
+
+    alpha is the meridian convergence (a true-north bearing b is grid bearing b + alpha);
+    k is the point scale, in map metres per WGS84 ground metre."""
     import numpy as np
     d = 1e-4
     xy = to_utm([lat, lat + d], [lon, lon])
@@ -200,17 +201,17 @@ def grid_correction(lat, lon):
     a, f = 6378137.0, 1 / 298.257223563
     e2 = f * (2 - f)
     s = math.sin(math.radians(lat))
-    m = a * (1 - e2) / (1 - e2 * s * s) ** 1.5   # meridian radius of curvature
+    m = a * (1 - e2) / (1 - e2 * s * s) ** 1.5   # Meridian radius of curvature.
     return alpha, float(np.hypot(de, dn)) / (m * math.radians(d))
 
 
-AGL = os.environ.get("GEOLOC_AGL") == "1"   # off by default
-DEM_DIR = os.environ.get("GEOLOC_DEM_DIR", "")   # Copernicus GLO-30 GeoTIFF tiles
+AGL = os.environ.get("GEOLOC_AGL") == "1"   # Off by default.
+DEM_DIR = os.environ.get("GEOLOC_DEM_DIR", "")   # Copernicus GLO-30 GeoTIFF tiles.
 _DEM = []
 
 
 def dem_height(lat, lon):
-    """DEM ground height (m) at (lat, lon), bilinear over the four nearest posts; NaN outside the tiles."""
+    """Return the DEM ground height (m) at (lat, lon), bilinear over the four nearest posts; NaN outside the tiles."""
     import numpy as np
     import rasterio
     from rasterio.windows import Window
@@ -229,7 +230,7 @@ def dem_height(lat, lon):
 
 
 def alt_bins(rs, key="alt"):
-    """[(label, rows)] for the ALT_BINS that have rows."""
+    """Return [(label, rows)] for the ALT_BINS that contain rows."""
     out = []
     for lo, hi in ALT_BINS:
         sel = [r for r in rs if lo <= r[key] < hi]
@@ -238,14 +239,14 @@ def alt_bins(rs, key="alt"):
     return out
 
 
-# one pyramid per map, shareable between runs
+# One pyramid per map, shareable between runs.
 PYRAMID_DIR = os.environ.get("SAMF_EVAL_PYRAMID_DIR", os.path.join(OUT, "pyramid"))
-# GEOLOC_PYR_X2=1 adds a x2 (0.56 m) copy for fine windows of low-altitude frames
+# GEOLOC_PYR_X2=1 adds a x2 (0.56 m) copy for the fine windows of low-altitude frames.
 PYRAMID_FACTORS = ((2,) if os.environ.get("GEOLOC_PYR_X2") == "1" else ()) + (4, 8, 16, 32, 64)
 
 
 def pyramid_path(scene_path, factor):
-    """Where q00_pyramid.py writes a scene's x`factor` shrunk copy."""
+    """Return the path where q00_pyramid.py writes a scene's x`factor` shrunk copy."""
     rel = os.path.relpath(scene_path, MAP_DIR or os.path.dirname(scene_path))
     stem = re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(rel)[0]).strip("_")
     return os.path.join(PYRAMID_DIR, f"{stem}_x{factor}.tif")
@@ -253,11 +254,12 @@ def pyramid_path(scene_path, factor):
 
 class PyramidSource:
     """A scene plus its shrunk copies; attributes fall through to the base dataset.
-    low_alt.cfog.read_box reads from the coarsest level still as fine as the window."""
+
+    low_alt.cfog.read_box reads from the coarsest level that is still fine enough for the window."""
 
     def __init__(self, base, levels):
         self.base = base
-        self.levels = levels   # finest first
+        self.levels = levels   # Finest first.
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -268,7 +270,7 @@ class PyramidSource:
 
 
 def open_maps(pyramid=True):
-    """Map scenes in priority order, wrapped with their pyramid when one is built."""
+    """Return the map scenes in priority order, each wrapped with its pyramid when one is built."""
     import rasterio
     out = []
     for p in MAPS:
@@ -284,14 +286,14 @@ def open_maps(pyramid=True):
 
 
 def frames_dir(sfx=""):
-    """Folder of the north-up frames each query was cut from."""
+    """Return (and create) the folder of the north-up frames the queries were cut from."""
     d = os.path.join(OUT, f"frames{sfx}")
     os.makedirs(d, exist_ok=True)
     return d
 
 
 def save_frame(sfx, filename, grey, mask, gsd_m, grey_match=None):
-    """Store 8-bit. grey: north-up frame in [0, 1] (no-data filled with the mean); mask: True on real
+    """Store a frame as 8-bit. grey: north-up frame in [0, 1] (no-data filled with the mean); mask: True on real
     ground; gsd_m: metres per pixel; grey_match: optional enhanced copy for CFOG / X3 (PREP v2)."""
     import numpy as np
     stem = os.path.splitext(filename)[0]
@@ -304,7 +306,7 @@ def save_frame(sfx, filename, grey, mask, gsd_m, grey_match=None):
 
 
 def load_frame(sfx, filename):
-    """(grey float32 [0, 1], mask bool, gsd_m) written by save_frame."""
+    """Return (grey float32 [0, 1], mask bool, gsd_m) as written by save_frame."""
     import numpy as np
     stem = os.path.splitext(filename)[0]
     z = np.load(os.path.join(OUT, f"frames{sfx}", f"{stem}.npz"))
@@ -312,7 +314,7 @@ def load_frame(sfx, filename):
 
 
 def load_frame_match(sfx, filename):
-    """`grey_match` if save_frame wrote one, else `grey`, as float32 [0, 1]."""
+    """Return `grey_match` if save_frame wrote one, else `grey`, as float32 [0, 1]."""
     import numpy as np
     stem = os.path.splitext(filename)[0]
     z = np.load(os.path.join(OUT, f"frames{sfx}", f"{stem}.npz"))

@@ -1,9 +1,11 @@
-"""DINOv2 (ViT-B/14) + LoRA (rank 16, last 4 blocks, attn.qkv/attn.proj) + SALADHeadV2 ("Config A",
-retrieval_finetune/train_config_ab.py), a drop-in for samf_embed.SamfEmbedder with the same
-dim/.queries()/.tiles01()/.tiles() interface.
+"""Config A retrieval embedder: DINOv2 ViT-B/14 + LoRA (rank 16, last 4 blocks, attn.qkv/attn.proj) + SALADHeadV2.
 
-queries() takes images already percentile-stretched by uav_query.py's stretch(); Config A was trained on
-that preprocessing, so they are not re-stretched. Satellite tiles are only grayscaled/resized/normalised.
+Trained by retrieval_finetune/train_config_ab.py. A drop-in for samf_embed.SamfEmbedder with the same
+dim / queries() / tiles01() / tiles() interface.
+
+queries() takes images already percentile-stretched by uav_query.stretch(); Config A was trained on
+that preparation, so they are not stretched again. Satellite tiles are only converted to greyscale, resized and
+normalised.
 """
 import os
 
@@ -29,11 +31,12 @@ DEFAULT_CKPT = os.environ.get(
 
 
 def _build_lora_dinov2(device):
+    """Return the DINOv2 backbone with LoRA adapters, loaded from the local torch hub folder."""
     import torch
     from peft import LoraConfig, get_peft_model
 
-    # Load the repo cached in TORCH_HOME as a local folder. The "facebookresearch/dinov2:main" form queries
-    # github.com (no network at serve) and touches TORCH_HOME/hub/trusted_list, which fails on the read-only
+    # Load the repository cached in TORCH_HOME as a local folder. The "facebookresearch/dinov2:main" form queries
+    # github.com (serve has no network) and writes TORCH_HOME/hub/trusted_list, which fails on the read-only
     # /data/models. The pretrained weights still come from TORCH_HOME/hub/checkpoints.
     repo = os.path.join(torch.hub.get_dir(), "facebookresearch_dinov2_main")
     if not os.path.isfile(os.path.join(repo, "hubconf.py")):
@@ -46,6 +49,7 @@ def _build_lora_dinov2(device):
 
 
 def _build_head_module():
+    """Return a new SALADHeadV2 aggregation head; the caller loads its weights."""
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -90,7 +94,7 @@ def _build_head_module():
 
 
 class ConfigADinov2Embedder:
-    """Config A embedder; dim = 64*32 + 256 = 2304."""
+    """Config A embedder: L2-normalised descriptors of dim 64 x 32 + 256 = 2304."""
 
     dim = NUM_CLUSTERS * CLUSTER_PROJ_DIM + CLS_PROJ_DIM
 
@@ -119,6 +123,7 @@ class ConfigADinov2Embedder:
             p.requires_grad = False
 
     def _run(self, greys, batch=int(os.environ.get("GEOLOC_CONFIGA_BATCH", 128))):
+        """Embed float32 [0, 1] grey images in batches -> (n, dim)."""
         import cv2
         import torch
 
@@ -140,14 +145,14 @@ class ConfigADinov2Embedder:
         return np.concatenate(out, axis=0)
 
     def queries(self, greys):
-        """float32 [0, 1] UAV images, already stretched by uav_query.stretch()."""
+        """Embed float32 [0, 1] UAV images, already stretched by uav_query.stretch() -> (n, dim)."""
         return self._run(greys)
 
     def tiles01(self, greys):
-        """float32 [0, 1] grey tiles -> (n, dim)."""
+        """Embed float32 [0, 1] grey tiles -> (n, dim)."""
         return self._run(greys)
 
     def tiles(self, rgbs):
-        """uint8 (SAMF convention) or grey tiles -> (n, dim)."""
+        """Embed uint8 tiles, RGB (SAMF convention) or grey -> (n, dim)."""
         greys = [r if r.ndim == 2 else r.mean(-1) for r in rgbs]
         return self._run([g.astype(np.float32) / 255.0 for g in greys])

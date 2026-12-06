@@ -1,4 +1,4 @@
-"""The fixed container paths (interface/SPEC.md section 1).
+"""Fixed container paths (interface/SPEC.md section 1) and the time limits of the evaluation.
 
 | folder            | serve      | preprocess |
 |-------------------|------------|------------|
@@ -10,13 +10,13 @@
 
 /tmp is the only writable path during serve (8 GB, in memory, executable, HOME=/tmp).
 
-Shares the container with high_alt, so its files live in subfolders:
+The container is shared with high_alt, so low_alt's files live in subfolders:
     <models>/low_alt/       samf/, configA/, thermal/, torch/, minima/   (MODELS)
     <models>/dem/           Copernicus GLO-30 tiles, shared with high_alt (DEM)
     <preprocess>/low_alt/   pyramid/, samf/, cfga/, whiten/, map_manifest.json (PREPROCESS)
 
-Local-test overrides (unset in evaluation): GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR, GEOLOC_PREPROCESS_DIR,
-GEOLOC_IMAGES_DIR; they win over GEOLOC_DATA_ROOT (default /data).
+Overrides for local tests (unset in the evaluation): GEOLOC_MAP_DIR, GEOLOC_MODELS_DIR,
+GEOLOC_PREPROCESS_DIR, GEOLOC_IMAGES_DIR; they take precedence over GEOLOC_DATA_ROOT (default /data).
 """
 import os
 
@@ -32,11 +32,11 @@ PREPROCESS = os.path.join(PREPROCESS_ROOT, "low_alt")
 DATASET = os.path.join(DATA_ROOT, "dataset")
 IMAGES = os.environ.get("GEOLOC_IMAGES_DIR", os.path.join(DATASET, "images"))
 
-# Only writable location during serve: TensorRT engines, JIT kernels, scratch (built before READY).
+# The only writable path during serve: TensorRT engines, JIT kernels, scratch (built before READY).
 SCRATCH = os.environ.get("TMPDIR", "/tmp")
 
-# Budgets from the SPEC.
-PER_IMAGE_SECONDS = 30.0      # a later answer counts as no_match
-HARD_TIMEOUT_SECONDS = 60.0   # no answer by here: no_match + container restart
-STARTUP_SECONDS = 600.0       # READY must be printed within 10 minutes
-SEARCH_RADIUS_M = 5000.0      # the true position is within 5 km of (lat_sc, lon_sc)
+# Limits from the SPEC.
+PER_IMAGE_SECONDS = 30.0      # A later answer counts as no_match.
+HARD_TIMEOUT_SECONDS = 60.0   # No answer by then: no_match and a container restart.
+STARTUP_SECONDS = 600.0       # READY must be printed within 10 minutes.
+SEARCH_RADIUS_M = 5000.0      # The true position is within 5 km of (lat_sc, lon_sc).

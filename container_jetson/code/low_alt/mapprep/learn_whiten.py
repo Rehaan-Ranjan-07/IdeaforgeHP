@@ -1,8 +1,9 @@
-"""Learn whitening (mu, W) per model and tile level from the existing tiles/Lxx.npz embeddings.
+"""Learn a PCA whitening (mu, W) per model and tile level from existing tiles/Lxx.npz embeddings.
 
     python learn_whiten.py --tiles samf <samf tiles dir> --tiles cfga <cfga tiles dir> --out <whiten dir>
 
-Levels with fewer than whiten.MIN_TILES_FOR_WHITEN tiles are skipped and stay raw downstream.
+Writes <prefix>_L<nn>.npz per level and MANIFEST.sha256. Levels with fewer than whiten.MIN_TILES_FOR_WHITEN
+tiles are skipped; downstream code uses their raw embeddings.
 """
 import argparse
 import hashlib
@@ -16,6 +17,7 @@ from low_alt.whiten import MIN_TILES_FOR_WHITEN, N_DIRECTIONS, fit_whiten, save_
 
 
 def sha256_file(path):
+    """Return the SHA-256 hex digest of a file."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -24,7 +26,7 @@ def sha256_file(path):
 
 
 def level_files(tiles_dir):
-    """Sorted (level_name, path) for the Lxx.npz files in tiles_dir, in ascending footprint order."""
+    """Return (level_name, path) of the Lxx.npz files in tiles_dir, sorted (ascending footprint)."""
     names = sorted(f for f in os.listdir(tiles_dir) if f.endswith(".npz"))
     return [(os.path.splitext(f)[0], os.path.join(tiles_dir, f)) for f in names]
 

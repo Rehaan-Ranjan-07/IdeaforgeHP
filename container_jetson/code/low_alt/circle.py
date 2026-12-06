@@ -1,20 +1,22 @@
-"""low_alt 2.5.0: per-frame search circle. The tile banks stay on disk; each frame reads only the tiles of its 5 km circle.
+"""Per-frame search circle (2.5.0): the tile banks stay on disk and each frame reads only the tiles of its 5 km circle.
 
-Preprocessing writes the whitened rows of both of D's tile banks once, as flat .npy files, and serve opens them
-memory-mapped for one search and closes them after it: a frame brings into memory only the rows inside radius_m + tile/2 of its search
-centre, and they are dropped when the search returns. The query side is unchanged: each level's (mu, W) is still loaded and applied to
-the query.
+D is this package's retrieval path (locate.py); B is the second back-end (b_client.py), which has its own half.
+Preprocessing writes the whitened rows of both of D's tile banks once, as flat .npy files; serve memory-maps a level
+for one search and closes it afterwards, so a frame brings into memory only the rows within radius_m + tile/2 of its search
+centre, and they are dropped when the search returns. The query side is unchanged: each level's (mu, W) is still loaded and
+applied to the query.
 
-Same numbers as the in-RAM path: the rows are made by the same function (whiten.whiten_rows; B: pipeline.locate.Index._whiten), read
-back without conversion, and scored by the same _scored / Index._scores arithmetic. Only the machine that whitens differs (the
-preprocessing server instead of the serving machine at start-up), which can move the last bits of a float.
+The numbers equal those of the in-RAM path: the rows are produced by the same function (whiten.whiten_rows; B:
+pipeline.locate.Index._whiten), read back without conversion, and scored with the same _scored / Index._scores arithmetic.
+Only the machine that whitens differs (the preprocessing server instead of the serving machine at start-up), which can
+change the last bits of a float.
 
-    export_d(pre, c, log)       D's banks  -> <pre>/circle/<prefix>_L<k>.npy + d_circle.json      (low_alt.preprocess.run)
-    d_levels(pre, c, levels)    serve: per level the .npy path, or None when the export is missing / stale (then the in-RAM path)
-    open_rows(path)             a read-only memmap of one level (opened per search; dropping it unmaps the file)
+    export_d(pre, c, log)                      D's banks -> <pre>/circle/<prefix>_L<k>.npy + d_circle.json   (preprocess.run)
+    d_levels(pre, c, prefix, levels, n_rows)   serve: the .npy path per level, or None if the export is missing or stale
+    open_rows(path)                            read-only memory map of one level (opened per search, unmapped when dropped)
 
 B's half: third_party/b_backend/circle_index.py (export run by b_index.export_circle in B's interpreter; CircleIndex in B's worker).
-Off with GEOLOC_LOW_CIRCLE=0 (serve then loads every bank into RAM at start-up and whitens it there).
+Disabled with GEOLOC_LOW_CIRCLE=0 (serve then loads every bank into RAM at start-up and whitens it there).
 
     python -m low_alt.circle <preprocess>/low_alt     export D's banks for an already preprocessed map
 """
@@ -29,22 +31,24 @@ MANIFEST = "d_circle.json"
 
 
 def enabled():
+    """Return False when GEOLOC_LOW_CIRCLE=0 disables the per-frame circle reads."""
     return os.environ.get("GEOLOC_LOW_CIRCLE", "1") != "0"
 
 
 def _levels(d):
-    """(file name, footprint) of each level of a bank, in locate._load_levels order (by footprint)."""
+    """Return (file name, footprint) of each level of a bank, in locate._load_levels order (by footprint)."""
     names = sorted(f for f in os.listdir(d) if f.endswith(".npz"))
     foot = [float(np.load(os.path.join(d, f))["footprint_m"]) for f in names]
     return [(names[j], foot[j]) for j in np.argsort(foot)]
 
 
 def _banks(c):
+    """Return (bank folder, whitening prefix) of D's two tile banks."""
     return (("samf", c["whiten"]["prefix_primary"]), ("cfga", c["whiten"]["prefix_second"]))
 
 
 def _source(pre, bank, prefix, k, name):
-    """What a level's export was made from: changes if the tiles or the whitening are rebuilt."""
+    """Return the inputs a level's export was made from; the record changes when the tiles or the whitening are rebuilt."""
     t = os.path.join(pre, bank, "tiles", name)
     w = os.path.join(pre, "whiten", f"{prefix}_L{k:02d}.npz")
     return dict(tiles=name, tiles_bytes=os.path.getsize(t), whiten=os.path.basename(w) if os.path.exists(w) else None,
@@ -52,8 +56,9 @@ def _source(pre, bank, prefix, k, name):
 
 
 def export_d(pre, c, log=print):
-    """Write D's banks as flat rows, whitened exactly as locate.Localizer.load does on its in-RAM path. Resumes (levels already exported from
-    the same sources are skipped). Returns seconds."""
+    """Write D's tile banks as flat rows, whitened exactly as locate.Localizer.load does on its in-RAM path.
+
+    Resumable: levels already exported from the same sources are skipped. Returns the elapsed seconds."""
     from .whiten import load_whiten, whiten_rows
     t0 = time.time()
     out = os.path.join(pre, SUBDIR)
@@ -91,8 +96,8 @@ def export_d(pre, c, log=print):
 
 
 def d_levels(pre, c, prefix, levels, n_rows):
-    """Serve: the export's path for each level of one bank, or None if any level is missing or was made from other tiles/whitening
-    (the caller then loads the bank into RAM). levels: [(file name, footprint)], n_rows: tiles per level."""
+    """Return, for serve, the export's path for each level of one bank, or None if any level is missing or was made from
+    other tiles or whitening (the caller then loads the bank into RAM). levels: [(file name, footprint)]; n_rows: tiles per level."""
     if not enabled():
         return None
     mp = os.path.join(pre, SUBDIR, MANIFEST)
@@ -113,6 +118,7 @@ def d_levels(pre, c, prefix, levels, n_rows):
 
 
 def open_rows(path):
+    """Return a read-only memory map of one level's rows; dropping it unmaps the file."""
     return np.load(path, mmap_mode="r")
 
 

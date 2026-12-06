@@ -1,7 +1,7 @@
 """Helpers shared by the per-frame Localizer and the batch scripts.
 
-Verbatim copies of the validated batch code (source named per docstring) with paths passed in
-instead of read from the environment, so serving cannot drift from the validated numbers.
+The functions are verbatim copies of the validated batch code (each docstring names its source), with paths
+passed in instead of read from the environment, so serving cannot drift from the validated numbers.
 """
 import math
 import os
@@ -10,11 +10,12 @@ import re
 import cv2
 import numpy as np
 
-PYRAMID_FACTORS = (2, 4, 8, 16, 32, 64)        # includes the x2 (0.56 m) copy, as in every validated run (GEOLOC_PYR_X2=1)
+PYRAMID_FACTORS = (2, 4, 8, 16, 32, 64)        # Includes the x2 (0.56 m) copy, as every validated run (GEOLOC_PYR_X2=1).
 MAP_EXT = (".tif", ".tiff")
 
 
 def _date_of_pass(tif):
+    """Return DateOfPass from BAND_META.txt next to a scene as (year, month, day), or None (common._date_of_pass)."""
     meta = os.path.join(os.path.dirname(tif), "BAND_META.txt")
     try:
         with open(meta, encoding="utf-8", errors="ignore") as fh:
@@ -28,7 +29,8 @@ def _date_of_pass(tif):
 
 
 def map_files(map_dir):
-    """GeoTIFFs under map_dir (skipping 'pyramid' folders), newest DateOfPass first, then by path (common.map_files)."""
+    """Return the GeoTIFFs under map_dir (skipping 'pyramid' folders), newest DateOfPass first, then by path
+    (common.map_files)."""
     found = []
     for dirpath, dirnames, names in os.walk(map_dir):
         dirnames.sort()
@@ -42,14 +44,14 @@ def map_files(map_dir):
 
 
 def pyramid_path(scene_path, factor, map_dir, pyramid_dir):
-    """Path of a scene's x`factor` shrunk copy (common.pyramid_path)."""
+    """Return the path of a scene's x`factor` shrunk copy (common.pyramid_path)."""
     rel = os.path.relpath(scene_path, map_dir or os.path.dirname(scene_path))
     stem = re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(rel)[0]).strip("_")
     return os.path.join(pyramid_dir, f"{stem}_x{factor}.tif")
 
 
 class PyramidSource:
-    """A map scene plus its shrunk copies (common.PyramidSource)."""
+    """A map scene plus its shrunk copies; attributes fall through to the base dataset (common.PyramidSource)."""
 
     def __init__(self, base, levels):
         self.base = base
@@ -64,7 +66,7 @@ class PyramidSource:
 
 
 def open_maps(maps, map_dir, pyramid_dir, pyramid=True):
-    """Scenes in priority order as rasterio datasets, wrapped with their pyramid if present (common.open_maps)."""
+    """Return the scenes in priority order as rasterio datasets, with their pyramid if present (common.open_maps)."""
     import rasterio
     out = []
     for p in maps:
@@ -80,7 +82,7 @@ def open_maps(maps, map_dir, pyramid_dir, pyramid=True):
 
 
 def map_crs(maps):
-    """CRS shared by all scenes; mixed projections raise (common.utm)."""
+    """Return the CRS shared by all scenes; mixed projections raise ValueError (common.utm)."""
     import rasterio
     crs = []
     for p in maps:
@@ -92,20 +94,21 @@ def map_crs(maps):
 
 
 def to_wgs84(e, n, crs):
-    """Map metres -> WGS84 (lat, lon) degrees."""
+    """Convert map metres (e, n) to WGS84 (lat, lon) in degrees."""
     from rasterio.warp import transform
     xs, ys = transform(crs, "EPSG:4326", [float(e)], [float(n)])
     return float(ys[0]), float(xs[0])
 
 
 def to_utm(lat, lon, crs):
+    """Convert WGS84 (lat, lon) in degrees to map metres (e, n)."""
     from rasterio.warp import transform
     xs, ys = transform("EPSG:4326", crs, [float(lon)], [float(lat)])
     return float(xs[0]), float(ys[0])
 
 
 def unit(x, chunk=1024):
-    """L2-normalise rows into a new float32 array, chunked (q03_eval.unit)."""
+    """Return the rows L2-normalised in a new float32 array, processed in chunks (q03_eval.unit)."""
     x = np.asarray(x)
     if x.ndim < 2:
         x = np.asarray(x, np.float32)
@@ -119,7 +122,8 @@ def unit(x, chunk=1024):
 
 
 def nms(xy, radius, k=None):
-    """Greedy NMS (q03_eval.nms): xy sorted best first; keep a tile only if more than `radius` from every kept one."""
+    """Greedy NMS (q03_eval.nms): with xy sorted best first, keep a tile only if it lies more than `radius` from every
+    kept one; return the kept indices."""
     alive = np.ones(len(xy), bool)
     keep = []
     for i in range(len(xy)):
@@ -133,7 +137,7 @@ def nms(xy, radius, k=None):
 
 
 def north_up(img, mask, bearing):
-    """Rotate so image-up points north (eval/q01_queries.north_up)."""
+    """Rotate image and mask so that image-up points north (eval/q01_queries.north_up)."""
     h, w = img.shape
     c = ((w - 1) / 2, (h - 1) / 2)
     M = cv2.getRotationMatrix2D(c, -bearing, 1.0)
@@ -147,12 +151,12 @@ def north_up(img, mask, bearing):
 
 
 def quantize8(x):
-    """Round-trip through uint8 ((clip*255 + .5) truncated) and back to float32 / 255, as common.save_frame/load_frame."""
+    """Round-trip through uint8 ((clip x 255 + 0.5) truncated) and back to float32 / 255 (common.save_frame/load_frame)."""
     return ((np.clip(x, 0, 1) * 255 + 0.5).astype("uint8")).astype(np.float32) / 255.0
 
 
 def flatfield(grey, mask, frac):
-    """Remove slow brightness shading (eval/q04_vote_cfog.flatfield)."""
+    """Remove slow brightness shading inside the mask and stretch to [0, 1] (eval/q04_vote_cfog.flatfield)."""
     m = mask.astype(np.float32)
     sigma = frac * grey.shape[1]
     num = cv2.GaussianBlur(grey.astype(np.float32) * m, (0, 0), sigma)
@@ -166,7 +170,7 @@ def flatfield(grey, mask, frac):
 
 
 def texture(path):
-    """Mean gradient magnitude of the raw frame, the rule's `texture` signal (eval/e1_confidence.texture)."""
+    """Return the mean gradient magnitude of the raw frame, the rule's `texture` signal (eval/e1_confidence.texture)."""
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED).astype(np.float32)
     lo, hi = np.percentile(img, (1, 99))
     y = np.clip((img - lo) / max(hi - lo, 1e-6), 0, 1)

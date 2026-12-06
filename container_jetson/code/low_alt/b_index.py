@@ -1,4 +1,6 @@
-"""low_alt 2.4.0: B's tile indexes, built by code/preprocess (the source package's B map preprocessing) and checked at serve.
+"""Build B's tile indexes in code/preprocess (the source package's B preprocessing) and check them at serve start-up (2.4.0).
+
+B is the second back-end, run in a worker process (b_client.py); D is this package's own retrieval path.
 
 Source: the source package's 6 Dec code.tar (sha256 c55aa729...), `code/run_f2.sh` steps `overviews`, `B_index` and the whitening that
 pipeline.locate.Index learns on first load (`final_pipeline.py whiten`). The steps run B's own code, vendored unchanged in
@@ -7,7 +9,7 @@ third_party/b_backend/samf_cfog (`scripts/final_pipeline.py`, `pipeline/build_in
 
     build(maps, models, log, log_path)   -> summary dict        (code/preprocess, via low_alt.preprocess.run)
     check(pre, map_dir)                  -> list of missing items (serve start-up, via low_alt.assets.check)
-    pipe_config(models, i1, i2, ...)     -> B's PipeConfig dict   (the one place; also used by locate._start_b)
+    pipe_config(models, i1, i2, ...)     -> B's PipeConfig dict   (single definition; also used by locate._start_b)
 
 Writes <preprocess>/low_alt/B/:
     idx_d1/     SAMF-D1 tile index: manifest.json, L<size>.x<k>.npz shards, whiten_d1024.npz   (= the package's assets/<site>/B/idx_d1)
@@ -34,18 +36,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 B_HOME = os.path.join(HERE, "third_party", "b_backend")
 BROOT = os.path.join(B_HOME, "samf_cfog")
 FINAL_PIPELINE = os.path.join(BROOT, "scripts", "final_pipeline.py")
-SUBDIR = "B"                                          # = f2.json b.index_subdir
+SUBDIR = "B"                                          # Same as f2.json b.index_subdir.
 INDEXES = ("idx_d1", "idx_cfga")
 MAX_SIZE_M = 1810.0   # 3.2.0: low_alt answers frames below the router's 750 m split; their footprint (320 px x h / fx,
                       # ~1.58 h) picks 1280 m up to h ~960 m above ground; 1810 m is one level of margin (DEM height above take-off
                       # altitude, a smaller cam_fx) up to h ~1360 m. D's banks stop at the same size (preprocess SAMF_EVAL_N_LEVELS 8).
 WHITEN_DIM = 1024
-OVERVIEWS = [2, 4, 8, 16, 32, 64]                     # run_f2.sh step `overviews`
+OVERVIEWS = [2, 4, 8, 16, 32, 64]                     # As run_f2.sh step `overviews`.
 MANIFEST = "b_manifest.json"
 
 
 def pipe_config(models, i1, i2, radius_m=5000.0, budget_s=8.5):
-    """B's PipeConfig (run_f2.sh cfg_B.json) with this container's model and index paths."""
+    """Return B's PipeConfig (run_f2.sh cfg_B.json) with this container's model and index paths."""
     return dict(samf_ckpt=os.path.join(models, "samf_d1", "D1bestmodel.pth"), index_dir=i1, radius_m=float(radius_m), device="cuda",
                 batch=64, whiten_dim=WHITEN_DIM, whiten_sample=40000, time_budget_s=float(budget_s), block_grid=5, derived_eps=1.0 / 3.0,
                 log_all_crops=False, max_checks=50, pool_mult=1.0, check_margin_frac=0.4, check_rot_range=12.0, check_scale_range=0.12,
@@ -55,7 +57,8 @@ def pipe_config(models, i1, i2, radius_m=5000.0, budget_s=8.5):
 
 
 def _env(models):
-    """B's interpreter: only B's folders and stubs on the path (no faiss / pandas / googledrivedownloader in the image), offline."""
+    """Return the environment of B's interpreter: only B's stubs on PYTHONPATH (faiss, pandas and googledrivedownloader
+    are not in the image), offline."""
     e = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith("GEOLOC_PREP")}
     e.update(PYTHONPATH=os.path.join(B_HOME, "stubs"), TORCH_HOME=os.path.join(models, "torch"), PYTHONUNBUFFERED="1",
              PYTHONUTF8="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
@@ -63,6 +66,9 @@ def _env(models):
 
 
 def _run(label, args, models, log, log_path):
+    """Run one final_pipeline.py step in B's interpreter, appending its output to log_path; return the elapsed seconds.
+
+    Raises RuntimeError on a non-zero exit code."""
     cmd = [sys.executable, FINAL_PIPELINE, *map(str, args)]
     log(f"[low_alt B {label}] start: {' '.join(cmd)}")
     t0 = time.time()
@@ -76,8 +82,10 @@ def _run(label, args, models, log, log_path):
 
 
 def _overview_maps(maps, out, log):
-    """VRT + external overviews per map (run_f2.sh builds the same overviews inside the map). Returns the paths to index, which keep
-    each map's folder name (build_index.scene_id). On any failure: the original map files, with a WARNING."""
+    """Write a VRT with external overviews per map (run_f2.sh builds the same overviews inside the map).
+
+    Returns (paths to index, True); the paths keep each map's folder name (build_index.scene_id). On any failure returns
+    (the original map files, False) and logs a WARNING."""
     import rasterio
     import rasterio.shutil
     from rasterio.enums import Resampling
@@ -104,11 +112,12 @@ def _overview_maps(maps, out, log):
 
 
 def build(maps, models, log, log_path):
-    """run_f2.sh's B map preprocessing for every map: overviews, `final_pipeline.py index` (both models, --whole, --max-size 1810),
-    `final_pipeline.py whiten` (whiten_d1024.npz in each index). Resumable (build_index skips finished sizes). Raises on failure."""
+    """Run run_f2.sh's B preprocessing for every map and return the b_manifest dict: overviews, `final_pipeline.py index`
+    (both models, --whole, --max-size 1810), `final_pipeline.py whiten` (whiten_d1024.npz in each index).
+    Resumable (build_index skips finished sizes). Raises on failure."""
     out = os.path.join(config.PREPROCESS, SUBDIR)
     os.makedirs(out, exist_ok=True)
-    maps = sorted(maps)                                # run_f2.sh: find | sort; B's worker opens sorted(maps) too
+    maps = sorted(maps)                                # As run_f2.sh (find | sort); B's worker also opens sorted(maps).
     secs = {}
     t0 = time.time()
     src, ovr = _overview_maps(maps, os.path.join(out, "maps"), log)
@@ -135,8 +144,9 @@ def build(maps, models, log, log_path):
 
 
 def export_circle(models, log, log_path):
-    """2.5.0: each index's whitened rows as flat .npy under <index>/circle/ (third_party/b_backend/circle_index.py, B's interpreter), for
-    the worker's per-frame circle reads. Optional for serve: without it the worker loads the whole index as before."""
+    """Write each index's whitened rows as flat .npy files under <index>/circle/ for the worker's per-frame circle reads
+    (2.5.0; third_party/b_backend/circle_index.py in B's interpreter). Optional for serve: without it the worker loads
+    the whole index as before."""
     out = os.path.join(config.PREPROCESS, SUBDIR)
     cmd = [sys.executable, os.path.join(B_HOME, "circle_index.py"), os.path.join(out, "cfg_B.json")]
     log(f"[low_alt B circle] start: {' '.join(cmd)}")
@@ -149,8 +159,9 @@ def export_circle(models, log, log_path):
 
 
 def check(pre, map_dir, subdir=SUBDIR):
-    """Missing or incomplete parts of B's indexes as human-readable items ([] = complete): b_manifest.json for the current map files,
-    and per index manifest.json, the shard files of every size it lists, and whiten_d1024.npz with that size's mean and projection."""
+    """Return the missing or incomplete parts of B's indexes as readable items ([] = complete): b_manifest.json for the
+    current map files and, per index, manifest.json, the shard files of every size it lists, and whiten_d1024.npz with
+    each size's mean and projection."""
     from . import serve_support as S
     out = os.path.join(pre, subdir)
     missing = []

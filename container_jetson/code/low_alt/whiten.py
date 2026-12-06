@@ -19,14 +19,16 @@ EPS = 1e-6
 
 
 def _sample_indices(n, rng):
-    """Up to SAMPLE_SIZE sorted indices; sorting makes the sample depend only on n and the seed."""
+    """Return up to SAMPLE_SIZE sorted indices; sorting makes the sample depend only on n and the seed."""
     if n <= SAMPLE_SIZE:
         return np.arange(n)
     return np.sort(rng.choice(n, SAMPLE_SIZE, replace=False))
 
 
 def fit_whiten(tile_emb, n_directions=N_DIRECTIONS, seed=SEED):
-    """tile_emb: (N, D) raw embeddings. Returns (mu (D,), W (D, k)) float32, k = min(n_directions, D); (None, None) if N < MIN_TILES_FOR_WHITEN."""
+    """Fit the whitening of raw embeddings tile_emb (N, D): (mu (D,), W (D, k)) float32 with k = min(n_directions, D).
+
+    Returns (None, None) when N < MIN_TILES_FOR_WHITEN."""
     n = tile_emb.shape[0]
     if n < MIN_TILES_FOR_WHITEN:
         return None, None
@@ -36,7 +38,7 @@ def fit_whiten(tile_emb, n_directions=N_DIRECTIONS, seed=SEED):
     mu = X.mean(axis=0)
     Xc = X - mu
     cov = (Xc.T @ Xc) / max(len(idx) - 1, 1)
-    eigval, eigvec = np.linalg.eigh(cov)        # ascending
+    eigval, eigvec = np.linalg.eigh(cov)        # Eigenvalues in ascending order.
     k = min(n_directions, eigvec.shape[1])
     eigval = eigval[-k:][::-1]
     eigvec = eigvec[:, -k:][:, ::-1]
@@ -47,7 +49,9 @@ def fit_whiten(tile_emb, n_directions=N_DIRECTIONS, seed=SEED):
 
 
 def apply_whiten(emb, mu, W):
-    """emb: (M, D) raw embeddings -> (M, k) float32 unit rows. Raises if mu/W is None; callers must fall back to raw."""
+    """Project raw embeddings emb (M, D) to (M, k) float32 unit rows.
+
+    Raises ValueError if mu or W is None; callers must then use the raw embeddings."""
     if mu is None or W is None:
         raise ValueError("apply_whiten: no fitted transform for this level (mu/W is None)")
     x = np.asarray(emb, dtype=np.float32) - mu[None, :]
@@ -57,17 +61,21 @@ def apply_whiten(emb, mu, W):
 
 
 def save_whiten(path, mu, W):
+    """Save (mu, W) to an .npz file."""
     np.savez(path, mu=mu, W=W)
 
 
 def load_whiten(path):
+    """Load (mu, W) from an .npz file written by save_whiten."""
     d = np.load(path)
     return d["mu"], d["W"]
 
 
 def whiten_rows(src, mu, W, chunk=4096):
-    """Tile embeddings -> whitened, L2-normalised float32 rows: exactly the start-up loop of locate.Localizer.load (row-wise, so
-    chunking changes nothing). Shared by serve and by circle.export_d so both produce the same numbers."""
+    """Return tile embeddings whitened and L2-normalised as float32 rows.
+
+    Same arithmetic as the start-up loop of locate.Localizer.load (row-wise, so chunking does not change the result).
+    Shared by serve and by circle.export_d so that both produce the same numbers."""
     out = np.empty((len(src), W.shape[1]), np.float32)
     for i in range(0, len(src), chunk):
         y = (np.asarray(src[i:i + chunk], np.float32) - mu[None, :]) @ W

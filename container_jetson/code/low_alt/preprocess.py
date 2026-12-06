@@ -3,7 +3,7 @@
     run(log, log_path)        called by /data/code/preprocess
 
 Runs once per map on the organisers' GPU server. /data/preprocess is the only writable folder; the log goes
-to /data/preprocess/preprocess.log. Uses only the map and frozen code/models.
+to /data/preprocess/preprocess.log. Only the map and the frozen code and models are used.
 
 Writes under <preprocess>/low_alt/ (whole-map tiling):
 
@@ -18,7 +18,7 @@ Writes under <preprocess>/low_alt/ (whole-map tiling):
     map_manifest.json      what was built, sizes, seconds, versions
 
 Deterministic (fixed seeds, sorted scan, no network). A re-run resumes: finished pyramid copies and tile
-levels are skipped. Every step needs CUDA (tile steps run with --gpu-prep on and refuse to start without it).
+levels are skipped. Every step needs CUDA (the tile steps run with --gpu-prep on and refuse to start without it).
 """
 import json
 import os
@@ -36,16 +36,20 @@ TILE_FLAGS = ["--whole-map", "--gpu-prep", "on", "--read-workers", "6", "--batch
 
 
 def _constants():
+    """Return constants.json."""
     with open(os.path.join(HERE, "constants.json")) as fh:
         return json.load(fh)
 
 
 def _speed():
+    """Return speed.json (ladder.speed)."""
     from .ladder import speed
     return speed()
 
 
 def env_for(out_dir):
+    """Return the environment of a mapprep step writing to out_dir: inherited GEOLOC_*, SAMF_* and NETVLAD_* variables
+    are replaced by the resolved folders and fixed settings."""
     e = {k: v for k, v in os.environ.items() if not k.startswith(("GEOLOC_", "SAMF_", "NETVLAD_"))}
     e.update({
         "SAMF_EVAL_MAP_DIR": config.MAP, "SAMF_EVAL_MODELS": os.path.join(config.MODELS, "samf"),
@@ -55,23 +59,29 @@ def env_for(out_dir):
         "GEOLOC_SAMF_BATCH": "64", "GEOLOC_CONFIGA_BATCH": "128", "GEOLOC_GPU_PREP_MAX_PX": "100000000",
         "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
         "GEOLOC_PYR_COMPRESS": str(_speed().get("pyramid_compress", "deflate"))})
-    # Folder overrides survive the GEOLOC_* strip (resolved) so children's low_alt.config names the same folders; other GEOLOC_* switches stay stripped.
+    # The resolved folder overrides are passed on so that the children's low_alt.config names the same folders;
+    # every other GEOLOC_* switch stays removed.
     e.update({"GEOLOC_MAP_DIR": config.MAP, "GEOLOC_MODELS_DIR": config.MODELS_ROOT, "GEOLOC_PREPROCESS_DIR": config.PREPROCESS_ROOT})
-    if _samf_impl() == "d1":                      # 2.0.0: the tile banks and whitening are built with the SAMF serve will load
+    if _samf_impl() == "d1":                      # 2.0.0: build banks and whitening with the SAMF variant serve loads.
         e["GEOLOC_SAMF_IMPL"] = "d1"
     return e
 
 
 def _f2_settings():
+    """Return the F'' settings (f2.settings)."""
     from .f2 import settings
     return settings()
 
 
 def _samf_impl():
+    """Return the SAMF variant serve loads: "d1" or "paper"."""
     return "d1" if _f2_settings()["samf"] == "d1" else "paper"
 
 
 def step(label, cmd, out_dir, log, log_path):
+    """Run one mapprep script with env_for(out_dir), appending its output to log_path; return the elapsed seconds.
+
+    Raises RuntimeError on a non-zero exit code."""
     log(f"[low_alt {label}] start: {' '.join(cmd)}")
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
@@ -85,11 +95,12 @@ def step(label, cmd, out_dir, log, log_path):
 
 
 def folder_bytes(d):
+    """Return the total size in bytes of the files under d (0 if d does not exist)."""
     return sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(d) for f in fs) if os.path.isdir(d) else 0
 
 
 def run(log, log_path):
-    """Run all steps in order (a failure raises, later steps need its output); returns the manifest dict."""
+    """Run all steps in order and return the manifest dict; a failure raises, since later steps need its output."""
     os.makedirs(PRE, exist_ok=True)
     py = sys.executable
     maps = S.map_files(config.MAP)
@@ -105,11 +116,11 @@ def run(log, log_path):
     secs["whiten"] = step("whitening", [py, "learn_whiten.py", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
                                         "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
                           os.path.join(PRE, "whiten"), log, log_path)
-    from . import circle                                   # 2.5.0: whitened banks as flat rows, read per frame (circle only)
+    from . import circle                                   # 2.5.0: whitened banks as flat rows for per-frame circle reads.
     secs["circle_d"] = circle.export_d(PRE, _constants(), log)
     ladder_info = _ladder(maps, log, secs)
     b_info = None
-    if (_f2_settings().get("b") or {}).get("on"):          # 2.4.0: B's indexes (run_f2.sh's B map preprocessing); serve checks them
+    if (_f2_settings().get("b") or {}).get("on"):          # 2.4.0: B's indexes (run_f2.sh's B preprocessing); serve checks them.
         from . import b_index
         t0 = time.time()
         b_info = b_index.build(maps, config.MODELS, log, log_path)
@@ -131,8 +142,8 @@ def run(log, log_path):
 
 
 def _ladder(maps, log, secs):
-    """Build <preprocess>/low_alt/ladder/ (ladder.build) from the map and its pyramid. Not fatal: on any failure the ladder
-    is left without a manifest (serve ignores it) and the run goes on. Returns a summary for map_manifest.json, or None."""
+    """Build <preprocess>/low_alt/ladder/ (ladder.build) from the map and its pyramid; return a summary for map_manifest.json,
+    or None. Not fatal: on any failure the ladder folder is removed (serve then reads the map) and the run continues."""
     t0 = time.time()
     from . import ladder as LD
     out = None
@@ -148,7 +159,7 @@ def _ladder(maps, log, secs):
     except Exception as e:  # noqa: BLE001
         import shutil
         import traceback
-        shutil.rmtree(os.path.join(PRE, LD.SUBDIR), ignore_errors=True)        # no half-built levels left on disk
+        shutil.rmtree(os.path.join(PRE, LD.SUBDIR), ignore_errors=True)        # No half-built levels remain on disk.
         log(f"[low_alt ladder] WARNING: failed ({type(e).__name__}: {e}); serve reads the map as before\n"
             f"{traceback.format_exc()}")
     secs["ladder"] = time.time() - t0
