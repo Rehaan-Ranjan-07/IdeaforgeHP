@@ -10,7 +10,7 @@ Inputs
   --results  stdout of `run serve` (RESULT,<file>,match,<lat>,<lon>,<conf> | RESULT,<file>,no_match,,,).
   --log      stderr of `run serve`: one line per frame from [low_alt] (pipeline_low.py) and [high_alt] (serve.py).
 
-Score = the Drive's f2_combine.py: error / sigma, sigma = hypot(8, 3 max(alt, 100) / fx); +10 / +6 / +3 / 0 / -20 at 1 / 2 / 4 / 8 sigma;
+Score = the source's f2_combine.py: error / sigma, sigma = hypot(8, 3 max(alt, 100) / fx); +10 / +6 / +3 / 0 / -20 at 1 / 2 / 4 / 8 sigma;
 no_match = 0. "accuracy" = score / (10 x frames done). Distances are flat-earth (fine for comparing runs). Standard library only.
 """
 import argparse

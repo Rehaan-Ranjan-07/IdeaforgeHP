@@ -1,10 +1,11 @@
-"""low_alt 2.1.0: parent side of B's worker (third_party/b_backend/worker.py).
+"""Parent-process client of B's worker (third_party/b_backend/worker.py; 2.1.0).
 
+B is the second back-end; D is this package's own path (locate.py); E0 combines their answers (f2.e0).
 BClient starts the worker once (before READY; its start-up loads B's two tile indexes and the map), then
-    submit(request)      send one frame's products (returns at once)
-    collect(timeout_s)   the reply, or None if it is not there in time (the frame then has no B answer)
-so B can run while D works (GEOLOC_B_OVERLAP) or after it. Any failure disables B for the rest of the run, with a log line: the frames
-then get D's answer alone (E0's "only D answers"). No import of B's code happens in this process.
+    submit(request)      sends one frame's products (returns at once)
+    collect(timeout_s)   returns the reply, or None if it does not arrive in time (the frame then has no B answer)
+so that B can run while D works (GEOLOC_B_OVERLAP) or after it. Any failure disables B for the rest of the run, with a
+log line; the frames then get D's answer alone (E0's "only D answers"). B's code is never imported into this process.
 """
 import os
 import pickle
@@ -23,7 +24,10 @@ def _log(msg):
 
 
 class BClient:
+    """Client of B's worker: length-prefixed pickled messages over the worker's stdin and stdout."""
+
     def __init__(self, cfg_path, maps, start_timeout_s=540.0):
+        """Start the worker and wait up to start_timeout_s for its ready message; raise RuntimeError otherwise."""
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH",) and not k.startswith("GEOLOC_PREP")}
         env["PYTHONUNBUFFERED"] = "1"
         self.proc = subprocess.Popen([sys.executable, WORKER, cfg_path, ",".join(maps)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -36,6 +40,7 @@ class BClient:
             raise RuntimeError(f"B worker did not start: {(first or {}).get('error', 'no reply')}\n{(first or {}).get('trace', '')}")
 
     def _read_exact(self, n, deadline):
+        """Read exactly n bytes from the worker; None on deadline, end of file or worker exit."""
         fd, buf = self.proc.stdout.fileno(), b""
         while len(buf) < n:
             left = deadline - time.monotonic()
@@ -53,6 +58,7 @@ class BClient:
         return buf
 
     def _read(self, deadline):
+        """Read one length-prefixed pickled message, or None."""
         h = self._read_exact(4, deadline)
         if h is None:
             return None
@@ -60,10 +66,11 @@ class BClient:
         return None if body is None else pickle.loads(body)
 
     def submit(self, req):
+        """Send one request; return False if B is disabled or the write fails."""
         if self.dead:
             return False
         try:
-            if self.pending:                              # a reply nobody collected (timeout): drop it before the next request
+            if self.pending:                              # An uncollected reply (earlier timeout): drain it first.
                 self._read(time.monotonic() + 40.0)
                 self.pending = False
             b = pickle.dumps(req, protocol=4)
@@ -76,6 +83,7 @@ class BClient:
             return False
 
     def collect(self, timeout_s):
+        """Return the pending reply, or None if it does not arrive within timeout_s; a worker exit disables B."""
         if self.dead or not self.pending:
             return None
         rep = self._read(time.monotonic() + max(timeout_s, 0.0))
@@ -86,10 +94,12 @@ class BClient:
         return rep
 
     def _fail(self, why):
+        """Disable B for the rest of the run and log the reason."""
         _log(f"DISABLED for the rest of the run: {why}")
         self.dead = True
 
     def close(self):
+        """Kill the worker if it is still running."""
         try:
             if self.proc.poll() is None:
                 self.proc.kill()

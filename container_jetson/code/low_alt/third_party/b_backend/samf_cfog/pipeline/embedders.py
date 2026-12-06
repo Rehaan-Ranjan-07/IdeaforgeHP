@@ -133,10 +133,13 @@ LORA_R, LORA_ALPHA, LORA_DROPOUT, LAST_N_BLOCKS = 16, 32, 0.05, 4
 def _build_lora_dinov2(device):
     import torch
     from peft import LoraConfig, get_peft_model
-    try:
-        base = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14", trust_repo=True)
-    except TypeError:
-        base = torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14")
+    # low_alt 3.0.1: the repo cached in TORCH_HOME, loaded as a local folder (as low_alt/configa_dinov2_embed.py). The
+    # "facebookresearch/dinov2" form opens https://github.com/facebookresearch/dinov2/tree/main/ (torch.hub._parse_repo_info) on every
+    # load and writes TORCH_HOME/hub/trusted_list; no network is allowed. The pretrained weights come from TORCH_HOME/hub/checkpoints.
+    repo = os.path.join(torch.hub.get_dir(), "facebookresearch_dinov2_main")
+    if not os.path.isfile(os.path.join(repo, "hubconf.py")):
+        raise FileNotFoundError(f"DINOv2 hub repo not found at {repo}; set TORCH_HOME to the folder holding hub/")
+    base = torch.hub.load(repo, "dinov2_vitb14", source="local")
     targets = [f"blocks.{b}.attn.{m}" for b in range(12 - LAST_N_BLOCKS, 12) for m in ("qkv", "proj")]
     cfg = LoraConfig(r=LORA_R, lora_alpha=LORA_ALPHA, lora_dropout=LORA_DROPOUT, target_modules=targets, bias="none")
     return get_peft_model(base, cfg).to(device)

@@ -8,7 +8,7 @@ Plug into the localisation pipeline (scripts/run_frame.py), just before loc.loca
 
 Every step is blind (one frame, no clean image). Output stays > 0 because the pipeline treats 0 as 'empty'."""
 import numpy as np, cv2, torch
-from restormer_arch import Restormer
+from restormer_arch import load_restormer
 
 class ThermalPrep:
     def __init__(self, maps_npz, restormer_ckpt=None, device=None, night_range_thr=760.0, devignette=True, destripe=True, tta=False):
@@ -16,8 +16,7 @@ class ThermalPrep:
         self.thr, self.do_vig, self.do_str, self.tta = night_range_thr, devignette, destripe, tta
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu"); self.net = None
         if restormer_ckpt:
-            ck = torch.load(restormer_ckpt, map_location="cpu", weights_only=False)
-            self.net = Restormer(1, 1); self.net.load_state_dict(ck.get("params", ck)); self.net = self.net.to(self.dev).eval()
+            self.net = load_restormer(restormer_ckpt).to(self.dev).eval()   # original or pruned (widths in the checkpoint)
 
     def day_night(self, x):
         p1, p99 = np.percentile(x, [1, 99]); return "night" if self.thr > (p99 - p1) else "day"

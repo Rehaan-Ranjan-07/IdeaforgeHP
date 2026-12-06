@@ -1,0 +1,18 @@
+# tools/map_preprocessing: host-side, CPU only (no torch / GPU). Same pins as the Jetson image (Dockerfile + ../../requirements.txt),
+# so the cache it builds comes from the same library versions as code/preprocess. Python 3.10 (the image's; numpy 1.26.4 has
+# wheels for 3.10-3.12 only).
+#   python3.10 -m venv .venv && .venv/bin/pip install -r tools/map_preprocessing/requirements.txt
+# Inside the team image everything below is already installed.
+numpy==1.26.4
+opencv-contrib-python-headless==4.10.0.84
+rasterio==1.4.4
+pyproj==3.7.1
+
+# transitive pins (as ../../requirements.txt)
+affine==3.0.1
+attrs==26.1.0
+certifi==2026.11.20
+click==8.5.1
+click-plugins==1.1.1.2
+cligj==0.7.2
+pyparsing==3.3.3

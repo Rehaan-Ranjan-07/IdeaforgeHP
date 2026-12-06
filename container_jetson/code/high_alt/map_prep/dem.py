@@ -1,4 +1,4 @@
-"""Ground height from public elevation tiles (e.g. Copernicus GLO-30, EPSG:4326 GeoTIFFs)."""
+"""Read ground height from public elevation tiles (for example Copernicus GLO-30, EPSG:4326 GeoTIFFs)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,12 +7,15 @@ import numpy as np
 
 
 class DEM:
+    """Hold single-band geographic elevation tiles in memory and interpolate heights from them."""
+
     def __init__(self, paths):
         import rasterio
         self.tiles = []
         for p in paths:
             ds = rasterio.open(p)
-            # heights are looked up by lon/lat: a projected or multi-band file would give silent nonsense, so skip it loudly
+            # Heights are looked up by lon/lat; a projected or multi-band file would give wrong heights silently,
+            # so it is skipped with a warning.
             if ds.count != 1 or ds.crs is None or not ds.crs.is_geographic:
                 print(f"WARNING: skipping {Path(p).name} in the DEM folder ({ds.count} bands, {ds.dtypes[0]}, "
                       f"CRS {ds.crs}): expected a single-band lat/lon elevation tile (e.g. Copernicus GLO-30)", flush=True)
@@ -23,10 +26,11 @@ class DEM:
 
     @staticmethod
     def from_folder(folder, pattern="*.tif"):
+        """Load every file in `folder` that matches `pattern`, in sorted order."""
         return DEM(sorted(Path(folder).glob(pattern)))
 
     def height(self, lat, lon) -> np.ndarray:
-        """Bilinear ground height (metres above sea level); NaN outside the tiles."""
+        """Return the bilinear ground height (metres above sea level); NaN outside the tiles."""
         lat = np.atleast_1d(np.asarray(lat, float))
         lon = np.atleast_1d(np.asarray(lon, float))
         out = np.full(lat.shape, np.nan)

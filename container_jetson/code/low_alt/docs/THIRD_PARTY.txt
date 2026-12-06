@@ -4,7 +4,8 @@ Restormer architecture (samf_retrieval_eval/geoloc/third_party/newprep/thermal/r
   Zamir et al., CVPR 2022, https://github.com/swz30/Restormer - MIT License, Copyright (c) 2022 Syed Waqas Zamir and
   contributors. Licence text: LICENSES/Restormer-MIT.txt. The MIT text does not mention pretrained weights.
 Restormer thermal weights (weights/thermal/restormer_thermal_merged.pth)
-  TO CONFIRM: team's own thermal fine-tune (validation 32.56 dB). Starting weights, training data and licence not stated.
+  TO CONFIRM: team's own thermal fine-tune (validation 32.56 dB), now neuron-pruned (GDFN hidden neurons removed, repaired against the unpruned
+  output). Starting weights, training data and licence not stated.
 MaDCoW (samf_retrieval_eval/geoloc/third_party/newprep/tirpp/madcow.py)
   Zhang, Huang, Echevarria, DiVerdi, Hertzmann, "MaDCoW: Marginal Distortion Correction for Wide-Angle Photography with
   Arbitrary Objects", CVPR 2025. No public code or licence was found. The file describes an implementation of the paper

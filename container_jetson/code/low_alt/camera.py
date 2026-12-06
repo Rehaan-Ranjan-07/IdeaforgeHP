@@ -1,7 +1,7 @@
-"""Camera and geometry helpers (stdlib only).
+"""Camera, geometry and scoring helpers (standard library only).
 
-Angles in degrees; yaw/pitch/roll are body-to-NED, R = Rz(yaw) Ry(pitch) Rx(roll), FRD body axes.
-Any of them can arrive in [0, 360): 352 means -8.
+Angles are in degrees; yaw/pitch/roll are body-to-NED, R = Rz(yaw) Ry(pitch) Rx(roll), with FRD body axes.
+Any angle may arrive in [0, 360): 352 means -8.
 """
 import math
 
@@ -19,36 +19,39 @@ def wrap180(deg):
 
 
 def attitude(meta):
-    """(yaw, pitch, roll) in degrees, wrapped to (-180, 180]."""
+    """Return (yaw, pitch, roll) in degrees, wrapped to (-180, 180]."""
     return (wrap180(meta["yaw"]), wrap180(meta["pitch"]), wrap180(meta["roll"]))
 
 
 def intrinsics(meta):
-    """(fx, fy, cx, cy) in pixels."""
+    """Return (fx, fy, cx, cy) in pixels."""
     return (meta["cam_fx"], meta["cam_fy"], meta["cam_cx"], meta["cam_cy"])
 
 
 def distortion(meta):
-    """(k1, k2, p1, p2, k3), OpenCV order, zeros where absent. Images are NOT undistorted."""
+    """Return (k1, k2, p1, p2, k3) in OpenCV order, 0 where absent. The images are not undistorted."""
     g = lambda k: float(meta.get(k) or 0.0)   # noqa: E731
     return (g("cam_k1"), g("cam_k2"), g("cam_p1"), g("cam_p2"), g("cam_k3"))
 
 
 def gsd_m_per_px(meta):
-    """Scoring GSD in m/px: max(alt, 100) / cam_fx. `alt` is height above take-off, not terrain-corrected."""
+    """Return the scoring GSD in m/px: max(alt, 100) / cam_fx.
+
+    `alt` is the height above take-off, not terrain-corrected."""
     return max(float(meta["alt"]), MIN_ALT_M) / float(meta["cam_fx"])
 
 
 def sigma_m(meta):
-    """Scoring tolerance sqrt(8^2 + (3 GSD)^2) in metres.
+    """Return the scoring tolerance sigma = sqrt(8^2 + (3 GSD)^2) in metres.
 
-    Bands: <=1 sigma +10, <=2 +6, <=4 +3, <=8 0, >8 -20, no_match 0. A boundary hit gets the better band.
+    Scoring bands: <= 1 sigma +10, <= 2 sigma +6, <= 4 sigma +3, <= 8 sigma 0, > 8 sigma -20, no_match 0.
+    An error exactly on a boundary gets the better band.
     """
     return math.sqrt(SIGMA_FLOOR_M ** 2 + (GSD_FACTOR * gsd_m_per_px(meta)) ** 2)
 
 
 def points_for_error(error_m, meta):
-    """Points an answer `error_m` from the truth would score."""
+    """Return the points an answer `error_m` metres from the truth would score."""
     s = sigma_m(meta)
     for mult, pts in ((1, 10), (2, 6), (4, 3), (8, 0)):
         if error_m <= mult * s:
@@ -57,7 +60,7 @@ def points_for_error(error_m, meta):
 
 
 def haversine_m(lat1, lon1, lat2, lon2):
-    """Great-circle distance in metres (scoring metric)."""
+    """Return the great-circle distance in metres (the scoring metric)."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp = p2 - p1
     dl = math.radians(lon2 - lon1)
@@ -66,16 +69,16 @@ def haversine_m(lat1, lon1, lat2, lon2):
 
 
 def metres_per_degree(lat):
-    """(north, east) metres per degree at `lat`.
+    """Return (north, east) metres per degree at `lat`.
 
     Uses the scorer's sphere (haversine, R = 6371008.8 m), not WGS84: ellipsoidal degrees
-    would be ~0.4 % off, ~20 m at the 5 km search radius.
+    would differ by ~0.4 %, ~20 m at the 5 km search radius.
     """
     per_deg = EARTH_RADIUS_M * math.pi / 180.0
     return (per_deg, per_deg * math.cos(math.radians(lat)))
 
 
 def offset_to_latlon(lat, lon, north_m, east_m):
-    """Shift (lat, lon) by a north/east offset in metres."""
+    """Return (lat, lon) shifted by a north/east offset in metres."""
     n, e = metres_per_degree(lat)
     return (lat + north_m / n, lon + east_m / e)

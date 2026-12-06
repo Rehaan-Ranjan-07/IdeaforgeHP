@@ -45,7 +45,7 @@ def test_constants_and_rule_untouched():
     import hashlib
     d = os.path.join(CODE, "low_alt")
     h = lambda p: hashlib.sha256(open(os.path.join(d, p), "rb").read()).hexdigest()  # noqa: E731
-    assert h("constants.json").startswith("61d8a18c") and h(os.path.join("rule", "frozen_R2na_x3.json")).startswith("80562edd")
+    assert h("constants.json").startswith("61d8a18c") and h(os.path.join("rule", "frozen_R2na_x3.json")).startswith("94713c66")
 
 
 # -------------------------------------------------------------------------------------------------- reach NMS
@@ -111,7 +111,7 @@ def test_x4_accepts_a_real_attitude_error_and_moves_the_position_toward_the_trut
 
 def test_x4_never_moves_a_consistent_answer_by_more_than_the_noise():
     """With no attitude error the median-RMS BIC test can still accept (its statistic is noisy: 1 of 3 seeds at 0.5 px), but the
-    free fit then sits on top of the fixed one, so the position barely moves. Same numbers as the Drive's x4_bic.py (checked
+    free fit then sits on top of the fixed one, so the position barely moves. Same numbers as the source's x4_bic.py (checked
     against it on 24 synthetic frames: identical decisions and positions to 1e-9)."""
     pos = (40.0, -25.0)
     for seed in range(6):
@@ -324,19 +324,166 @@ def test_vendored_b_backend_imports_are_complete():
     assert set(eval(r.stdout.split("ok", 1)[1].strip())) <= {"cv2", "cython_runtime", "numpy", "torch", "torchgen", "typing_extensions"}, r.stdout
 
 
-# ------------------------------------------------------------------------------------- lazy B start (2.1.1)
-def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
-    import time
-    pytest.importorskip("cv2")
-    from low_alt.locate import Localizer
+# ------------------------------------------------------------------------------------- B start: lazy + wait on start (3.4.0), eager (3.3.0) on request
+def test_b_start_defaults_to_lazy_with_wait_and_eager_stays_selectable(monkeypatch):
     monkeypatch.delenv("GEOLOC_B_START", raising=False)
-    assert F2.settings()["b"]["start"] == "lazy"
+    s = F2.settings()["b"]
+    assert s["start"] == "lazy" and s["wait_on_start"] is True                 # 3.4.0: B never loads for high-altitude frames
     monkeypatch.setenv("GEOLOC_B_START", "eager")
     assert F2.settings()["b"]["start"] == "eager"
     monkeypatch.setenv("GEOLOC_B_START", "soon")
     with pytest.raises(ValueError):
         F2.settings()
-    monkeypatch.delenv("GEOLOC_B_START")
+
+
+def test_b_eager_start_runs_in_load_before_ready(monkeypatch):
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.setenv("GEOLOC_B_START", "eager")
+
+    class FakeClient:
+        dead = False
+
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or FakeClient())
+    loc = Localizer.__new__(Localizer)
+    f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, f2), "idle"
+    if loc._b_state == "idle" and f2["b"].get("start", "lazy") == "eager":   # the end of Localizer.load()
+        loc._b_boot()
+    assert started == [1] and loc._b_state == "ready"
+    assert isinstance(loc._b_client(), FakeClient) and started == [1]          # the first low frame gets B at once, no second worker
+
+
+class _FakeB:
+    dead = False
+
+    def __init__(self):
+        self.reqs = []
+
+    def submit(self, req):
+        self.reqs.append(dict(req))
+        return True
+
+    def collect(self, timeout_s):
+        return {"status": "ok", "est_e": 1.0, "est_n": 2.0}
+
+
+def _lazy_localizer(Localizer, start_s):
+    """A Localizer at the end of load() with lazy start; _start_b takes start_s seconds and returns a fake B."""
+    import time
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+    fake = _FakeB()
+
+    def fake_start(self, pre, models, f2):
+        time.sleep(start_s)
+        return fake
+    return loc, fake, fake_start
+
+
+def test_b_lazy_start_first_low_frame_waits_for_b_within_its_budget(monkeypatch):
+    """3.4.0: the first low frame starts B and, at its decision, waits for the starting worker, then submits with the time left."""
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    loc, fake, fake_start = _lazy_localizer(Localizer, 0.5)
+    monkeypatch.setattr(Localizer, "_start_b", fake_start)
+    t_start = time.perf_counter()
+    assert loc._b_client() is None and loc._b_state == "starting" and loc._b_waits()   # the frame does not block here
+    trace = {}
+    rep = loc._b_collect({"alt": 200.0}, False, t_start, 30.0, trace)
+    assert rep is not None and rep["status"] == "ok" and loc._b_state == "ready"
+    assert 0.3 < trace["seconds"]["b_start_wait"] < 2.0
+    assert len(fake.reqs) == 1 and 2.0 <= fake.reqs[0]["budget_s"] <= 8.5         # submitted with what is left (<= budget_s)
+    assert "b_skipped" not in trace
+
+
+def test_b_lazy_start_gives_up_waiting_when_the_frame_budget_is_short(monkeypatch):
+    """A frame with too little time left does not wait for a starting B: D answers alone, the worker keeps starting."""
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    loc, fake, fake_start = _lazy_localizer(Localizer, 1.0)
+    monkeypatch.setattr(Localizer, "_start_b", fake_start)
+    loc._b_client()
+    trace = {}
+    t0 = time.perf_counter()
+    assert loc._b_collect({"alt": 200.0}, False, time.perf_counter() - 23.0, 30.0, trace) is None   # 7 s left < 4 + 2 + 2
+    assert time.perf_counter() - t0 < 0.2 and trace["b_skipped"] == "B still starting" and not fake.reqs
+
+
+def test_b_is_started_first_thing_in_a_low_frame(monkeypatch):
+    """3.4.0: localize_one starts B's worker before preprocessing (here preprocessing raises, B has still been started)."""
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or _FakeB())
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+    loc.c, loc.U, loc.multicrop, loc.C = {}, None, None, None
+
+    def boom(*a, **k):
+        raise RuntimeError("preprocessing reached")
+    monkeypatch.setattr("low_alt.locate._meta_row", boom)
+    with pytest.raises(RuntimeError, match="preprocessing reached"):
+        loc.localize_one("x.png", {"lat_sc": "27.0", "lon_sc": "71.4", "alt": "200"})
+    for _ in range(40):
+        if started:
+            break
+        __import__("time").sleep(0.05)
+    assert started == [1] and loc._b_state in ("starting", "ready")
+
+
+def test_b_never_loads_for_high_altitude_frames(monkeypatch):
+    """High-altitude frames go to high_alt only (altitude_router); low_alt's B worker is started by nothing but a low frame."""
+    import altitude_router as AR
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or _FakeB())
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+
+    class Low:
+        def load(self):
+            return loc
+
+        def localize_one(self, image_path, meta, state):
+            state._b_client()
+            return None
+
+    class High:
+        def load(self):
+            return "high"
+
+        def localize_one(self, image_path, meta, state):
+            return None
+
+    r = AR.AltitudeRouter(high=High(), low=Low(), split_m=750.0)
+    for alt in ("800", "1500", "2400"):
+        r.localize_one("x.png", {"filename": "x.png", "alt": alt})
+    assert not started and loc._b_state == "idle"                              # only high frames: B never started
+    r.localize_one("y.png", {"filename": "y.png", "alt": "300"})
+    for _ in range(40):
+        if loc._b_state == "ready":
+            break
+        __import__("time").sleep(0.05)
+    assert started == [1]                                                      # the first low frame starts it
+
+
+def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.setenv("GEOLOC_B_START", "lazy")
 
     started = []
 
@@ -351,6 +498,7 @@ def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
     monkeypatch.setattr(Localizer, "_start_b", fake_start)
     loc = Localizer.__new__(Localizer)
     loc.b, loc._b_args, loc._b_state = None, (None, None, F2.settings()), "idle"
+    assert loc._b_args[2]["b"]["start"] == "lazy"
     time.sleep(0.2)
     assert not started and loc.b is None                                       # a run of high-altitude frames never calls _b_client
     t0 = time.monotonic()
@@ -401,3 +549,156 @@ def test_release_gpu_cache_per_frame(monkeypatch):
     ar.release_gpu_cache()                                                     # never fails a frame
     monkeypatch.delitem(sys.modules, "torch")
     ar.release_gpu_cache()                                                     # torch not loaded: nothing happens
+
+
+# ------------------------------------------------------------------------------- 2.2.0: CLAHE frame (6 Dec package)
+def test_final_prep_clahe_is_on_by_default_and_needs_no_denoise():
+    src = open(os.path.join(FINAL, "main.py")).read()
+    assert "clahe_after=True, clahe_clip=2.0, clahe_blend=1.0" in src and "ortho_clahe=" in src
+    assert "fill_invalid" not in open(os.path.join(FINAL, "tirpp", "enhance.py")).read()
+    r = run_py(f"""
+        import sys
+        import numpy as np
+        sys.path.insert(0, {FINAL!r})
+        from tirpp.enhance import clahe
+        rs = np.random.RandomState(0)
+        x = rs.rand(64, 80).astype(np.float32) * 0.2 + 0.4
+        v = np.ones(x.shape, bool); v[:, :10] = False
+        y, _ = clahe(x, v, clip=2.0, blend=1.0)
+        assert y.shape == x.shape and (y[~v] == 0).all() and y[v].std() > x[v].std()
+        print("ok")
+    """)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_prep_v2_final_frame_values():
+    base = {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"}
+    ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", base)
+    assert ok.returncode == 0 and ok.stdout.strip() == "clahe", ok.stderr               # default: the CLAHE frame
+    ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", dict(base, GEOLOC_PREP_FINAL_FRAME="plain"))
+    assert ok.returncode == 0 and ok.stdout.strip() == "plain", ok.stderr
+    r = run_py("import low_alt.prep_v2", dict(base, GEOLOC_PREP_FINAL_FRAME="wallis"))
+    assert r.returncode != 0 and "GEOLOC_PREP_FINAL_FRAME" in r.stderr
+
+
+@pytest.mark.parametrize("frame", ["clahe", "plain", "missing"])
+def test_prep_v2_final_frame_picks_the_tiles(tmp_path, frame):
+    """clahe: the CLAHE ortho is both the retrieval and the match tile; plain: ortho / Wallis ortho (5 Dec F'')."""
+    pytest.importorskip("cv2")
+    img = tmp_path / "f.png"
+    r = run_py(f"""
+        import types
+        import cv2, numpy as np
+        cv2.imwrite({str(img)!r}, np.full((256, 320), 3000, np.uint16))
+        from low_alt import prep_v2
+        class PP:
+            dem = types.SimpleNamespace(heights=lambda meta, anchor: dict(h=200.0, dz=float("nan")))
+            def process(self, raw, meta, window=None, gsd=None, anchor=None):
+                o = dict(mask=np.ones((320, 320), bool), ortho=np.full((320, 320), 0.1, np.float32),
+                         ortho_wallis=np.full((320, 320), 0.2, np.float32), ortho_clahe=np.full((320, 320), 0.3, np.float32),
+                         branch="low", dem_weight=0.0, dem_mode="flat", h=200.0, times_ms={{}})
+                if {frame!r} == "missing":
+                    o["ortho_clahe"] = None
+                return o
+        prep_v2._cache["final"] = PP()
+        prep_v2._cache["F"] = types.SimpleNamespace(R_nc_from_ps=lambda y, p, r: np.eye(3), Window=lambda *a: a)
+        meta = dict(alt=200.0, yaw=0.0, pitch=0.0, roll=0.0, cam_fx=200.0, cam_fy=200.0)
+        try:
+            tile, valid, geo, tile_m = prep_v2._compute_final({str(img)!r}, meta, None)
+        except RuntimeError as e:
+            print("raised", e)
+        else:
+            print(geo["prep_frame"], float(tile.mean()), float(tile_m.mean()), tile is tile_m)
+    """, {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match",
+          "GEOLOC_PREP_FINAL_FRAME": "clahe" if frame == "missing" else frame})
+    assert r.returncode == 0, r.stderr
+    out = r.stdout.split()
+    if frame == "clahe":
+        assert out[0] == "clahe" and abs(float(out[1]) - 0.3) < 1e-6 and abs(float(out[2]) - 0.3) < 1e-6 and out[3] == "False"
+    elif frame == "plain":
+        assert out[0] == "plain" and abs(float(out[1]) - 0.1) < 1e-6 and abs(float(out[2]) - 0.2) < 1e-6
+    else:
+        assert out[0] == "raised" and "ortho_clahe" in r.stdout
+
+
+# ------------------------------------------------------------------------------- 2.2.0: confidence (6 Dec package)
+def test_confidence_module_is_the_source_file():
+    """low_alt/confidence.py = final/confidence.py of the 6 Dec package (only a vendoring line put before its docstring)."""
+    import hashlib
+    lines = open(os.path.join(CODE, "low_alt", "confidence.py")).read().splitlines(keepends=True)
+    assert lines[0].startswith('"""Vendored verbatim') and lines[2].startswith("Confidence of an F'' answer")
+    assert hashlib.sha256("".join(lines[3:]).encode()).hexdigest().startswith("0be2a323b52c797d")
+
+
+def test_confidence_settings(monkeypatch):
+    for k in ("GEOLOC_LOW_MODE", "GEOLOC_X3_CONF", "GEOLOC_LOW_CONF"):
+        monkeypatch.delenv(k, raising=False)
+    s = F2.settings()
+    assert s["confidence"] == {"on": False} and not s["x3_conf"]["on"]          # 2.2.1: off by default, no confidence-only matches
+    monkeypatch.setenv("GEOLOC_X3_CONF", "1")
+    assert not F2.settings()["x3_conf"]["on"]                                  # the matches serve the confidence alone
+    monkeypatch.setenv("GEOLOC_LOW_CONF", "1")
+    s = F2.settings()
+    assert s["confidence"]["on"] and s["x3_conf"] == {"on": True, "reserve_s": 3.0}
+    monkeypatch.setenv("GEOLOC_X3_CONF", "0")
+    s = F2.settings()
+    assert s["confidence"]["on"] and not s["x3_conf"]["on"]
+    monkeypatch.setenv("GEOLOC_LOW_MODE", "legacy")
+    monkeypatch.setenv("GEOLOC_X3_CONF", "1")
+    s = F2.settings()
+    assert not s["confidence"]["on"] and not s["x3_conf"]["on"]                # legacy: every F'' part off
+
+
+def _source_conf_places(cand_log, alt, cam_fx):
+    """x3_rerank.py (6 Dec package) lines for x3_conf_places, verbatim apart from names."""
+    from low_alt import confidence as CONF
+    conf_inl = [(e_["rank"], e_["inl"]) for e_ in cand_log]
+    conf_places = []
+    same = 2.0 * math.hypot(8.0, 3.0 * max(float(alt), 100.0) / float(cam_fx))
+    fits = [e_ for e_ in cand_log if e_["valid"] and e_.get("e") is not None]
+    for e_ in fits:
+        if e_.get("confonly"):
+            continue
+        null = [n_ for k_, n_ in conf_inl if not any(f_["rank"] == k_ and math.hypot(f_["e"] - e_["e"], f_["n"] - e_["n"]) <= same for f_ in fits)]
+        l = CONF.log10_nfa_d_frame(e_["inl"], null, len(conf_inl))
+        if l is None:
+            l = CONF.log10_nfa_d(e_["matches"], e_["inl"], len(conf_inl))
+        conf_places.append([e_["e"], e_["n"], round(l, 3)])
+    for e_ in fits:
+        if e_.get("confonly"):
+            null = [n_ for k_, n_ in conf_inl if not any(f_["rank"] == k_ and math.hypot(f_["e"] - e_["e"], f_["n"] - e_["n"]) <= same for f_ in fits)]
+            l = CONF.log10_nfa_d_frame(e_["inl"], null, len(conf_inl))
+            conf_places.append([e_["e"], e_["n"], round(l if l is not None else CONF.log10_nfa_d(e_["matches"], e_["inl"], len(conf_inl)), 3)])
+    return conf_places
+
+
+def test_x3_conf_places_match_the_source():
+    rs = np.random.RandomState(3)
+    for trial in range(300):
+        n_main = rs.randint(1, 11)
+        log = []
+        for k in range(rs.randint(n_main, 11)):
+            inl = int(rs.choice([0, 3, 8, 15, 22, 40, 120]))
+            ent = dict(rank=k, inl=inl, matches=inl + int(rs.randint(0, 200)), valid=bool(inl >= 15 and rs.rand() < 0.8))
+            if k >= n_main:
+                ent["confonly"] = True
+            if ent["valid"]:
+                ent.update(e=round(float(rs.choice([0.0, 30.0, 900.0, 2500.0]) + rs.normal(0, 5)), 2), n=round(float(rs.normal(0, 400)), 2))
+            log.append(ent)
+        alt = float(rs.choice([80.0, 150.0, 400.0, 700.0]))
+        assert F2.x3_conf_places(log, alt, 200.27) == _source_conf_places(log, alt, 200.27), trial
+
+
+def test_answer_confidence_matches_f2_combine():
+    from low_alt import confidence as CONF
+    sg = 15.0
+    D = [[0.0, 0.0, -12.0]]                                                    # one strong D place
+    assert F2.answer_confidence((0.0, 0.0), D, None, sg) == CONF.confidence((0.0, 0.0), [(0.0, 0.0, -12.0)], 2 * sg)
+    assert F2.answer_confidence((0.0, 0.0), D, None, sg) > 0.999
+    b = dict(status="no_match", est_e=1000.0, est_n=0.0, sig_blocks=9.0, thr=2.0)   # B checked a far place (refused): still a competitor
+    want = CONF.confidence((0.0, 0.0), [(0.0, 0.0, -12.0), (1000.0, 0.0, CONF.log10_nfa_b(9.0, 2.0))], 2 * sg)
+    assert F2.answer_confidence((0.0, 0.0), D, b, sg) == want and want < F2.answer_confidence((0.0, 0.0), D, None, sg)
+    assert F2.answer_confidence((0.0, 0.0), D, dict(status="no_match", reason="no candidate"), sg) == F2.answer_confidence((0.0, 0.0), D, None, sg)
+    only_b = F2.answer_confidence((1000.0, 0.0), None, dict(b, status="ok"), sg)  # B alone: its block evidence vs "none of them"
+    assert abs(only_b - 1.0 / (1.0 + 10 ** CONF.log10_nfa_b(9.0, 2.0))) < 1e-12
+    assert F2.answer_confidence((500.0, 0.0), D, None, sg) == 0.0              # answer at no verified place

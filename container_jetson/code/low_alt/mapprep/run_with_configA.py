@@ -1,8 +1,6 @@
-"""Run an eval driver script with Config A's embedder (DINOv2 + LoRA + SALADHeadV2) monkeypatched in.
+"""Run a mapprep script with Config A's embedder (DINOv2 + LoRA + SALADHeadV2) patched in.
 
-    python run_with_configA.py q01b_queries_direct.py
-    python run_with_configA.py q02_tiles.py --needed direct
-    NETVLAD_WRAP_MODE=as_second python run_with_configA.py q04_vote_cfog.py direct --second-model dinov2 ...
+    python run_with_configA.py q02_tiles.py --whole-map ...     (code/preprocess: Config A's tile bank)
 """
 import os
 import runpy
@@ -25,6 +23,7 @@ _MODE = os.environ.get("NETVLAD_WRAP_MODE", "always")
 
 
 def _patched(name=None):
+    """Return Config A's class, or the original lookup's class for other names in as_second mode."""
     if _MODE == "as_second":
         if name == "dinov2":
             return ConfigADinov2Embedder

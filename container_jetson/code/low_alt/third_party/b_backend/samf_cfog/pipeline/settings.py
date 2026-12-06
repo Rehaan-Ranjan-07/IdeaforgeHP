@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT.parent                                       # D:\ideaforge
+DATA = ROOT.parent                                       # data root
 
 
 def search_lists(reach_px: float, rot_range: float = 12.0, scale_range: float = 0.12, tol_px: float = 3.0):
@@ -41,7 +41,7 @@ class PipeConfig:
     device: str = "auto"                                                  # auto | cuda | dml | cpu
     half: bool = False                                                    # fp16 weights on the GPU
     batch: int = 32
-    a_dir: str = str(ROOT / "Ideaforge_HP" / "samf_retrieval_eval")      # A: geoloc (vote, CFOG reranker, matchers)
+    a_dir: str = str(ROOT / "geoloc_a" / "samf_retrieval_eval")      # A: geoloc (vote, CFOG reranker, matchers)
     # --- UAV clean-up switch (passed to prep) ------------------------------------------------------------------
     vignetting: bool = False
     vignette_file: str = ""

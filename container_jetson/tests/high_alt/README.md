@@ -45,7 +45,10 @@ docker run --rm --runtime nvidia -v <container_jetson>:/w -w /w/tests/high_alt t
 | `test_dense.py` | coarse-to-fine turn/scale search, CFOG edge kernel (2 need CUDA) |
 | `test_geometry.py`, `test_refine.py` | mounting / attitude axes, camera model, flattening, scoring, pose refinement |
 | `test_map_cache.py`, `test_map_reader.py`, `test_prepare_map.py` | hashed map cache, map reader, base copy (`map_prep.prepare.base_copy`) |
+| `test_map_names.py` | artefact names: same-named map files in different sub-folders (`<scene>/BAND.tif`), flat-folder names unchanged |
 | `test_preprocess.py` | pre-processing steps, DEM gate, Restormer + MaDCoW on a synthetic frame |
 | `test_reject.py`, `test_robustness.py` | refusal rules, tile vote, error path of `runner.serve.localize_one` |
 | `test_coarse_feat.py` | new in 7.2.0: precomputed coarse features (build, window vs on-the-fly, orientation, coarse search, prepare -> Locator) |
+| `test_clahe.py` | new in 9.0.0: CLAHE as its own step before Wallis (order, `HIGH_ALT_CONTRAST` switch, `enhance.clahe(valid)`, both altitude orders) |
+| `test_confidence.py` | new in 8.1.0: `runner/confidence.py` (final_highalt v2's tests; the pandas one skips without pandas) and serve's `confidence` switch (off by default, `HIGH_ALT_CONF`) |
 | `test_port_additions.py` | new in 7.0.0: `altitude_router.route`, `serve.meta_from_strings`, `image_proc.cv_compat.remap`, `prepare.load_manifest` version check |
