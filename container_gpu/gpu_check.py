@@ -5,13 +5,17 @@
 Runs real cuDNN, cuBLAS and plain CUDA kernels: is_available() alone can pass while the first convolution fails on a
 cuDNN version mismatch. Exit code is non-zero on failure.
 
---scan also proves that every installed package has GPU code for this device (Blackwell: compute capability 12.0):
-  1. torch's compiled arch list covers the device (an sm_12x cubin, or PTX the driver can JIT);
+The torch arch list is always checked against both this device and the evaluation server's GPU (TARGET, Blackwell
+sm_120, as in the kit's starter/gpu_check.py), so a run on an older card still fails a torch build without sm_120.
+
+--scan also proves that every installed package has GPU code for this device and for TARGET:
+  1. torch's compiled arch list covers the device and TARGET (an sm_12x cubin, or PTX the driver can JIT);
   2. the kernels the pipeline uses run (torchvision ops, fp16 conv, attention, grid_sample, cuFFT, cuSOLVER);
   3. every shared library under site-packages that embeds CUDA code (cuobjdump) has a cubin for this device or PTX.
 A package that fails 3 works on an older card but gives "no kernel image is available" on the server.
 Some NVIDIA libraries keep their kernels in a private format that cuobjdump cannot list (cuFFT 11 shows a single
-sm_52 helper cubin). Those are listed in HIDDEN_KERNELS and must pass a runtime test on this device instead.
+sm_52 helper cubin). Those are listed in HIDDEN_KERNELS and must pass a runtime test on this device instead; that
+runtime test proves sm_120 only when this device is sm_120 (otherwise the scan says so).
 """
 import glob
 import os
@@ -23,6 +27,9 @@ import sysconfig
 
 import torch
 
+# The GPU of the evaluation server (kit starter/gpu_check.py TARGET["x86_64"]): NVIDIA Blackwell, compute capability 12.0
+TARGET = (12, 0)
+
 
 def basic():
     print("torch", torch.__version__, "| cuda", torch.version.cuda, "| cudnn", torch.backends.cudnn.version())
@@ -31,7 +38,10 @@ def basic():
               "Look for a pip install that replaced the GPU wheel. Also make sure that "
               "the container started with --gpus all.")
         return 1
-    print("device:", torch.cuda.get_device_name(0))
+    cc = torch.cuda.get_device_capability(0)
+    print("device:", torch.cuda.get_device_name(0), f"(sm_{cc[0]}{cc[1]})")
+    if check_torch_arch(cc):
+        return 1
     with torch.no_grad():
         x = torch.randn(1, 3, 64, 64, device="cuda")
         y = torch.nn.Conv2d(3, 8, 3).cuda()(x)  # cuDNN
@@ -65,12 +75,15 @@ def covers(archs, cc):
 
 
 def check_torch_arch(cc):
+    """Fail if torch has no code for this device or for the evaluation GPU (TARGET)."""
     archs = torch.cuda.get_arch_list()
     print("torch arch list:", " ".join(archs))
-    if not covers(archs, cc):
-        print(f"FAIL: torch has no code for sm_{cc[0]}{cc[1]}")
-        return 1
-    return 0
+    rc = 0
+    for cap, what in ((cc, "this device"), (TARGET, "the evaluation GPU")):
+        if not covers(archs, cap):
+            print(f"FAIL: torch has no code for {what} (sm_{cap[0]}{cap[1]}); install the cu128 wheels as in the Dockerfile")
+            rc = 1
+    return rc
 
 
 def check_kernels():
@@ -146,18 +159,19 @@ def check_libraries(cc):
         n_cuda += 1
         rel = os.path.relpath(lib, site)
         hidden = next((fn for k, fn in HIDDEN_KERNELS.items() if os.path.basename(lib).startswith(k)), None)
-        if covers(archs, cc):
+        if covers(archs, cc) and covers(archs, TARGET):
             print(f"  ok    {rel}")
         elif hidden is not None:
             try:
                 hidden()
                 torch.cuda.synchronize()
-                print(f"  ok    {rel}: cuobjdump lists only {' '.join(sorted(archs))}, kernels are packed; runtime test passed")
+                note = "" if cc == TARGET else f" on sm_{cc[0]}{cc[1]} only (not proven for sm_{TARGET[0]}{TARGET[1]})"
+                print(f"  ok    {rel}: cuobjdump lists only {' '.join(sorted(archs))}, kernels are packed; runtime test passed{note}")
             except Exception as e:
                 print(f"  FAIL  {rel}: runtime test failed: {str(e).splitlines()[0]}")
                 rc = 1
         else:
-            print(f"  FAIL  {rel}: only {' '.join(sorted(archs))}")
+            print(f"  FAIL  {rel}: only {' '.join(sorted(archs))} (needs sm_{cc[0]}{cc[1]} and sm_{TARGET[0]}{TARGET[1]})")
             rc = 1
     print(f"{n_cuda} of {len(libs)} shared libraries under {site} hold CUDA code")
     return rc
@@ -165,8 +179,11 @@ def check_libraries(cc):
 
 def scan():
     cc = torch.cuda.get_device_capability(0)
-    print(f"--scan for compute capability {cc[0]}.{cc[1]}")
-    rc = check_torch_arch(cc)
+    print(f"--scan for compute capability {cc[0]}.{cc[1]} and the evaluation GPU {TARGET[0]}.{TARGET[1]}")
+    if cc != TARGET:
+        print(f"NOTE: this device is not sm_{TARGET[0]}{TARGET[1]}: the kernel tests below run on this device only; the arch"
+              " checks still cover the evaluation GPU")
+    rc = 0
     print("kernels:")
     rc |= check_kernels()
     print("shared libraries:")
