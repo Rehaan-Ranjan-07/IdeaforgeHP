@@ -125,8 +125,8 @@ def test_coarse_search_with_precomputed_features_finds_the_drone(tmp_path):
 
 
 def test_prepare_run_builds_and_serve_loads_coarse_features(tmp_path):
-    """prepare.run writes coarse_feat/ next to the map cache (its own folder under <preprocess>/high_alt/) and records it in
-    the manifest; load_manifest returns it; the Locator with the loaded features answers like the one without (synthetic
+    """prepare.run(build_coarse=True) writes coarse_feat/ next to the map cache (its own folder under <preprocess>/high_alt/)
+    and records it in the manifest (the default, build_coarse=False, writes none); load_manifest returns it; the Locator with the loaded features answers like the one without (synthetic
     scene of test_cache_fallback, start 250 m off) and reports where the coarse features came from."""
     import shutil
     from test_cache_fallback import _scene
@@ -136,12 +136,12 @@ def test_prepare_run_builds_and_serve_loads_coarse_features(tmp_path):
     mdir.mkdir()
     shutil.move(path, mdir / "map.tif")
     pre = tmp_path / "pre"
-    man = prepare.run(mdir, pre, log=lambda *_: None)
+    man = prepare.run(mdir, pre, log=lambda *_: None, build_coarse=True)       # off by default since 8bffa59
     assert man["format_version"] == 2 and man["coarse_feat"]["path"] == "high_alt/coarse_feat"
     res = prepare.load_manifest(pre, mdir)
     assert res["coarse_feat"] == str((pre / "high_alt" / "coarse_feat").absolute())
     cf = coarse_feat.CoarseFeatures.load(res["coarse_feat"], log=lambda *_: None)
-    no = prepare.run(mdir, tmp_path / "pre2", log=lambda *_: None, build_coarse=False)
+    no = prepare.run(mdir, tmp_path / "pre2", log=lambda *_: None)                # the default builds none
     assert no["coarse_feat"] is None and prepare.load_manifest(tmp_path / "pre2", mdir)["coarse_feat"] is None
 
     from high_alt.common import fast
