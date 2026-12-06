@@ -23,7 +23,7 @@ Modules:
 Nothing here may import a GPU library at module import time: code/run must reach READY even when a
 heavy dependency is missing, so cv2/torch imports live inside functions.
 """
-__version__ = "2.4.0"
+__version__ = "2.4.1"
 SOURCE = "p1_pipeline (P1 @ 4f7a57d) + F'' (final_low_jet, 6 Dec 2026): D, B back-end, E0, CLAHE frame, confidence"
 
 __all__ = ["camera", "cfog", "config", "io", "multicrop", "prep_v2", "uav_query", "samf_embed", "sat_tiles"]

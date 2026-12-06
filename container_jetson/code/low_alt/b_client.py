@@ -26,6 +26,9 @@ class BClient:
     def __init__(self, cfg_path, maps, start_timeout_s=540.0):
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH",) and not k.startswith("GEOLOC_PREP")}
         env["PYTHONUNBUFFERED"] = "1"
+        if env.get("TORCH_HOME"):           # Config A's torch.hub.load writes hub/trusted_list; the models folder is read-only
+            from .b_index import writable_torch_home
+            env["TORCH_HOME"] = writable_torch_home(env["TORCH_HOME"])
         self.proc = subprocess.Popen([sys.executable, WORKER, cfg_path, ",".join(maps)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=None, env=env, cwd=os.path.dirname(WORKER))
         self.pending = False

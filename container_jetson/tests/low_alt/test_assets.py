@@ -147,3 +147,21 @@ def test_run_serve_stops_without_ready_when_no_pipeline_loads(tmp_path):
         runpy.run_path({os.path.join(os.path.abspath(CODE), 'run')!r}, run_name="__main__")
     """, {})
     assert r.returncode == 1 and "READY" not in r.stdout and "no pipeline could load" in r.stderr, (r.stdout, r.stderr)
+
+
+def test_writable_torch_home_links_hub_and_trusts_dinov2(tmp_path, monkeypatch):
+    from low_alt import b_index, config
+    th = tmp_path / "torch"
+    (th / "hub" / "checkpoints").mkdir(parents=True)
+    (th / "hub" / "facebookresearch_dinov2_main").mkdir()
+    monkeypatch.setattr(config, "SCRATCH", str(tmp_path / "scratch"))
+    os.chmod(th / "hub", 0o555)                                  # read-only, as /data/models
+    try:
+        out = b_index.writable_torch_home(str(th))
+        assert out != str(th)
+        assert sorted(os.listdir(os.path.join(out, "hub"))) == ["checkpoints", "facebookresearch_dinov2_main", "trusted_list"]
+        assert open(os.path.join(out, "hub", "trusted_list")).read().strip() == "facebookresearch"
+        assert b_index.writable_torch_home(str(th)) == out        # idempotent
+        assert b_index.writable_torch_home(str(tmp_path / "nohub")) == str(tmp_path / "nohub")
+    finally:
+        os.chmod(th / "hub", 0o755)

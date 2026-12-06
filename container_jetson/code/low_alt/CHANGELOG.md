@@ -3,6 +3,19 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.4.1 (2026-12-06): B's Config A loads from a read-only models folder
+
+Found by running the 2.4.0 build on the Pokhran map in the `team5624-gpu` image (`--read-only`, models mounted `:ro`): B's `index` step failed in
+Config A's `torch.hub.load("facebookresearch/dinov2", trust_repo=True)`, which writes `<TORCH_HOME>/hub/trusted_list` (`OSError: [Errno 30] Read-only
+file system`). B's worker at serve calls the same function, so Config A would have failed there too (B off, D alone).
+- `b_index.writable_torch_home(torch_home)`: a scratch `TORCH_HOME` (`<TMPDIR>/low_alt_torch_home`) whose `hub/` links to the models' `hub/` entries
+  (DINOv2 checkout, checkpoints) plus a `trusted_list` with `facebookresearch`. Used for the build's interpreter (`_env`) and for B's worker
+  (`b_client.BClient`, from the inherited `TORCH_HOME`). B's vendored code is unchanged; no file is added to `models/`.
+- Checked: `hub.load` in the image with models read-only and no `trusted_list` -> loads; then the full build (D1 + Config A indexes, whitening) ran
+  to the end on the Pokhran map (2 maps, 10 sizes each, 6.4 GB, 38 min) and `assets.check` / `b_index.check` report nothing missing.
+  **Not run:** B's worker on these indexes (serve with B on).
+Answers unchanged.
+
 ## 2.4.0 (2026-12-06): B's tile indexes built by code/preprocess, checked at serve
 
 Before, B's indexes (`<preprocess>/low_alt/B/idx_d1`, `idx_cfga`) came only from the source package's prebuilt `assets/<site>/B/`; `code/preprocess`
