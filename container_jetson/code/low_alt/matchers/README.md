@@ -29,7 +29,7 @@ candidates, from `new_pipeline`'s bench — **not** d1/Cartosat):
 ## Environments
 
 Each model needs its own environment: a CUDA 12.8+ PyTorch build for the
-RTX 5060 (sm_120), plus `numpy`, `opencv-python` and `rasterio` for
+development GPU (sm_120), plus `numpy`, `opencv-python` and `rasterio` for
 the harness scripts (`eval/x3_rerank.py` in the packaged pipeline; `q05_stage2.py` is in `legacy/`). Build them yourself;
 the environment each matcher needs is listed below:
 
