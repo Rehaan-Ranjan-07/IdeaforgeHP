@@ -3,6 +3,14 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## Unreleased (2026-12-06): cand_fallback on in serve
+
+`runner/serve.py` SETTINGS `fast` is now `"all,-prefetch,cand_fallback"` (was `"all,-prefetch"`). When the tile vote refuses coarse rank 1,
+ranks 2..topk (topk 4) get the same chain in coarse order and the first that passes is answered (`decided_by=fallback_rank<k>`), with the
+existing bars `fallback_thr` None (= the 5/9 tile bar), `fallback_min_score` 0.10. Frames that rank 1 answers are unchanged; previously
+refused frames may now get an answer and take longer (still inside `frame_time_limit_s` 25 s: the fallback loop does not start once the
+frame is late or timed out). `fallback_quick_vote` stays off. Not yet re-run on the Jetson dev sets. Checks: `tests/high_alt/test_cache_fallback.py`.
+
 ## Unreleased (2026-12-06): serve never builds the map artefacts
 
 `map_prep.prepare.ensure_prepared` (serve start-up) uses `/data/preprocess` only (end-term guidelines 1.1 / 1.3: the containers load

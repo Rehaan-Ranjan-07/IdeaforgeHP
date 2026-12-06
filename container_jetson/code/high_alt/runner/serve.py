@@ -61,10 +61,14 @@ a raw correlation (the fine CFOG score is in [-1, 1] and not comparable across t
 answers had a median of ~0.89 and wrong ones ~0.1-0.2 (code_v7_fast README_CACHE.md). The scoring does not use it.
 
 SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every other scripts/run_frame.py default):
-    fast                 "all,-prefetch"  run_tile.sh FAST=all; `prefetch` is the only flag that acts outside the package
+    fast                 "all,-prefetch,cand_fallback"
+                                          run_tile.sh FAST=all; `prefetch` is the only flag that acts outside the package
                                           (run_frame.py reads frame k+1 in a thread while frame k is matched; answers
                                           unchanged). Serve gets one image at a time, so it is switched off explicitly.
-                                          cand_fallback / fallback_quick_vote are opt-in and NOT part of "all".
+                                          cand_fallback / fallback_quick_vote are opt-in and NOT part of "all";
+                                          cand_fallback is switched on by name (rank 1 refused by the tile vote -> coarse
+                                          ranks 2..topk get the same chain, first pass answered; frames rank 1 answers are
+                                          untouched). fallback_quick_vote stays off.
     area_radius_m        5000.0           --area-radius 5000 (whole-area mode, start point up to 5 km off)
     topk                 4                --topk 4
     area_pool            2                run_frame default (pooled coarse fingerprint, low frames only)
@@ -79,7 +83,7 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
     fine_stage           "rank1"          --fine-stage rank1
     map_cache            True             --map-cache (hashed pre-shrunk copies, SHA-256 verified at load)
     preprocess           "restormer,madcow,demgate"   --preprocess (demgate dropped when there is no DEM)
-    fallback_thr / fallback_min_score / fallback_gate   None / 0.10 / 5/9   run_frame defaults (cand_fallback is off)
+    fallback_thr / fallback_min_score / fallback_gate   None / 0.10 / 5/9   run_frame defaults (bars used by cand_fallback)
     coarse_temp_max      25.0             run_frame default (code_v7_fast: coarse bands allow +3.9 % barometric error)
     coarse_centre_temp   None             run_frame default (off)
     frame_time_limit_s   25.0             --frame-time-limit default (the protocol allows 30 s per row)
@@ -119,7 +123,7 @@ MODELS_DIR = os.environ.get("GEOLOC_MODELS_DIR", "/data/models")
 SCRATCH_DIR = os.environ.get("GEOLOC_SCRATCH_DIR", "/tmp/high_alt_prep")
 
 SETTINGS = dict(
-    fast="all,-prefetch",
+    fast="all,-prefetch,cand_fallback",
     area_radius_m=5000.0,
     topk=4,
     area_pool=2,
