@@ -1,4 +1,4 @@
-# Ideaforge_HP preprocessing pipeline (one entry point)
+# Preprocessing pipeline (one entry point)
 
 ```
 altitude <  500 m :  sensor fix -> Restormer -> MaDCoW -> DEM

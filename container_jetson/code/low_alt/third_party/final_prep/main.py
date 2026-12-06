@@ -1,4 +1,4 @@
-"""Ideaforge_HP preprocessing: raw 16-bit thermal frame -> clean, orthorectified tile. One entry point.
+"""Preprocessing: raw 16-bit thermal frame -> clean, orthorectified tile. One entry point.
 
     altitude <  500 m :  sensor fix -> Restormer -> MaDCoW -> DEM     (denoise on the raw sensor grid first)
     altitude >= 500 m :  sensor fix -> MaDCoW -> Restormer -> DEM     (warp first, Restormer also cleans the warp)

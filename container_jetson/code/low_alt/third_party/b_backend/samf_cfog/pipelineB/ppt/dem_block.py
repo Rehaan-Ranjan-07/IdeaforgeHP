@@ -1,4 +1,4 @@
-"""DEM block - step 4 of the Ideaforge_HP preprocessing chain (after denoise -> lens undistortion -> resolution matching).
+"""DEM block - step 4 of the preprocessing chain (after denoise -> lens undistortion -> resolution matching).
 
 Drop into alt_high/ppt/ (uses ppt.camera / ppt.geometry / ppt.rectify / ppt.dem conventions).
 
