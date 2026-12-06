@@ -50,7 +50,7 @@ ROTATIONS_WIDE = tuple(v / 10 for v in range(-120, 121, 15))   # -12, -10.5, ...
 ROTATIONS_NARROW = (-3.0, -1.5, 0.0, 1.5, 3.0)
 # 5 km mode (2026-11-10, RESEARCH.md s.46): wide headings there too - coarse pass -12..12 in 3 deg steps (9 passes),
 # precise checks -12..12 coarse-to-fine; 200 dev frames 0.868 -> 0.960, true spot in the top 16 95% -> 100%,
-# +2.3 s per photo on the laptop GPU. Strong answers need margin 0.01 (with 17 tries per candidate a look-alike beat the
+# +2.3 s per photo on a desktop GPU. Strong answers need margin 0.01 (with 17 tries per candidate a look-alike beat the
 # true spot by 0.0045 under the no-margin rule).
 AREA_COARSE_ROTATIONS = (-12.0, -9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0, 12.0)
 

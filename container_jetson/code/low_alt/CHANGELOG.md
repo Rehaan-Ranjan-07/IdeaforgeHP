@@ -14,7 +14,7 @@ turns it off. Why: memory log on the Orin during a low-altitude run with B resid
 
 `altitude_router.ALT_SPLIT_M` default 750 (env `GEOLOC_ALT_SPLIT_M` still overrides): the low-altitude pipeline (F'', with B) now answers frames below 750 m, the
 high-altitude one from 750 m. On the 500-frame Pokaran set that moves the frames of 500-750 m (80) from high_alt to low_alt. Not measured yet: F'' on
-those frames in this port (the Drive's own F'' runs scored all 500 frames through D + B, and B's index has the 1280 m level a 750 m frame needs).
+those frames in this port (the source package's own F'' runs scored all 500 frames through D + B, and B's index has the 1280 m level a 750 m frame needs).
 The 500 m switch inside the finalised preprocessing (Restormer / MaDCoW order) is unrelated and unchanged.
 
 ## 2.1.1 (2026-12-05): B's worker starts on the first low-altitude frame (lazy), not at load
@@ -36,13 +36,13 @@ Answers change: frames D does not answer can now be answered by B, and frames wh
   `p4_shortlist.py` + `p4_b_backend(_opt).py` for one frame in memory: B's two whitened tile indexes, shared top-50 shortlist from D's query
   embeddings (SAMF-D1 + Config A, both polarities), cheap CFOG order, merge 0.25, whole-frame checks (heading +-12 deg, scale +-12 %), 5 x 5 block
   evidence test, answer iff sig >= log10(places / (1/3)), budget 8.5 s from the start of the back-end. Separate interpreter because B's package
-  names (`pipeline`, `ppt`, `prep`, `geoloc`) collide with low_alt's vendored ones (the Drive ran D and B in separate environments).
+  names (`pipeline`, `ppt`, `prep`, `geoloc`) collide with low_alt's vendored ones (the source package ran D and B in separate environments).
 - `third_party/b_backend/stubs/pandas.py`: the image has no pandas (requirements.txt), B's `build_index.py` / `relief.py` import it at the top for CLI-only paths; the stub makes the import work and any call raise. (First Jetson start of B failed on exactly this.)
 - `b_client.py`: starts the worker before READY, `submit` / `collect(timeout)`. Any failure disables B for the run (D alone).
 - `locate.py`: D's frame (match frame, mask, gsd, offsets) and query embeddings are sent to B right after D's prep + embedding, so B runs while D
   votes, reranks and matches (`GEOLOC_B_OVERLAP=0`: after D, with the remaining time: budget = min(8.5, left - 4 - 2) s, skipped under 2 s).
   The reply is collected at the end (waits at most to the per-frame limit). Frames D abandons early (no candidates, time) can still get B's answer.
-- Needs `<preprocess>/low_alt/B/idx_d1` and `idx_cfga` (B's tile indexes; Drive `assets/<site>/B/`). **Not ported: building them from a map in
+- Needs `<preprocess>/low_alt/B/idx_d1` and `idx_cfga` (B's tile indexes; source package `assets/<site>/B/`). **Not ported: building them from a map in
   `code/preprocess`** (B's `final_pipeline.py index` + its embedders); without the folder B is off and a log line says so.
 
 Checks (x86, py3.10; `tests/low_alt`): E0 = the rules of `f2_combine.py` (9 cases); client protocol with a fake worker (reply, timeout, stale
@@ -52,9 +52,9 @@ reply dropped, start failure); every module the worker imports is vendored (clea
 
 ## 2.0.0 (2026-12-05): F'' on D's side (final_low_jet), MaDCoW stays torch-free
 
-MAJOR: answers change on purpose. Source: Drive folder `final_low_jet` (code.tar; `FINAL_AUDIT.md`, `constants_sweep/`). `GEOLOC_LOW_MODE=legacy`
+MAJOR: answers change on purpose. Source: the `final_low_jet` package (code.tar; `FINAL_AUDIT.md`, `constants_sweep/`). `GEOLOC_LOW_MODE=legacy`
 restores 1.2.0 exactly (frozen R2na_x3 rule, 1-tile NMS, all 10 X3 candidates, constants.json preprocessing chain, paper SAMF);
-`constants.json` and `rule/` are untouched (SHA-256 test). F'' parts, each a number from the Drive code, in `f2.json`:
+`constants.json` and `rule/` are untouched (SHA-256 test). F'' parts, each a number from the source code, in `f2.json`:
 
 - Finalised preprocessing (`third_party/final_prep/`, `prep_v2.GEOLOC_PREP_FINAL`): sensor fix -> Restormer -> MaDCoW below 500 m, sensor fix ->
   MaDCoW -> Restormer above, one DEM block (0.05 px inverse-map tolerance), Wallis for the match frame. **Its MaDCoW is `madcow_np`**
@@ -71,11 +71,11 @@ restores 1.2.0 exactly (frozen R2na_x3 rule, 1-tile NMS, all 10 X3 candidates, c
   an X4 error keeps X3's position.
 Not ported (stage 3): B's back-end and the E0 combination (three environments, 8.5 s budget; needs a Jetson timing). D answers alone here.
 
-Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10; `tests/low_alt`: 24 passed): X4 identical to the Drive's `x4_pose.py` + `x4_bic.py` on 24 synthetic
+Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10; `tests/low_alt`: 24 passed): X4 identical to the source's `x4_pose.py` + `x4_bic.py` on 24 synthetic
 frames (decisions equal, positions to 1e-9); reach NMS equals a reference loop; 1.x constants byte-identical; `prep_v2` FINAL misconfiguration raises.
-The finalised preprocessing run on 2 synthetic raw frames (250 m branch) through `final_prep` + `madcow_np` vs the Drive's torch-MaDCoW folder: same
+The finalised preprocessing run on 2 synthetic raw frames (250 m branch) through `final_prep` + `madcow_np` vs the source's torch-MaDCoW folder: same
 valid masks and offsets, tiles differ by <= 0.0054 on a 0-1 range (corr >= 0.999995; x86 is not the bit-exact platform), MaDCoW 0.18 s vs 0.5-0.76 s.
-**Not checked:** a full frame through `Localizer` (no SAMF-D1 / Config A / MINIMA weights here), the Jetson, any score. The Drive README says F'' with this
+**Not checked:** a full frame through `Localizer` (no SAMF-D1 / Config A / MINIMA weights here), the Jetson, any score. The source README says F'' with this
 preprocessing has not been scored end to end. Known issues carried over unchanged: the DEM is read at the search centre (`final_prep/dem_block.py:179`
 via `anchor`), only active where a DEM tile exists (Pokaran); X3 thresholds (15 / 4 px / 1.3 / 15 deg) are now the whole rule.
 
@@ -103,7 +103,7 @@ Why: on the Jetson (4 Dec 2026, average per frame) CFOG took 3.2 s of 16.5 s, wo
 Checks (x86, CPU, synthetic 2 km map; `tests/low_alt`: 9 passed): a ladder crop on the grid equals `compose_box` exactly;
 refine-pass rerank, true centre found and ranked first in every mode: read peak 0.960 / PSR 22.5 / 0.44 m vs grey 0.964 /
 21.6 / 0.33 m (T = 200 m); read 0.951 / 29.1 / 0.62 m vs cfog 0.941 / 27.8 / 0.68 m (T = 280 m). Reader threads all hold
-their map handles after `_preload`. Not checked here (no weights / CUDA on this laptop): full frames.
+their map handles after `_preload`. Not checked here (no weights / CUDA on the build machine): full frames.
 
 To do before switching it on: dev-set run with `GEOLOC_LOW_LADDER=grey` (then `cfog`) on the Jetson: answers, the frozen
 rule's inputs (CFOG peak, PSR, margin), and the `cfog read / gpu` split in the log.
@@ -220,7 +220,7 @@ traced by import):
 - GPU memory: both pipelines stay resident on the 16 GB Orin (SAMF, DINOv2-B + LoRA, Restormer, ELoFTR here; Restormer and
   the coarse search in high_alt). **Not measured.**
 
-### Verification (2026-12-04, laptop, arm64 image `team5624-jetson:7.0.0` under qemu)
+### Verification (2026-12-04, x86 build machine, arm64 image `team5624-jetson:7.0.0` under qemu)
 - `py_compile` of every file under `low_alt/` plus `pipeline_low.py`, `pipeline_high.py`, `altitude_router.py`, `run`,
   `preprocess` with Python 3.10.12: 71 files, 0 failures.
 - Import of every ported module and of every vendored module the serve path loads lazily (newprep `nadir`, `tirpp.*`,
@@ -239,7 +239,7 @@ traced by import):
   whitening files from synthetic banks.
 
 ### Not yet checked (to do)
-- Anything with the real weights (not on this laptop): end-to-end answers vs the source on its dev frames, and on the
+- Anything with the real weights (not on the build machine): end-to-end answers vs the source on its dev frames, and on the
   Jetson GPU (fp16 autocast in SAMF, cuFFT/cuDNN numerics).
 - Per-frame time on the Orin NX at 15 W against the 30 s limit (`constants.json` has no `max_seconds`, so the guard is
   25.5 s); start-up time with both pipelines and the low_alt warm-up within the 10 min limit; GPU memory with both loaded.

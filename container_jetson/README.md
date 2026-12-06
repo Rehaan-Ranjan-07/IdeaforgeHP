@@ -69,7 +69,7 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
    the high_alt version it was tested with.
 
 If the build fails at `apt-get update` with `Temporary failure resolving`, Docker's DNS servers are blocked on that
-network (seen on a laptop whose `/etc/docker/daemon.json` lists 9.9.9.9 / 1.1.1.1 / 8.8.8.8): add the router's DNS to
+network (seen on a host whose `/etc/docker/daemon.json` lists 9.9.9.9 / 1.1.1.1 / 8.8.8.8): add the router's DNS to
 that list and restart Docker, or build on another network.
 
 ## Test on the Jetson (to do next)

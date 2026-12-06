@@ -1,5 +1,5 @@
 {
-  "_note": "low_alt 2.0.0 = F'' (final_low_jet, audit 3, 5 Dec 2026), kept apart from constants.json (the frozen 1.x constants stay byte-identical). GEOLOC_LOW_MODE=legacy restores the 1.x behaviour exactly (frozen rule, no X4, 1-tile NMS, all 10 X3 candidates, preprocessing chain of constants.json, paper SAMF). Origins and exposure of each number: FINAL_AUDIT.md / constants_sweep/ in the Drive folder. 2.1.0 adds B's back-end (b) and E0.",
+  "_note": "low_alt 2.0.0 = F'' (final_low_jet, audit 3, 5 Dec 2026), kept apart from constants.json (the frozen 1.x constants stay byte-identical). GEOLOC_LOW_MODE=legacy restores the 1.x behaviour exactly (frozen rule, no X4, 1-tile NMS, all 10 X3 candidates, preprocessing chain of constants.json, paper SAMF). Origins and exposure of each number: FINAL_AUDIT.md / constants_sweep/ in the `final_low_jet` package. 2.1.0 adds B's back-end (b) and E0.",
   "mode": "f2",
   "prep": {
     "GEOLOC_PREP": "v2",

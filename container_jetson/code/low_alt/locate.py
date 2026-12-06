@@ -255,7 +255,7 @@ class Localizer:
 
     def _start_b(self, pre, models, f2):
         """B's back-end worker (F'', 2.1.0), or None: off in legacy mode, no B index in <preprocess>/low_alt/B, or it failed to start
-        (the frames then get D's answer alone). B's two tile indexes come from the Drive assets (assets/<site>/B/idx_d1, idx_cfga)."""
+        (the frames then get D's answer alone). B's two tile indexes come from the source package's assets (assets/<site>/B/idx_d1, idx_cfga)."""
         bc = f2.get("b") or {}
         if not bc.get("on"):
             return None

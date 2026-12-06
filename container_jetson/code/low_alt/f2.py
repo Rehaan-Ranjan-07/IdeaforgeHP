@@ -1,7 +1,7 @@
 """low_alt 2.0.0 = F'' on D's side: settings, reach NMS, X4 pose with the BIC accept.
 
 Port of final_low_jet/code (kit/ours/code/eval/x4_pose.py + final/x4_bic.py, x3_rerank.py's early stop, q04_vote_cfog.py's
-GEOLOC_NMS_REACH). The numbers are the Drive's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
+GEOLOC_NMS_REACH). The numbers are the source's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
 its mode, and legacy turns every F'' part off (the 1.x pipeline, constants.json and rule/ as they were).
 
 scipy is imported inside functions (see low_alt/__init__.py).

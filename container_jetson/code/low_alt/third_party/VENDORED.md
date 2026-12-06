@@ -57,7 +57,7 @@ Used only when `GEOLOC_PREP=v2` (see `docs/PREP_V2.md`). Do not edit these files
 The DEM tile itself is data, not code: `data/dem/` (Copernicus GLO-30, N27 E071).
 `nadir.py` sha256 starts `5e1d9bf0a3e884b2`, identical to the source copy.
 
-## final_prep/ and samf_d1/ (low_alt 2.0.0, from the Drive folder `final_low_jet`)
+## final_prep/ and samf_d1/ (low_alt 2.0.0, from the `final_low_jet` package)
 
 `final_prep/` = `code/preprocess/` (finalised UAV preprocessing, `PATCHES.md` there) without weights, caches and the example CSV. One file differs:
 `tirpp/madcow.py` is a shim onto `low_alt/madcow_np.py` (torch-free, Jetson-bit-exact) instead of the delivered torch implementation.

@@ -111,7 +111,7 @@ def test_x4_accepts_a_real_attitude_error_and_moves_the_position_toward_the_trut
 
 def test_x4_never_moves_a_consistent_answer_by_more_than_the_noise():
     """With no attitude error the median-RMS BIC test can still accept (its statistic is noisy: 1 of 3 seeds at 0.5 px), but the
-    free fit then sits on top of the fixed one, so the position barely moves. Same numbers as the Drive's x4_bic.py (checked
+    free fit then sits on top of the fixed one, so the position barely moves. Same numbers as the source's x4_bic.py (checked
     against it on 24 synthetic frames: identical decisions and positions to 1e-9)."""
     pos = (40.0, -25.0)
     for seed in range(6):
