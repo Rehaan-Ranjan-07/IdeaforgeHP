@@ -482,15 +482,23 @@ def test_confidence_module_is_the_source_file():
     assert hashlib.sha256("".join(lines[3:]).encode()).hexdigest().startswith("0be2a323b52c797d")
 
 
-def test_x3_conf_settings(monkeypatch):
-    monkeypatch.delenv("GEOLOC_LOW_MODE", raising=False)
-    monkeypatch.delenv("GEOLOC_X3_CONF", raising=False)
-    assert F2.settings()["x3_conf"] == {"on": True, "reserve_s": 3.0}
+def test_confidence_settings(monkeypatch):
+    for k in ("GEOLOC_LOW_MODE", "GEOLOC_X3_CONF", "GEOLOC_LOW_CONF"):
+        monkeypatch.delenv(k, raising=False)
+    s = F2.settings()
+    assert s["confidence"] == {"on": False} and not s["x3_conf"]["on"]          # 2.2.1: off by default, no confidence-only matches
+    monkeypatch.setenv("GEOLOC_X3_CONF", "1")
+    assert not F2.settings()["x3_conf"]["on"]                                  # the matches serve the confidence alone
+    monkeypatch.setenv("GEOLOC_LOW_CONF", "1")
+    s = F2.settings()
+    assert s["confidence"]["on"] and s["x3_conf"] == {"on": True, "reserve_s": 3.0}
     monkeypatch.setenv("GEOLOC_X3_CONF", "0")
-    assert not F2.settings()["x3_conf"]["on"]
+    s = F2.settings()
+    assert s["confidence"]["on"] and not s["x3_conf"]["on"]
     monkeypatch.setenv("GEOLOC_LOW_MODE", "legacy")
     monkeypatch.setenv("GEOLOC_X3_CONF", "1")
-    assert not F2.settings()["x3_conf"]["on"]                                  # legacy: every F'' part off
+    s = F2.settings()
+    assert not s["confidence"]["on"] and not s["x3_conf"]["on"]                # legacy: every F'' part off
 
 
 def _source_conf_places(cand_log, alt, cam_fx):

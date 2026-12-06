@@ -25,12 +25,17 @@ def settings():
     s["mode"] = mode
     if mode == "legacy":
         s.update(nms_reach={"on": False, "max_alt_m": 0.0}, x3_early_stop_inliers=0, answer="frozen_rule",
-                 x4={"on": False}, samf="paper", prep=None, b={"on": False}, x3_conf={"on": False, "reserve_s": 0.0})
+                 x4={"on": False}, samf="paper", prep=None, b={"on": False}, confidence={"on": False},
+                 x3_conf={"on": False, "reserve_s": 0.0})
     else:
         if "GEOLOC_LOW_B" in os.environ:
             s["b"] = dict(s["b"], on=os.environ["GEOLOC_LOW_B"] == "1")
+        if "GEOLOC_LOW_CONF" in os.environ:
+            s["confidence"] = dict(s["confidence"], on=os.environ["GEOLOC_LOW_CONF"] == "1")
         if "GEOLOC_X3_CONF" in os.environ:
             s["x3_conf"] = dict(s["x3_conf"], on=os.environ["GEOLOC_X3_CONF"] == "1")
+    if not s["confidence"]["on"]:                 # 2.2.1: the confidence-only X3 matches serve the confidence alone
+        s["x3_conf"] = dict(s["x3_conf"], on=False)
     if "GEOLOC_B_START" in os.environ and s.get("b"):
         if os.environ["GEOLOC_B_START"] not in ("lazy", "eager"):
             raise ValueError(f"GEOLOC_B_START={os.environ['GEOLOC_B_START']!r}: expected lazy or eager")

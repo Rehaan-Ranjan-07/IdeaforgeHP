@@ -576,7 +576,7 @@ class Localizer:
         x3_list = s1[:x3c["n_cands"]]
         es = int(self.f2["x3_early_stop_inliers"] or 0)
         xc = self.f2.get("x3_conf") or {}
-        conf_on = bool(xc.get("on")) and self.f2["answer"] == "x3_valid"
+        conf_on = bool(xc.get("on")) and self.f2["answer"] == "x3_valid"         # settings() keeps it off with the confidence off
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
         futs = None
@@ -640,7 +640,7 @@ class Localizer:
                 for f_ in futs[len(cand_log):]:
                     f_.cancel()
             trace["seconds"]["x3_conf"] = time.perf_counter() - tc
-        conf_places = F2.x3_conf_places(cand_log, m["alt"], m["cam_fx"]) if self.f2["answer"] == "x3_valid" else None
+        conf_places = F2.x3_conf_places(cand_log, m["alt"], m["cam_fx"]) if self.f2["confidence"]["on"] else None
         trace.update(x3_cand_log=cand_log, x3_conf_places=conf_places)
         valid_fits.sort(key=lambda d: -d["inliers"])
         if valid_fits:
@@ -686,14 +686,17 @@ class Localizer:
 
     def _decide(self, m, ok_d, d_en, p, x3, places, b_req, b_sent, t_start, limit, trace, image_path):
         """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance.
-        Confidence (2.2.0, f2_combine.py): a-contrario posterior of the answer's place over D's verified places (`places`, from
-        F2.x3_conf_places; None when D stopped before X3) and B's checked place."""
+        Confidence (2.2.0, f2_combine.py; only with f2.json confidence.on, off by default since 2.2.1): a-contrario posterior of the
+        answer's place over D's verified places (`places`, from F2.x3_conf_places; None when D stopped before X3) and B's checked
+        place. Off: 2.1.1's value (D: X3's inlier ratio, B alone: 0.5)."""
         rep = self._b_collect(b_req, b_sent, t_start, limit, trace)
         sigma = math.hypot(8.0, 3.0 * max(float(m["alt"]), 100.0) / float(m["cam_fx"]))
         src, en = F2.e0(ok_d, d_en, rep, sigma)
         ok = en is not None
-        if ok:
+        if ok and self.f2["confidence"]["on"]:
             p = F2.answer_confidence(en, places, rep, sigma)
+        elif ok and src == "B":
+            p = 0.5
         trace.update(e0=src, prob=p, answered=ok, sigma_m=sigma)
         if not ok:
             trace.setdefault("reason", f"e0 {src}")

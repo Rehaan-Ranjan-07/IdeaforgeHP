@@ -3,6 +3,14 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.2.1 (2026-12-06): confidence off by default
+
+`f2.json` `confidence.on` = **false** (`GEOLOC_LOW_CONF=1` turns it on). Off: `Fix.confidence` is 2.1.1's again (D: X3's inlier ratio; B
+alone: 0.5; B+D: X3's inlier ratio as before) and the confidence-only X3 matches never run, whatever `x3_conf` / `GEOLOC_X3_CONF` say (they
+serve the confidence alone), so 2.2.0's extra matcher time (up to ~4.5 s per frame on the Orin) is gone. Answers never change: neither the
+confidence nor those matches decide anything. On: 2.2.0 exactly. The CLAHE frame stays on.
+Checks: `tests/low_alt` (settings test extended: default off, `GEOLOC_LOW_CONF`, `x3_conf` forced off without it, legacy).
+
 ## 2.2.0 (2026-12-06): CLAHE frame and the a-contrario confidence (6 Dec `final_low_jet` package)
 
 Answers change: D's frame is now the CLAHE image. Source: the 6 Dec `code.tar` (sha256 c55aa729...; its README: "CLAHE after Restormer +
