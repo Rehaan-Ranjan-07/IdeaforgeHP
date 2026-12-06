@@ -4,7 +4,7 @@ factor = tile m/px / satellite m/px. All our tiles (0.5-1.8 m/px) are coarser th
 0.28 m/px, so they are enlarged x1.8-6.5:
   1. stretch brightness to the 1st-99th percentile of the valid pixels only, and fill
      the no-data area with the mean (no ringing at the border),
-  2. Parate's TAD x2 decoder until the image is at least the target size (1-3 passes),
+  2. the vendored TAD x2 decoder until the image is at least the target size (1-3 passes),
   3. INTER_AREA down to the exact size, undo the stretch, set no-data back to 0.
 Shrinking (factor <= 1) uses INTER_AREA only; --upsampler bicubic skips TAD.
 
@@ -29,7 +29,7 @@ def pick_device(want="auto"):
 
 
 def load_tad(ckpt, tad_dir, device="cpu"):
-    """Parate's TAD model (components/tad_upsampler/model.py) with the given checkpoint."""
+    """The vendored TAD model (components/tad_upsampler/model.py) with the given checkpoint."""
     import torch
     sys.path.insert(0, str(tad_dir))
     from model import TAD

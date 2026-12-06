@@ -45,7 +45,7 @@ def test_constants_and_rule_untouched():
     import hashlib
     d = os.path.join(CODE, "low_alt")
     h = lambda p: hashlib.sha256(open(os.path.join(d, p), "rb").read()).hexdigest()  # noqa: E731
-    assert h("constants.json").startswith("61d8a18c") and h(os.path.join("rule", "frozen_R2na_x3.json")).startswith("80562edd")
+    assert h("constants.json").startswith("61d8a18c") and h(os.path.join("rule", "frozen_R2na_x3.json")).startswith("94713c66")
 
 
 # -------------------------------------------------------------------------------------------------- reach NMS

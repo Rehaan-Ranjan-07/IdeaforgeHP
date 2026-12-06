@@ -121,9 +121,9 @@ so the warp's mesh, map_x, map_y and mask are bit-identical to the vendored madc
 with the Dockerfile's wheel: `tests/jetson/madcow_bit_identical.py`; details in high_alt/CHANGELOG.md 7.1.0). The
 optional frame cache key (`GEOLOC_PREP_CACHE`) now includes the implementation, so old cache entries are recomputed.
 
-## 1.0.0 (2026-12-04): p1_pipeline (aquibvishesh @ 4f7a57d) ported to the Jetson
+## 1.0.0 (2026-12-04): p1_pipeline (P1 @ 4f7a57d) ported to the Jetson
 
-Source: IdeaforgeHP `p1_pipeline/` on branch `aquibvishesh` @ 4f7a57d ("unified, all altitudes"; here it answers the frames
+Source: the team's `p1_pipeline/` on branch `P1` @ 4f7a57d ("unified, all altitudes"; here it answers the frames
 below the `altitude_router.py` split). Validated there on Python 3.11, numpy 1.26.4, opencv-contrib-python-headless
 4.10.0.84, torch 2.8.0+cu126 (`docs/lock-x86_64-union.txt`, copied for reference).
 Target: Python 3.10.12, numpy 1.26.4, opencv-contrib-python-headless 4.10.0.84, torch 2.8.0 / torchvision 0.23.0 (Jetson
@@ -138,7 +138,7 @@ Layout (mechanical: module layout inside the package kept):
 | p1_pipeline `code/` | container_jetson `code/` |
 |---|---|
 | `geoloc/` | `low_alt/` |
-| `constants.json`, `rule/frozen_R2na_x3.json` | `low_alt/constants.json`, `low_alt/rule/` (byte-identical; SHA-256 `61d8a18c...3568`, `80562edd...9223`) |
+| `constants.json`, `rule/frozen_R2na_x3.json` | `low_alt/constants.json`, `low_alt/rule/` (identical except the `source_dev_csv` metadata path, made relative; SHA-256 `61d8a18c...3568`, `94713c66...9c25`) |
 | `mapprep/` (scripts `preprocess` runs) | `low_alt/mapprep/` |
 | `preprocess` (script) | `low_alt/preprocess.py` (module), called by `code/preprocess` 7.1.0 after high_alt |
 | `run` (serve protocol) | `code/run` + `altitude_router.py` (shared with high_alt) + new `code/pipeline_low.py` |

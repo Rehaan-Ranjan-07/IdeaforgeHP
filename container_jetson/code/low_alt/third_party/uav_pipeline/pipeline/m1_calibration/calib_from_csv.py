@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M1 fallback: build a nadir.py calibration JSON from the metadata CSV's OpenCV lens.
 
-The default calibration is calib_fit_transform.json, made by Parate's fit_transform.py:
+The default calibration is calib_fit_transform.json, made by the team's fit_transform.py:
 
     python -I fit_transform.py qc_sheet.png calib_fit_transform.json
 

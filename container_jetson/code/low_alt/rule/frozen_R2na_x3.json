@@ -66,6 +66,6 @@
     0.3833626301123695
   ],
   "cut": 0.4802753831060725,
-  "source_dev_csv": "D:/Ideaforge_HP-stage1-new/p1_outputs/mumbai_configA_x1/results_direct_full_x3.csv",
+  "source_dev_csv": "p1_outputs/mumbai_configA_x1/results_direct_full_x3.csv",
   "note": "RF1 pipeline (X1 = SAMF + Config A DINOv2-LoRA+SALADHeadV2 merge, as_second mode; CFOG E3 settings; X3 MINIMA-ELoFTR unchanged). Fitted once on Mumbai dev (results_direct_full_x3.csv), frozen before any newD1 scoring. Verified: dev acc +0.6312, newD1 acc (frozen rule, unchanged) +0.5698."
 }

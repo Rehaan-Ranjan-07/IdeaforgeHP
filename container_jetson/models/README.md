@@ -15,7 +15,7 @@ Do not download files at run time. The evaluation runs with
 ## Low-altitude pipeline (`low_alt` 2.0.0, read from `/data/models/low_alt/`)
 
 The weights are not in this folder yet (not on the laptop): copy them from the p1_pipeline `models/` folder
-(aquibvishesh @ 4f7a57d), same relative paths under `low_alt/`. Nothing is downloaded at run time.
+(P1 @ 4f7a57d), same relative paths under `low_alt/`. Nothing is downloaded at run time.
 
 | Path under `models/` | What | Needed |
 |---|---|---|

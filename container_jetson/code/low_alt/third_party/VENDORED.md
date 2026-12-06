@@ -1,7 +1,7 @@
 # Vendored code
 
 Copied verbatim from the team repo
-`github.com/Brahmaputra-River-Trading101/Ideaforge_HP`. Do not edit these
+the team's internal repository. Do not edit these
 files; put changes in `geoloc/uav_query.py` or `geoloc/samf_embed.py`.
 
 ## uav_pipeline/ — branch `pre-processing-UAV-image-pipeline` @ 1a493e2
@@ -12,11 +12,11 @@ Only the files the serve path runs, at the same relative paths:
 |---|---|
 | `pipeline/m1_calibration/calib_from_csv.py` | lens model for `nadir.py`, fitted from the row's `cam_*` columns |
 | `pipeline/m2_tilt/tilt.py` | yaw/pitch/roll -> tilt, tilt direction |
-| `pipeline/m3_nadir/nadir.py` | undistort, rotate to nadir, 320x320 crop (Parate) |
+| `pipeline/m3_nadir/nadir.py` | undistort, rotate to nadir, 320x320 crop |
 | `pipeline/m3_nadir/nadir_runner.py` | runs `nadir.py` and keeps its matrices |
 | `pipeline/m4_offset/offset.py` | image centre vs drone, in metres |
 | `pipeline/m5_rescale/rescale.py` | resize to 0.28 m/px with TAD x2 passes |
-| `components/tad_upsampler/model.py` | TAD encoder/decoder (Parate) |
+| `components/tad_upsampler/model.py` | TAD encoder/decoder |
 
 Weights: `models/tad_x2_epoch13.pth` = that branch's
 `components/tad_upsampler/checkpoints/tad_x2_epoch13.pth`.
