@@ -419,7 +419,7 @@ class Localizer:
         """Fix, or None for no_match. `meta` is io.parse_row's dict; never reads ground truth."""
         c, U, multicrop, C = self.c, self.U, self.multicrop, self.C
         t_start = time.perf_counter()
-        limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS * 0.85)
+        limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS)   # 3.1.0: 30 s (was 0.85 x 30 = 25.5 s)
         trace = self.last = dict(seconds={})
         m = _meta_row(meta)
         centre = (float(meta["lat_sc"]), float(meta["lon_sc"]))              # only position known before matching

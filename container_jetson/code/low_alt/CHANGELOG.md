@@ -3,6 +3,13 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.1.0 (2026-12-06): per-frame time limit 30 s (was 25.5 s)
+
+`locate.localize_one`: the default limit is now `config.PER_IMAGE_SECONDS` = 30 s instead of 0.85 x 30 = 25.5 s (user decision). The limit decides when D
+stops before / inside X3 (no D answer) and how long a B reply is waited for. Answers change only for frames that took 25.5-30 s; frames under 25.5 s
+are unchanged. No margin is left inside the 30 s for the time before and after localize_one (frame read, RESULT line), so a frame that uses the whole
+limit can finish just past 30 s. `max_seconds` in constants.json or the `max_seconds` argument still override it.
+
 ## 3.0.1 (2026-12-06): B's Config A loads DINOv2 from the local hub folder, no network
 
 B's `pipeline/embedders.py` `_build_lora_dinov2` called `torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14", trust_repo=True)`. In that form
