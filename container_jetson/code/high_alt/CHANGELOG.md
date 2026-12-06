@@ -3,6 +3,28 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 9.0.0 (2026-12-06): CLAHE is its own step before Wallis (Wallis runs again), CLAHE still ON by default
+
+MAJOR: answers change on purpose for every frame (the versioning rule in `high_alt/__init__.py`). `image_proc` 9.0.0; `high_alt` 8.1.0 -> 9.0.0.
+Corrects image_proc 8.1.0 below, where CLAHE REPLACED Wallis: CLAHE and Wallis are different steps and both belong in the chain.
+
+- `image_proc.Preprocessor`: after Restormer + MaDCoW the frame goes through CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0, mask-aware; unchanged call from 8.1.0)
+  and THEN the adaptive Wallis, which now always runs. alt < 500 m: sensor fix -> Restormer -> MaDCoW -> CLAHE -> Wallis; alt >= 500 m: sensor fix -> MaDCoW ->
+  Restormer -> CLAHE -> Wallis; then the same map back onto the raw grid (DIS fallback of 8.1.0 untouched).
+- Switch unchanged: `HIGH_ALT_CONTRAST=clahe` (default) = CLAHE then Wallis; `HIGH_ALT_CONTRAST=wallis` = Wallis only (8.0.0's contrast step; the code path of 8.1.0's `wallis` setting, unchanged).
+  Nothing in serve, `enhance.py`, `map_recover.py` or low_alt changes.
+- Tests: `tests/high_alt/test_clahe.py` (6 cases: the default, the order CLAHE -> Wallis and Wallis alone with the switch, `clahe(valid)`, the frame changes but not the
+  valid area, both altitude orders with the repo Restormer weights).
+- Checks: full `tests/high_alt` on CPU (x86, Python 3.14, numpy 2.4.6, torch 2.14; not the target stack): see the numbers in the commit message; the 6 failing
+  `test_madcow_np.py` bit-exact-vs-torch tests fail the same way on unmodified main on this machine (platform numerics, unrelated).
+- Measured (x86, RTX 5060, the `final_highalt` v4 package: same chain without the DIS fallback; NOT the Jetson, NOT through serve): 36 dev_pokhran frames (6 random per altitude band,
+  seed 0, run_tile.sh's whole-area settings, which serve mirrors): score 0.767 with CLAHE then Wallis, 0.744 with CLAHE replacing Wallis (the 8.1.0 chain), 0.742 with Wallis only;
+  against Wallis only: 3 frames closer (6 -> 10 points, 286 / 913 / 1136 m), 1 farther (2007 m, 6 -> 3), the one wrong answer (2016 m) wrong in all three, no refusal changes,
+  latency 2.16 s vs 2.20 s mean. **36 frames show the step runs at every altitude and the direction is not bad; they do not show CLAHE is better.** NOT measured: the full 500 Pokhran
+  frames, other datasets, the Jetson, serve end to end.
+- Risks: answers move on every frame; the confidence calibration (`CONFIDENCE.md`) was audited with Wallis only (the tile consensus can shift under CLAHE): re-check it on a CLAHE run.
+  Roll back with `HIGH_ALT_CONTRAST=wallis` (no code change).
+
 ## image_proc 8.1.0 (2026-12-06): CLAHE at all altitudes; DIS fallback for a missing MaDCoW map
 
 - After Restormer + MaDCoW the contrast step is now CLAHE (clip 2.0, 8 x 8 tiles, blend 1.0, as low_alt's finalised preprocessing) instead of

@@ -1,17 +1,18 @@
-"""Frame pre-processing: Restormer -> MaDCoW-rect + CLAHE (the DEM height gate is a step name only).
+"""Frame pre-processing: Restormer -> MaDCoW-rect -> CLAHE -> Wallis (the DEM height gate is a step name only).
 
 Steps (comma list; 'none' = original pipeline):
   restormer  thermal_prep.ThermalPrep on the raw 320 x 256 sensor grid: day/night, devignette, destripe, Restormer.
-  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> CLAHE (8.1.0; =wallis: the adaptive Wallis
-             of 8.0.0), then mapped back onto the raw sensor grid
+  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> CLAHE (own step, 8.1.0 / 9.0.0; HIGH_ALT_CONTRAST=wallis drops it)
+             -> adaptive Wallis (always), then mapped back onto the raw sensor grid
              with the inverse of its own warp (nadir_invert.invert_map). The pipeline still flattens with the RAW camera
              model: MaDCoW only supplies pixel values.
   demgate    not a pixel step: height above ground h = alt - w * dz (map_prep/dem_gate.py), handled by the Locator.
 Output: uint16 on the raw grid when `madcow` ran (0 = no data), float32 otherwise.
 
 Altitude-switched order (alt_threshold, default 500 m; code_v9_prepalt):
-  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW -> Wallis   (as in 7.0.0)
-  alt >= alt_threshold: sensor fix -> MaDCoW -> Restormer (with the warp's validity mask) -> Wallis
+  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW -> [CLAHE] -> Wallis   (as in 7.0.0 plus CLAHE)
+  alt >= alt_threshold: sensor fix -> MaDCoW -> Restormer (with the warp's validity mask) -> [CLAHE] -> Wallis
+CLAHE and Wallis are different steps and both run: CLAHE right after denoising + MaDCoW (default, HIGH_ALT_CONTRAST=clahe), Wallis after it.
 sensor fix = devignette + destripe, always on the raw 320 x 256 grid. alt_threshold=None/0: the old order for every frame.
 A frame whose meta has no usable `alt` takes the old order.
 
@@ -23,9 +24,9 @@ bits as the torch build on the Jetson; "torch" = tirpp/madcow.py (the 7.0.0 code
 """
 from __future__ import annotations
 
-__version__ = "8.1.0"
+__version__ = "9.0.0"
 import os as _os
-CONTRAST = _os.environ.get("HIGH_ALT_CONTRAST", "clahe").strip().lower()   # clahe (default, 8.1.0) | wallis (8.0.0)
+CONTRAST = _os.environ.get("HIGH_ALT_CONTRAST", "clahe").strip().lower()   # clahe (default: CLAHE, then Wallis, 9.0.0) | wallis (Wallis only, 8.0.0)
 if CONTRAST not in ("clahe", "wallis"):
     raise ValueError(f"HIGH_ALT_CONTRAST={CONTRAST!r}: expected clahe or wallis")
 
@@ -138,10 +139,9 @@ class Preprocessor:
             mask = W.mask.copy()
             out = np.clip(self.prep.restore(out, valid=mask), 0, 1).astype(np.float32)   # Restormer also cleans the warp
             out[~mask] = 0
-        if CONTRAST == "clahe":                     # 8.1.0: CLAHE at all altitudes (as low_alt's final_prep: clip 2.0, 8 x 8, blend 1.0)
+        if CONTRAST == "clahe":                     # CLAHE at all altitudes (clip 2.0, 8 x 8, blend 1.0): its own step, before Wallis (9.0.0)
             out, _ = clahe(out, W.mask.copy(), clip=2.0, tiles=8, blend=1.0)
-        else:
-            out, _ = adaptive_wallis(out, W.mask.copy())
+        out, _ = adaptive_wallis(out, W.mask.copy())      # Wallis always runs (8.1.0 skipped it when CLAHE was on)
         from high_alt.image_proc.map_recover import maps_or_recover      # 8.1.0: DIS fallback if MaDCoW's map is unusable
         mx, my, self.last_map_source = maps_or_recover(getattr(W, "map_x", None), getattr(W, "map_y", None), out, raw, meta, W.mask)
         ix, iy, iv = invert_map(mx, my, raw.shape[1], raw.shape[0])

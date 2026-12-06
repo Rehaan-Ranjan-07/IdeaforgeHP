@@ -1,5 +1,8 @@
 # Confidence of an answer (high_alt 8.1.0, from final_highalt v2; OFF by default)
 
+NOTE (9.0.0): the audit below was made with the pre-processing WITHOUT CLAHE (Wallis only); CLAHE is now on by default, so the tile consensus can shift: re-check the
+calibration on a CLAHE run before relying on the numbers.
+
 In this container the confidence below is used only when serve's setting `confidence` is on (`HIGH_ALT_CONF=1`); by default the RESULT
 confidence is the plain tile consensus clipped to [0, 1] (serve 7.2.0). Answers never depend on it. The text below is the package's
 CONFIDENCE.md; its paths refer to the package (`ppt/search/confidence.py` = `runner/confidence.py` here, `ppt/search/tiles.py` = `runner/tiles.py`;
