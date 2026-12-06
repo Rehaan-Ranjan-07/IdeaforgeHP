@@ -291,20 +291,31 @@ class Localizer:
         b = self._start_b(*self._b_args)
         self.b = b
         self._b_state = "ready" if b is not None else "off"
+        evt = getattr(self, "_b_evt", None)
+        if evt is not None:
+            evt.set()                                               # 3.4.0: wakes a frame waiting in _b_collect
 
     def _b_client(self):
-        """B's client if it is ready, else None (never blocks). Default since 3.3.0: eager start (`b.start` in f2.json), the worker is
-        already up from load(). Lazy start (2.1.1, GEOLOC_B_START=lazy): the worker is started in the background by the first
-        LOW-altitude frame, so a run of high-altitude frames never loads it; until it is ready, frames are answered by D alone."""
+        """B's client if it is ready, else None (never blocks). Lazy start (default; `b.start` in f2.json / GEOLOC_B_START): the worker is
+        started in the background by the first LOW-altitude frame, at the start of localize_one (3.4.0), so B never loads for
+        high-altitude frames and its start-up overlaps that frame's preprocessing, retrieval and matching. With `b.wait_on_start`
+        (3.4.0, default) a frame that arrives while B is starting waits for it in _b_collect within its own time budget; without it
+        (2.1.1) such frames are answered by D alone. Eager start (3.3.0, GEOLOC_B_START=eager): the worker is started in load()."""
         b = getattr(self, "b", None)
         if b is not None:
             return None if b.dead else b
         if getattr(self, "_b_state", "off") == "idle":
             import threading
+            self._b_evt = threading.Event()
             self._b_state = "starting"
-            _log("B back-end: starting in the background (first low-altitude frame); frames use D alone until it is ready")
+            _log("B back-end: starting in the background (first low-altitude frame)"
+                 + ("; frames wait for it within their time budget" if self._b_waits() else "; frames use D alone until it is ready"))
             threading.Thread(target=self._b_boot, name="b_boot", daemon=True).start()
         return None
+
+    def _b_waits(self):
+        """3.4.0: True while B's worker is starting and frames should wait for it (f2.json b.wait_on_start)."""
+        return getattr(self, "_b_state", "off") == "starting" and bool((getattr(self, "f2", {}).get("b") or {}).get("wait_on_start", False))
 
     def _b_request(self, m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn):
         return dict(alt=float(m["alt"]), cam_fx=float(m["cam_fx"]), grey_match=(np.clip(grey_m, 0, 1) * 255 + 0.5).astype("uint8"),
@@ -314,7 +325,20 @@ class Localizer:
                        "configa": np.stack([self.banks[1]["qemb"], self.banks[1]["qinv"]]).astype(np.float32)})
 
     def _b_collect(self, req, sent, t_start, limit, trace):
-        """B's reply for this frame (submitted early when overlapped, else now with what is left of the time), or None."""
+        """B's reply for this frame (submitted early when overlapped, else now with what is left of the time), or None.
+        3.4.0: while B's worker is starting (lazy start, b.wait_on_start), wait for it at most until only B's minimum budget plus its
+        margins is left, then submit with the time that is left."""
+        if getattr(self, "b", None) is None and req is not None and self._b_waits():
+            bc = self.f2["b"]
+            evt = getattr(self, "_b_evt", None)
+            wait = limit - (time.perf_counter() - t_start) - 4.0 - float(bc["safety_s"]) - float(bc["min_budget_s"])
+            if evt is not None and wait > 0:
+                tw = time.perf_counter()
+                evt.wait(wait)
+                trace.setdefault("seconds", {})["b_start_wait"] = time.perf_counter() - tw
+            sent = False
+            if getattr(self, "b", None) is None:
+                trace["b_skipped"] = "B still starting"
         b = getattr(self, "b", None)
         if b is None or b.dead or req is None:
             return None
@@ -421,6 +445,7 @@ class Localizer:
         t_start = time.perf_counter()
         limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS)   # 3.1.0: 30 s (was 0.85 x 30 = 25.5 s)
         trace = self.last = dict(seconds={})
+        self._b_client()                                                    # 3.4.0: the first low frame starts B now, so its start overlaps D's whole frame
         m = _meta_row(meta)
         centre = (float(meta["lat_sc"]), float(meta["lon_sc"]))              # only position known before matching
 
@@ -463,9 +488,9 @@ class Localizer:
         Pe, Pn = pe + off_e, pn + off_n                                     # search circle centre on the tile grid
         b_req = b_sent = None
         b_cli = self._b_client()
-        if b_cli is not None:
+        if b_cli is not None or self._b_waits():                            # 3.4.0: B still starting -> request kept for _b_collect
             b_req = self._b_request(m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn)
-            if self.f2["b"]["overlap"]:                                     # B works while D votes, reranks and matches
+            if b_cli is not None and self.f2["b"]["overlap"]:               # B works while D votes, reranks and matches
                 b_req["budget_s"] = float(self.f2["b"]["budget_s"])
                 b_sent = b_cli.submit(b_req)
         grey_cfog = S.flatfield(grey_m, mask, c["flatfield"]) if c["flatfield"] > 0 else grey_m

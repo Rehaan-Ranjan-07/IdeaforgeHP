@@ -324,12 +324,13 @@ def test_vendored_b_backend_imports_are_complete():
     assert set(eval(r.stdout.split("ok", 1)[1].strip())) <= {"cv2", "cython_runtime", "numpy", "torch", "torchgen", "typing_extensions"}, r.stdout
 
 
-# ------------------------------------------------------------------------------------- B start: eager by default (3.3.0), lazy (2.1.1) on request
-def test_b_start_defaults_to_eager_and_lazy_stays_selectable(monkeypatch):
+# ------------------------------------------------------------------------------------- B start: lazy + wait on start (3.4.0), eager (3.3.0) on request
+def test_b_start_defaults_to_lazy_with_wait_and_eager_stays_selectable(monkeypatch):
     monkeypatch.delenv("GEOLOC_B_START", raising=False)
-    assert F2.settings()["b"]["start"] == "eager"                              # 3.3.0: B's worker starts in load(), before READY
-    monkeypatch.setenv("GEOLOC_B_START", "lazy")
-    assert F2.settings()["b"]["start"] == "lazy"
+    s = F2.settings()["b"]
+    assert s["start"] == "lazy" and s["wait_on_start"] is True                 # 3.4.0: B never loads for high-altitude frames
+    monkeypatch.setenv("GEOLOC_B_START", "eager")
+    assert F2.settings()["b"]["start"] == "eager"
     monkeypatch.setenv("GEOLOC_B_START", "soon")
     with pytest.raises(ValueError):
         F2.settings()
@@ -338,7 +339,7 @@ def test_b_start_defaults_to_eager_and_lazy_stays_selectable(monkeypatch):
 def test_b_eager_start_runs_in_load_before_ready(monkeypatch):
     pytest.importorskip("cv2")
     from low_alt.locate import Localizer
-    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    monkeypatch.setenv("GEOLOC_B_START", "eager")
 
     class FakeClient:
         dead = False
@@ -352,6 +353,130 @@ def test_b_eager_start_runs_in_load_before_ready(monkeypatch):
         loc._b_boot()
     assert started == [1] and loc._b_state == "ready"
     assert isinstance(loc._b_client(), FakeClient) and started == [1]          # the first low frame gets B at once, no second worker
+
+
+class _FakeB:
+    dead = False
+
+    def __init__(self):
+        self.reqs = []
+
+    def submit(self, req):
+        self.reqs.append(dict(req))
+        return True
+
+    def collect(self, timeout_s):
+        return {"status": "ok", "est_e": 1.0, "est_n": 2.0}
+
+
+def _lazy_localizer(Localizer, start_s):
+    """A Localizer at the end of load() with lazy start; _start_b takes start_s seconds and returns a fake B."""
+    import time
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+    fake = _FakeB()
+
+    def fake_start(self, pre, models, f2):
+        time.sleep(start_s)
+        return fake
+    return loc, fake, fake_start
+
+
+def test_b_lazy_start_first_low_frame_waits_for_b_within_its_budget(monkeypatch):
+    """3.4.0: the first low frame starts B and, at its decision, waits for the starting worker, then submits with the time left."""
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    loc, fake, fake_start = _lazy_localizer(Localizer, 0.5)
+    monkeypatch.setattr(Localizer, "_start_b", fake_start)
+    t_start = time.perf_counter()
+    assert loc._b_client() is None and loc._b_state == "starting" and loc._b_waits()   # the frame does not block here
+    trace = {}
+    rep = loc._b_collect({"alt": 200.0}, False, t_start, 30.0, trace)
+    assert rep is not None and rep["status"] == "ok" and loc._b_state == "ready"
+    assert 0.3 < trace["seconds"]["b_start_wait"] < 2.0
+    assert len(fake.reqs) == 1 and 2.0 <= fake.reqs[0]["budget_s"] <= 8.5         # submitted with what is left (<= budget_s)
+    assert "b_skipped" not in trace
+
+
+def test_b_lazy_start_gives_up_waiting_when_the_frame_budget_is_short(monkeypatch):
+    """A frame with too little time left does not wait for a starting B: D answers alone, the worker keeps starting."""
+    import time
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    loc, fake, fake_start = _lazy_localizer(Localizer, 1.0)
+    monkeypatch.setattr(Localizer, "_start_b", fake_start)
+    loc._b_client()
+    trace = {}
+    t0 = time.perf_counter()
+    assert loc._b_collect({"alt": 200.0}, False, time.perf_counter() - 23.0, 30.0, trace) is None   # 7 s left < 4 + 2 + 2
+    assert time.perf_counter() - t0 < 0.2 and trace["b_skipped"] == "B still starting" and not fake.reqs
+
+
+def test_b_is_started_first_thing_in_a_low_frame(monkeypatch):
+    """3.4.0: localize_one starts B's worker before preprocessing (here preprocessing raises, B has still been started)."""
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or _FakeB())
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+    loc.c, loc.U, loc.multicrop, loc.C = {}, None, None, None
+
+    def boom(*a, **k):
+        raise RuntimeError("preprocessing reached")
+    monkeypatch.setattr("low_alt.locate._meta_row", boom)
+    with pytest.raises(RuntimeError, match="preprocessing reached"):
+        loc.localize_one("x.png", {"lat_sc": "27.0", "lon_sc": "71.4", "alt": "200"})
+    for _ in range(40):
+        if started:
+            break
+        __import__("time").sleep(0.05)
+    assert started == [1] and loc._b_state in ("starting", "ready")
+
+
+def test_b_never_loads_for_high_altitude_frames(monkeypatch):
+    """High-altitude frames go to high_alt only (altitude_router); low_alt's B worker is started by nothing but a low frame."""
+    import altitude_router as AR
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or _FakeB())
+    loc = Localizer.__new__(Localizer)
+    loc.f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, loc.f2), "idle"
+
+    class Low:
+        def load(self):
+            return loc
+
+        def localize_one(self, image_path, meta, state):
+            state._b_client()
+            return None
+
+    class High:
+        def load(self):
+            return "high"
+
+        def localize_one(self, image_path, meta, state):
+            return None
+
+    r = AR.AltitudeRouter(high=High(), low=Low(), split_m=750.0)
+    for alt in ("800", "1500", "2400"):
+        r.localize_one("x.png", {"filename": "x.png", "alt": alt})
+    assert not started and loc._b_state == "idle"                              # only high frames: B never started
+    r.localize_one("y.png", {"filename": "y.png", "alt": "300"})
+    for _ in range(40):
+        if loc._b_state == "ready":
+            break
+        __import__("time").sleep(0.05)
+    assert started == [1]                                                      # the first low frame starts it
 
 
 def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):

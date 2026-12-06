@@ -3,6 +3,25 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.4.0 (2026-12-06): B never loads for high-altitude frames; the first low frame waits for it
+
+User requirement: B's worker must not load when the frames are high-altitude ones (B serves low_alt only). 3.3.0's eager start loaded it in `load()`,
+before any frame's altitude is known, so a run of frames >= 750 m held it (~1.5-2 GB) for nothing. Now:
+- `f2.json` `b.start` = **lazy** again: the worker is started in the background by the first low-altitude frame (`Localizer._b_client`, 2.1.1), now
+  as the first thing `localize_one` does (before it was after preprocessing and embedding), so the worker's start-up overlaps that frame's whole D
+  pipeline. Frames routed to high_alt never reach low_alt (`altitude_router`), so they never start it. Once started it stays up for the rest of the run.
+- New `b.wait_on_start` = **true**: a frame that arrives while the worker is starting keeps its B request and, at its decision (`_b_collect`, after D's
+  whole frame, which overlaps the worker's start), waits for the worker at most until only `min_budget_s` + 4 s + `safety_s` of the 30 s are left,
+  then submits with the time that is left (at most `budget_s` 8.5 s). Before (2.1.1-3.2.0) such frames were answered by D alone. If the worker is not
+  ready in time the frame is D's alone (`b_skipped` = "B still starting"), as before.
+- `GEOLOC_B_START=eager` restores 3.3.0 (worker started in `load()`, before READY).
+Answers: frames >= 750 m unchanged (B was never used for them). Low frames: the first low frame(s) can now get B's reply where 3.2.0 answered with D
+alone; compared with 3.3.0, the first low frame spends up to the worker's start-up time (7 s on the Orin Nano) waiting, inside its budget.
+Memory: the worker now starts while D holds its per-frame GPU memory. On the Orin Nano 8 GB that start fails (CUDA out of memory, see 3.3.0); on the
+Orin NX 16 GB (~13 GB available) it is expected to fit, not yet run there.
+Tests (`tests/low_alt/test_f2.py`): default lazy + wait; localize_one starts the worker before any other work; a starting worker is waited for and the request submitted with the time left; no wait when the
+frame's time is too short; high-altitude frames routed by `AltitudeRouter` never start the worker, the first low frame does; eager still selectable.
+
 ## 3.3.0 (2026-12-06): B's worker starts eagerly, before READY
 
 `f2.json` `b.start` lazy -> **eager** (user decision): `Localizer.load()` starts B's worker (`_b_boot`), so it is ready before READY instead of being
