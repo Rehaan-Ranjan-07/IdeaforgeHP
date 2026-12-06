@@ -1,12 +1,13 @@
-"""cv2.remap with OpenCV 5 numerics on OpenCV 4.x (Jetson has opencv-contrib-python-headless 4.10.0.84).
+"""Reproduce cv2.remap with OpenCV 5 numerics on OpenCV 4.x (the Jetson has opencv-contrib-python-headless 4.10.0.84).
 
 The code was tuned on OpenCV 5.0, which interpolates at exact float map coordinates; 4.x rounds map coordinates to 1/32 px
 (INTER_TAB_SIZE) for INTER_LINEAR / INTER_CUBIC. nadir_invert.invert_map needs a Newton residual < 0.01 px, which a 1/32 px
 grid cannot reach: on 4.10 only ~25 % of the frame stayed valid instead of ~98 %.
 
-remap() is a drop-in for single-channel float32 / uint16 images with float32 maps; on OpenCV >= 5 it is cv2.remap. On 4.x it
-reproduces OpenCV 5.0's SIMD kernels (imgproc warp_kernels.simd.hpp, warp_common.*.hpp) in numpy, including fused
-multiply-adds (emulated in float64; exact except a double-rounding case of probability ~2^-29 per operation):
+remap() is a drop-in replacement for cv2.remap on single-channel float32 / uint16 images with float32 maps; on OpenCV >= 5
+it is cv2.remap. On 4.x it reproduces OpenCV 5.0's SIMD kernels (imgproc warp_kernels.simd.hpp, warp_common.*.hpp) in
+numpy, including fused multiply-adds (emulated in float64; exact except a double-rounding case of probability ~2^-29 per
+operation):
   INTER_LINEAR  v0 = fma(a, p01 - p00, p00); v1 = fma(a, p11 - p10, p10); v = fma(b, v1 - v0, v0)
                 (uint16: float32, rounded half-to-even, saturated)
   INTER_CUBIC   Keys A = -0.75: w0 = A(a(1-a)^2), w3 = A(a^2(1-a)), w1 = fma(a^2, fma(A+2, a, -(A+3)), 1),
@@ -25,14 +26,14 @@ NATIVE = CV_MAJOR >= 5                    # OpenCV 5 already has these numerics
 
 
 def _fma(p, q, r):
-    """float32 fused multiply-add round32(p * q + r), emulated in float64 (p * q is exact there)."""
+    """Return the float32 fused multiply-add round32(p * q + r), emulated in float64 (where p * q is exact)."""
     t = np.multiply(p, q, dtype=np.float64)
     t += r
     return t.astype(np.float32)
 
 
 def _border_index(i, n, border):
-    """Index of tap i (int array) in a row / column of n pixels for BORDER_REPLICATE / BORDER_REFLECT_101."""
+    """Return the index of tap i (int array) in a row or column of n pixels for BORDER_REPLICATE / BORDER_REFLECT_101."""
     if border == cv2.BORDER_REFLECT_101 and n > 1:
         p = 2 * n - 2
         j = np.abs(i) % p
@@ -41,7 +42,7 @@ def _border_index(i, n, border):
 
 
 def _floor_split(m, lo=None, hi=None):
-    """cvFloor of the float32 coordinates (int32) and the float32 fraction (OpenCV: v_floor, v_sub)."""
+    """Return cvFloor of the float32 coordinates (int32) and the float32 fraction (OpenCV: v_floor, v_sub)."""
     m = np.asarray(m, np.float32)
     if lo is not None:
         m = np.minimum(np.maximum(m, np.float32(lo)), np.float32(hi))
@@ -53,18 +54,20 @@ def _floor_split(m, lo=None, hi=None):
 
 
 class _Taps:
-    """Flat source offsets of the n x n interpolation taps, shared by images remapped with the same maps.
-    BORDER_CONSTANT reads from the source padded by one border-value pixel (any outside tap lands on that frame)."""
+    """Hold the flat source offsets of the n x n interpolation taps, shared by images remapped with the same maps.
+
+    BORDER_CONSTANT reads from the source padded by one border-value pixel, so any outside tap lands on that frame.
+    """
 
     def __init__(self, shape, mx, my, n, border, clamp=False):
         H, W = shape
         lo = {}
-        if clamp:                               # bicubic: OpenCV clamps the coordinates first
+        if clamp:                               # Bicubic: OpenCV clamps the coordinates first
             bw, bh = max(W, 16), max(H, 16)
             lo = dict(x=(-bw, 2 * bw), y=(-bh, 2 * bh))
         ix, self.a = _floor_split(mx, *lo.get("x", (None, None)))
         iy, self.b = _floor_split(my, *lo.get("y", (None, None)))
-        s = (n - 1) // 2                         # linear: taps 0, 1; cubic: -1 .. 2
+        s = (n - 1) // 2                         # Linear: taps 0, 1; cubic: -1 .. 2
         self.pad = 1 if border == cv2.BORDER_CONSTANT else 0
         if self.pad:
             ci = [np.clip(ix - s + k, -1, W) + 1 for k in range(n)]
@@ -76,7 +79,7 @@ class _Taps:
         self.ofs = [[r + c for c in ci] for r in ri]
 
     def source(self, src, bval):
-        """The float32 source (padded with bval for BORDER_CONSTANT), flattened."""
+        """Return the float32 source, padded with bval for BORDER_CONSTANT, flattened."""
         f = np.asarray(src, np.float32)
         if self.pad:
             f = np.pad(f, 1, mode="constant", constant_values=bval)
@@ -115,13 +118,13 @@ def _cubic(flat, t, bval):
         for c in (1, 2, 3):
             s = _fma(t.tap(flat, r, c), wx[c], s)
         acc = s * wy[0] if acc is None else _fma(s, wy[r], acc)
-    if t.pad:                              # every tap outside: the border value (OpenCV 5 may differ by 1 ulp here)
+    if t.pad:                              # Every tap outside: the border value (OpenCV 5 may differ by 1 ulp here)
         acc = np.where(t.all_out, bval, acc)
     return acc
 
 
 def supported(src, interpolation, borderMode) -> bool:
-    """True when remap() reproduces OpenCV 5 for this input (always true on OpenCV 5)."""
+    """Return True when remap() reproduces OpenCV 5 for this input (always True on OpenCV 5)."""
     if NATIVE or interpolation == cv2.INTER_NEAREST:
         return True
     src = np.asarray(src)
@@ -155,8 +158,10 @@ def _apply(src, t, interpolation, borderValue):
 
 
 def remap(src, map_x, map_y, interpolation, borderMode=cv2.BORDER_CONSTANT, borderValue=0):
-    """cv2.remap with OpenCV 5 numerics. On 4.x: one channel, float32 or uint16 (cubic: float32), float32 maps,
-    BORDER_CONSTANT / REPLICATE / REFLECT_101."""
+    """Remap like cv2.remap with OpenCV 5 numerics.
+
+    On 4.x: one channel, float32 or uint16 (cubic: float32), float32 maps, BORDER_CONSTANT / REPLICATE / REFLECT_101.
+    """
     if NATIVE or interpolation == cv2.INTER_NEAREST:
         return cv2.remap(src, map_x, map_y, interpolation, borderMode=borderMode, borderValue=borderValue)
     src = _check(src, interpolation, borderMode)
@@ -166,7 +171,7 @@ def remap(src, map_x, map_y, interpolation, borderMode=cv2.BORDER_CONSTANT, bord
 
 
 def remap_multi(srcs, map_x, map_y, interpolation, borderMode=cv2.BORDER_CONSTANT, borderValue=0):
-    """remap() of several same-shape sources, computing tap positions once."""
+    """Apply remap() to several same-shape sources, computing the tap positions once."""
     if NATIVE or interpolation == cv2.INTER_NEAREST:
         return [cv2.remap(s, map_x, map_y, interpolation, borderMode=borderMode, borderValue=borderValue) for s in srcs]
     srcs = [_check(s, interpolation, borderMode) for s in srcs]

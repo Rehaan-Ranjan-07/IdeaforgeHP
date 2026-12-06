@@ -1,13 +1,14 @@
-"""CFOG features and dense whole-picture matching for a translation search on a flattened frame.
+"""Compute CFOG features and run dense whole-image matching for a translation search on a flattened frame.
 
 Every pixel gets a descriptor of its local edge directions and the whole frame is slid over the map window; the best
-score wins (works where point matchers fail, e.g. plain scrub, heat vs daylight).
+score wins. This works where point matchers fail, for example on plain scrub or thermal against daylight imagery.
 
 Descriptor: CFOG, channel features of oriented gradients (Ye et al., IEEE TGRS 2019), with unsigned orientations
-(0-180 deg) so contrast-reversed edges still match. Matching: zero-mean normalised correlation summed over channels, via FFT.
+(0-180 deg) so that contrast-reversed edges still match. Matching: zero-mean normalised correlation summed over channels,
+via FFT.
 
 Edge kernel: Sobel 3x3 by default; ksize 5 is separable [-1,-2,0,2,1]/8 x [1,4,6,4,1]/16. The GPU path (area.cfog_torch)
-reads the same setting so photo, map, coarse and precise steps agree.
+reads the same setting so that the photo, map, coarse and precise steps agree.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ EDGE = dict(EDGE_DEFAULT)
 
 
 def set_edge(ksize=None) -> dict:
-    """Set the CFOG derivative kernel (3 or 5; None keeps it), module-wide. Returns the setting."""
+    """Set the CFOG derivative kernel module-wide (3 or 5; None keeps it) and return the setting."""
     new = dict(EDGE)
     if ksize is not None:
         new["ksize"] = int(ksize)
@@ -31,25 +32,25 @@ def set_edge(ksize=None) -> dict:
 
 
 def reset_edge() -> dict:
-    """Restore the default kernel (Sobel 3x3)."""
+    """Restore the default kernel (Sobel 3x3) and return the setting."""
     EDGE.clear()
     EDGE.update(EDGE_DEFAULT)
     return dict(EDGE)
 
 
 def edge_tag(cfg=None) -> str:
-    """'sobel3' or 'sobel5'."""
+    """Return the kernel tag, 'sobel3' or 'sobel5'."""
     c = EDGE if cfg is None else cfg
     return f"sobel{int(c['ksize'])}"
 
 
 def edge_support_px(sigma_grad: float = 1.0, sigma_space: float = 2.5) -> int:
-    """How far (px) one output pixel of cfog looks (for tile padding of the pooled map features)."""
+    """Return how far (px) one output pixel of cfog looks, for the tile padding of the pooled map features."""
     return int(np.ceil(4 * sigma_grad + 4 * sigma_space + EDGE["ksize"] // 2 + 1))
 
 
 def deriv_kernels(ksize: int):
-    """Separable derivative kernels (normalised): ((kx, ky) for d/dx, (kx, ky) for d/dy), as cv2.sepFilter2D takes them."""
+    """Return normalised separable derivative kernels ((kx, ky) for d/dx, (kx, ky) for d/dy), as cv2.sepFilter2D takes them."""
     dx = cv2.getDerivKernels(1, 0, ksize, normalize=True)
     dy = cv2.getDerivKernels(0, 1, ksize, normalize=True)
     return ((dx[0].ravel().astype(np.float32), dx[1].ravel().astype(np.float32)),
@@ -57,7 +58,7 @@ def deriv_kernels(ksize: int):
 
 
 def _orient_channels(a, sigma, n_orient, ksize):
-    """|gradient . direction| for n_orient unsigned directions after a Gaussian pre-blur (H, W, n_orient)."""
+    """Return |gradient . direction| for n_orient unsigned directions after a Gaussian pre-blur, (H, W, n_orient)."""
     b = cv2.GaussianBlur(a, (0, 0), sigma)
     if ksize == 3:
         gx = cv2.Sobel(b, cv2.CV_32F, 1, 0, ksize=3)
@@ -71,10 +72,12 @@ def _orient_channels(a, sigma, n_orient, ksize):
 
 
 def cfog(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5):
-    """Per-pixel oriented-gradient descriptor (H, W, n_orient), L2-normalised per pixel.
-    Steps: 1 stretch valid pixels' 1st..99th percentile to 0..1 (invalid = median); 2 Gaussian pre-blur sigma_grad;
-    3 gradient (EDGE ksize); 4 n_orient unsigned direction channels; 5 Gaussian pooling sigma_space; 6 smooth across
-    neighbouring directions 0.25/0.5/0.25; 7 per-pixel L2 norm; 8 invalid pixels = 0."""
+    """Return the per-pixel oriented-gradient descriptor (H, W, n_orient), L2-normalised per pixel.
+
+    Steps: 1 stretch the valid pixels' 1st..99th percentile to 0..1 (invalid = median); 2 Gaussian pre-blur sigma_grad;
+    3 gradient (EDGE ksize); 4 n_orient unsigned direction channels; 5 Gaussian pooling sigma_space; 6 smoothing across
+    neighbouring directions 0.25/0.5/0.25; 7 per-pixel L2 norm; 8 invalid pixels = 0.
+    """
     a = img.astype(np.float32)
     if a.ndim == 3:
         a = a.mean(-1)
@@ -86,7 +89,7 @@ def cfog(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space
     ch = _orient_channels(a, sigma_grad, n_orient, EDGE["ksize"])
     for k in range(n_orient):
         ch[..., k] = cv2.GaussianBlur(ch[..., k], (0, 0), sigma_space)
-    ch = 0.25 * np.roll(ch, 1, -1) + 0.5 * ch + 0.25 * np.roll(ch, -1, -1)  # smooth across orientation (wraps)
+    ch = 0.25 * np.roll(ch, 1, -1) + 0.5 * ch + 0.25 * np.roll(ch, -1, -1)  # smooth across orientations (circular)
     nrm = np.linalg.norm(ch, axis=-1, keepdims=True)
     ch /= nrm + 1e-6
     if mask is not None:
@@ -95,8 +98,11 @@ def cfog(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space
 
 
 def fast_len(n: int) -> int:
-    """Smallest size >= n made only of factors 2, 3, 5, 7. Awkward FFT sizes were 1.4-7x slower on GPU and 3-4x on CPU;
-    zero-padding to this size leaves the read-out correlation values unchanged (no wrap-around reaches them)."""
+    """Return the smallest size >= n made only of the factors 2, 3, 5 and 7.
+
+    Other FFT sizes were 1.4-7x slower on the GPU and 3-4x slower on the CPU; zero-padding to this size leaves the
+    read-out correlation values unchanged (no wrap-around reaches them).
+    """
     m = int(n)
     while True:
         k = m
@@ -109,20 +115,21 @@ def fast_len(n: int) -> int:
 
 
 def _device():
+    """Return the compute device, or 'cpu' when torch is not available."""
     try:
         from high_alt.common.device import device
         return device()
-    except Exception:  # torch missing
+    except Exception:  # torch not installed
         return "cpu"
 
 
 class RefFFT:
-    """Map-side FFTs (zero-mean features, energy, valid mask), computed once per map window and reused for every template."""
+    """Hold the map-side FFTs (zero-mean features, energy, valid mask), computed once per map window, for every template."""
 
     def __init__(self, R, rmask):
         rm = rmask.astype(np.float32)
         self.H, self.W = rm.shape
-        self.P = (fast_len(self.H), fast_len(self.W))    # FFT size (zero-padded to 2/3/5/7 factors; same results)
+        self.P = (fast_len(self.H), fast_len(self.W))    # FFT size, zero-padded to 2/3/5/7 factors (same results)
         self.n_r = float(rm.sum())
         self.C = R.shape[-1]
         self.dev = _device()
@@ -144,7 +151,7 @@ class RefFFT:
             self.FM = sfft.rfft2(rm, s=self.P, workers=-1)
 
     def terms(self, Qz, qm):
-        """Qz (h, w, C) zero-mean masked template, qm (h, w) mask -> (num, e_r, overlap_count) valid maps."""
+        """Return the valid-shift maps (num, e_r, overlap_count) for a zero-mean masked template Qz (h, w, C), mask qm (h, w)."""
         H, W = self.H, self.W
         h, w = qm.shape
         if self.dev == "cuda":
@@ -164,12 +171,13 @@ class RefFFT:
 def match_translation(q, qmask, ref, rmask, n_orient=9, sigma_grad=1.0, sigma_space=2.5,
                       min_overlap: float = 0.85, exclude_px: int = 10, Rdesc=None, ref_blur: float = 0.0,
                       Qdesc=None, feat=None, ref_fft=None):
-    """Slide the flattened frame q over the map window ref.
+    """Slide the flattened frame q over the map window ref and return the best shift, or None.
 
-    Returns dict(dx, dy, score, ratio, score_map): q pixel (x, y) maps to ref pixel (x+dx, y+dy).
+    Returns dict(dx, dy, score, second, ratio, score_map): q pixel (x, y) maps to ref pixel (x+dx, y+dy).
     score = zero-mean normalised correlation at the best shift (-1..1);
-    ratio = best score / best score at least exclude_px away (> 1: clear unique peak).
-    Rdesc / Qdesc: precomputed cfog of ref / q (qmask may be a sub-part of the mask Qdesc used)."""
+    ratio = best score / best score at least exclude_px away (> 1: a clear, unique peak).
+    Rdesc / Qdesc: precomputed cfog of ref / q (qmask may be a sub-part of the mask that Qdesc used).
+    """
     feat = feat or cfog
     Q = feat(q, qmask, n_orient, sigma_grad, sigma_space) if Qdesc is None else Qdesc * qmask[..., None]
     if ref_fft is None:
@@ -178,7 +186,7 @@ def match_translation(q, qmask, ref, rmask, n_orient=9, sigma_grad=1.0, sigma_sp
     qm = qmask.astype(np.float32)
     n_q = qm.sum()
     if n_q < 50 or ref_fft.FR is None or ref_fft.H < Q.shape[0] or ref_fft.W < Q.shape[1]:
-        return None  # window off the map
+        return None  # window outside the map
     if ref_fft.dev == "cuda":
         return _match_on_gpu(Q, qm, float(n_q), ref_fft, min_overlap, exclude_px)
     Qz = (Q - Q[qmask].mean(0)) * qm[..., None]  # zero-mean inside the mask
@@ -192,7 +200,7 @@ def match_translation(q, qmask, ref, rmask, n_orient=9, sigma_grad=1.0, sigma_sp
     s2 = score.copy()
     s2[max(0, iy - exclude_px): iy + exclude_px + 1, max(0, ix - exclude_px): ix + exclude_px + 1] = -1.0
     second = float(s2.max())
-    # sub-pixel: parabola through the peak and its neighbours
+    # Sub-pixel refinement: a parabola through the peak and its neighbours.
     dx, dy = float(ix), float(iy)
     if 0 < ix < score.shape[1] - 1:
         l, c, r = score[iy, ix - 1], score[iy, ix], score[iy, ix + 1]
@@ -206,8 +214,10 @@ def match_translation(q, qmask, ref, rmask, n_orient=9, sigma_grad=1.0, sigma_sp
 
 
 def _match_on_gpu(Q, qm, n_q, ref_fft, min_overlap, exclude_px):
-    """GPU twin of the CPU part of match_translation: only the small score map and a few numbers return to the host.
-    Scores are float32 (float64 on CPU): differences ~1e-6, same peak positions."""
+    """Run the CPU part of match_translation on the GPU; only the small score map and a few numbers return to the host.
+
+    Scores are float32 (float64 on the CPU): differences ~1e-6, same peak positions.
+    """
     import torch
     H, W = ref_fft.H, ref_fft.W
     h, w = qm.shape
@@ -229,7 +239,7 @@ def _match_on_gpu(Q, qm, n_q, ref_fft, min_overlap, exclude_px):
     iy, ix = divmod(k, score.shape[1])
     s2 = score.clone()
     s2[max(0, iy - exclude_px): iy + exclude_px + 1, max(0, ix - exclude_px): ix + exclude_px + 1] = -1.0
-    sm = score.double().cpu().numpy()                     # small (search window) map: one transfer
+    sm = score.double().cpu().numpy()                     # small map (search window only): one transfer
     best, second = float(sm[iy, ix]), float(s2.max())
     dx, dy = float(ix), float(iy)
     if 0 < ix < sm.shape[1] - 1:
@@ -244,7 +254,7 @@ def _match_on_gpu(Q, qm, n_q, ref_fft, min_overlap, exclude_px):
 
 
 def _turn(q, qmask, uav_px, rot, sc):
-    """Rotate (deg) / scale the flattened frame about its drone pixel (identity: returned unchanged)."""
+    """Rotate (deg) and scale the flattened frame about its drone pixel; the identity returns it unchanged."""
     if rot == 0.0 and sc == 1.0:
         return q, qmask
     h, w = q.shape[:2]
@@ -258,8 +268,10 @@ def _turn(q, qmask, uav_px, rot, sc):
 
 
 def _turn_gpu(q, qmask, A):
-    """GPU _turn: destination pixel (x, y) reads the source at A^-1 (x, y) (pixel centres, like cv2.warpAffine);
-    bilinear for the picture, nearest for the mask, zero outside the frame."""
+    """Run _turn on the GPU: destination pixel (x, y) reads the source at A^-1 (x, y) (pixel centres, like cv2.warpAffine).
+
+    Bilinear for the image, nearest for the mask, zero outside the frame.
+    """
     import torch
     import torch.nn.functional as F
     h, w = q.shape[:2]
@@ -280,10 +292,13 @@ def _turn_gpu(q, qmask, A):
 
 
 def _c2f_order(rotations, scales, score_of, prefetch=None):
-    """Coarse-to-fine walk over the (turn, scale) grid: every 2nd turn and scale (counted from those nearest 0 deg / 1.0)
-    first, then climb to the best of the 8 grid neighbours until none is better.
-    score_of(i, j) runs one try (cached by the caller); prefetch(cells), if given, receives each step's cells just before
-    scoring so they can be batched. Replay on 2,200 dev frames: same winner 98.6-100% with ~40-60% of the tries."""
+    """Walk the (turn, scale) grid coarse to fine.
+
+    Every second turn and scale (counted from those nearest 0 deg / 1.0) is tried first; the walk then climbs to the best
+    of the 8 grid neighbours until none is better. score_of(i, j) runs one try (cached by the caller); prefetch(cells), if
+    given, receives each step's cells just before scoring so that they can be batched. Replay on 2,200 development
+    frames: same winner in 98.6-100 % of frames with ~40-60 % of the tries.
+    """
     nr, ns = len(rotations), len(scales)
     r0 = int(np.argmin(np.abs(np.asarray(rotations, float))))
     s0 = int(np.argmin(np.abs(np.asarray(scales, float) - 1.0)))
@@ -312,15 +327,19 @@ def _c2f_order(rotations, scales, score_of, prefetch=None):
 
 
 def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), search: str = "grid", **kw):
-    """Try small rotations/scales of the flattened frame about its drone pixel; keep the best.
-    search: "grid" (every pair) or "c2f" (coarse-to-fine walk, _c2f_order). Returns dict(uav_ref_px, score, ratio, rot, scale) or None."""
+    """Try small rotations and scales of the flattened frame about its drone pixel and keep the best.
+
+    search: "grid" (every pair) or "c2f" (coarse-to-fine walk, _c2f_order). Returns dict(uav_ref_px, score, ratio, rot,
+    scale, ...) or None.
+    """
     best = None
     if not np.any(rmask) or not np.any(qmask):
         return None
     deadline = kw.pop("deadline", None)
     turned = kw.pop("turned", None)        # fn(rot, sc) -> (turned q, mask, CFOG), cached per photo
     import time as _time
-    # map descriptor once (ref_blur softens the map); not kw.setdefault(..., f()), which would evaluate f() regardless
+    # Map descriptor computed once (ref_blur softens the map); kw.setdefault(..., f()) is avoided because it would
+    # evaluate f() even when the value is passed.
     if "Rdesc" not in kw:
         kw["Rdesc"] = (kw.get("feat") or cfog)(ref, rmask, kw.get("n_orient", 9),
                                                float(np.hypot(kw.get("sigma_grad", 1.0), kw.get("ref_blur", 0.0))),
@@ -335,7 +354,7 @@ def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), s
     def one(rot, sc):
         nonlocal best
         if deadline is not None and best is not None and _time.perf_counter() > deadline:
-            return -np.inf                 # out of time: keep best so far
+            return -np.inf                 # out of time: keep the best so far
         if turned is not None:
             qq, mm, Q = turned(rot, sc)
         else:
@@ -350,7 +369,7 @@ def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), s
             return -np.inf
         tries.append((rot, sc, m["score"], u[0] + m["dx"], u[1] + m["dy"]))
         if best is None or m["score"] > best["score"]:
-            # keep the winner's turned frame + features for the crop test / block matches
+            # Keep the winner's turned frame and features for the crop test and the block matches.
             best = dict(m, rot=rot, scale=sc, uav_ref_px=u + np.array([m["dx"], m["dy"]]), _turned=(qq, mm, Q))
         return m["score"]
 
@@ -387,17 +406,20 @@ def match_dense(q, qmask, ref, rmask, uav_px, rotations=(0.0,), scales=(1.0,), s
 
 
 def crop_consistency(q, qmask, ref, rmask, uav_px, best, frac: float = 0.6, **kw):
-    """Crop test: match 4 overlapping parts (left / right / top / bottom `frac` of the frame) on their own and measure how far
-    their drone positions land from the whole-frame answer `best` (its rotation/scale applied first). A true match keeps
-    them together; a lucky peak scatters them. Returns (max_spread_px, median_spread_px)."""
+    """Run the crop test and return (max_spread_px, median_spread_px).
+
+    Matches 4 overlapping parts (left / right / top / bottom `frac` of the frame) on their own and measures how far their
+    drone positions land from the whole-frame answer `best` (its rotation and scale applied first). A true match keeps
+    them together; a chance peak scatters them.
+    """
     kw = dict(kw)
     kw.pop("Qdesc", None)
-    if "_turned" in best:          # the winning try's turned frame + features from match_dense (same numbers)
+    if "_turned" in best:          # the winning try's turned frame and features from match_dense (same numbers)
         q, qmask, Q = best["_turned"]
     else:
         q, qmask = _turn(q, qmask, uav_px, best.get("rot", 0.0), best.get("scale", 1.0))  # same turn as the answer
         Q = None
-    # NOT kw.setdefault(..., f()): setdefault evaluates f() even when the caller passed the value (wasted work)
+    # Not kw.setdefault(..., f()): setdefault evaluates f() even when the caller passed the value.
     if "Rdesc" not in kw:
         kw["Rdesc"] = (kw.get("feat") or cfog)(ref, rmask, kw.get("n_orient", 9),
                                                float(np.hypot(kw.get("sigma_grad", 1.0), kw.get("ref_blur", 0.0))),
@@ -426,20 +448,22 @@ def crop_consistency(q, qmask, ref, rmask, uav_px, best, frac: float = 0.6, **kw
 
 def block_matches(q, qmask, ref, rmask, uav_px, best, grid: int = 6, frac: float = 0.35, tol_px: float = 5.0,
                   local_px: int = 16, **kw):
-    """Matched spots from the whole-picture answer: slide each block of a grid x grid lattice of overlapping blocks (`frac`
-    of the frame each) on its own, keeping those within tol_px of the whole-frame shift. Each block is searched only
-    within +-local_px of that shift. Returns (flat_px, ref_px): block centres in the unturned flattened frame and the
-    matching map-window pixels, for the tilt + position refinement."""
+    """Return matched points around the whole-image answer for the tilt and position refinement.
+
+    Each block of a grid x grid lattice of overlapping blocks (`frac` of the frame each) is slid on its own, only within
+    +-local_px of the whole-frame shift, and kept if it lands within tol_px of that shift. Returns (flat_px, ref_px):
+    block centres in the unturned flattened frame and the matching map-window pixels.
+    """
     rot, sc = best.get("rot", 0.0), best.get("scale", 1.0)
     kw = dict(kw)
     kw.pop("Qdesc", None)
     feat = kw.get("feat") or cfog
-    if "_turned" in best:          # reuse the winning try's turned frame + features (same numbers)
+    if "_turned" in best:          # reuse the winning try's turned frame and features (same numbers)
         qq, mm, Q0 = best["_turned"]
     else:
         qq, mm = _turn(q, qmask, uav_px, rot, sc)
         Q0 = None
-    if "Rdesc" not in kw:          # (not setdefault: it would compute the features even when passed)
+    if "Rdesc" not in kw:          # not setdefault, which would compute the features even when passed
         kw["Rdesc"] = feat(ref, rmask, kw.get("n_orient", 9),
                            float(np.hypot(kw.get("sigma_grad", 1.0), kw.get("ref_blur", 0.0))), kw.get("sigma_space", 2.5))
     if "ref_fft" not in kw:
@@ -454,7 +478,8 @@ def block_matches(q, qmask, ref, rmask, uav_px, best, grid: int = 6, frac: float
     cx = np.linspace(x0 + bw / 2, x1 - bw / 2, grid)
     A = cv2.getRotationMatrix2D((float(uav_px[0]), float(uav_px[1])), rot, sc)
     Ainv = cv2.invertAffineTransform(A)
-    # each block alone against the small map patch covering +-local_px around the whole-frame answer (FFTs ~6x smaller)
+    # Each block is matched alone against the small map patch covering +-local_px around the whole-frame answer
+    # (FFTs ~6x smaller).
     L = int(local_px)
     bx, by = int(round(best["dx"])), int(round(best["dy"]))
     R = kw["Rdesc"]
@@ -496,9 +521,11 @@ def block_matches(q, qmask, ref, rmask, uav_px, best, grid: int = 6, frac: float
 
 
 def match_masks(Q, masks, ref_fft, min_overlap: float = 0.5, exclude_px: int = 5):
-    """Match several masked parts of one feature frame Q (h, w, C) against the map window in one batched FFT pass (tile
-    votes, crop-test parts). Same maths as match_translation per mask; GPU only. Returns result dicts (None where
-    match_translation would), in mask order."""
+    """Match several masked parts of one feature frame Q (h, w, C) against the map window in one batched FFT pass.
+
+    Used for the tile votes and the crop-test parts. Same arithmetic as match_translation per mask; GPU only. Returns
+    result dicts (None where match_translation would return None), in mask order.
+    """
     import torch
     H, W = ref_fft.H, ref_fft.W
     h, w = Q.shape[:2]
@@ -551,8 +578,10 @@ def match_masks(Q, masks, ref_fft, min_overlap: float = 0.5, exclude_px: int = 5
 
 
 def _pick_peak(sm, k, exclude_px):
-    """Best score, runner-up outside exclude_px and parabola-refined shift of one score map sm (float64 numpy) whose
-    argmax is flat index k; same lines as the single-template paths."""
+    """Return the best score, the runner-up outside exclude_px and the parabola-refined shift of one score map.
+
+    sm is a float64 numpy map whose argmax is the flat index k; same code as the single-template paths.
+    """
     iy, ix = divmod(int(k), sm.shape[1])
     best = float(sm[iy, ix])
     s2 = sm.copy()
@@ -571,9 +600,11 @@ def _pick_peak(sm, k, exclude_px):
 
 
 def match_stack(Qs, masks, ref_fft, min_overlap: float = 0.85, exclude_px: int = 10, chunk: int = 6):
-    """Match T different masked feature frames (same (h, w, C), e.g. the turn tries of one step) against one map window in
-    batched FFT passes of `chunk` frames. Same maths as match_translation per frame (_match_on_gpu); GPU only.
-    Returns result dicts (None where match_translation would), in input order."""
+    """Match T masked feature frames of the same (h, w, C) against one map window in batched FFT passes of `chunk` frames.
+
+    Used for the turn tries of one step. Same arithmetic as match_translation per frame (_match_on_gpu); GPU only.
+    Returns result dicts (None where match_translation would return None), in input order.
+    """
     import torch
     H, W = ref_fft.H, ref_fft.W
     out = [None] * len(Qs)
@@ -609,9 +640,11 @@ def match_stack(Qs, masks, ref_fft, min_overlap: float = 0.85, exclude_px: int =
 
 
 def block_match_batch(Q, boxes, mm, R, rmask, min_overlap: float = 0.5, exclude_px: int = 10, chunk: int = 12):
-    """Block searches of the tilt refinement in one batched FFT pass per crop size. boxes: (ya, yb, xa, xb, ry0, ry1, rx0, rx1)
-    = block rows / cols of the turned frame and the map-feature crop searched. Same maths as match_translation per block.
-    Returns result dicts / None, in input order (GPU only)."""
+    """Run the block searches of the tilt refinement in one batched FFT pass per crop size (GPU only).
+
+    boxes: (ya, yb, xa, xb, ry0, ry1, rx0, rx1) = the block rows / cols of the turned frame and the map-feature crop
+    searched. Same arithmetic as match_translation per block. Returns result dicts or None, in input order.
+    """
     import torch
     out = [None] * len(boxes)
     groups = {}
@@ -632,14 +665,14 @@ def block_match_batch(Q, boxes, mm, R, rmask, min_overlap: float = 0.5, exclude_
                                            for i in ids]), device="cuda")                                   # (T, H, W)
             n_r = rm.sum((1, 2))
             n_q = M.sum((1, 2))
-            # map side, as in RefFFT.__init__
+            # Map side, as in RefFFT.__init__.
             rmean = (Rb * rm[..., None]).sum((1, 2)) / n_r.clamp(min=1.0)[:, None]
             Rz = (Rb - rmean[:, None, None, :]) * rm[..., None]
             E = (Rz ** 2).sum(-1)
             FR = torch.fft.rfft2(Rz.permute(0, 3, 1, 2), s=P)
             FE = torch.fft.rfft2(E, s=P)
             FM = torch.fft.rfft2(rm, s=P)
-            # template side, as in _match_on_gpu
+            # Template side, as in _match_on_gpu.
             Qm = Qb * M[..., None]
             mean = Qm.sum((1, 2)) / n_q[:, None]
             Qz = (Qb - mean[:, None, None, :]) * M[..., None]

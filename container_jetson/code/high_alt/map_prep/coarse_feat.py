@@ -1,12 +1,13 @@
-"""Precomputed coarse CFOG features of the whole map (high_alt 7.2.0).
+"""Build and load precomputed coarse CFOG features of the whole map (high_alt 7.2.0).
+
 Opt-in: off in serve's settings (coarse_precomputed False) and not built by code/preprocess.
 
 Why
 ---
-The whole-area coarse search (runner/area.py) reads a map window of +-5 km + the photo footprint at the coarse pixel
-size g_c on EVERY frame, then computes its CFOG features (9 edge-direction channels). The window read alone decodes
-10-100 Mpx of map. Only the map half of the coarse score depends on the map, so it is computed here once, offline, for the
-whole map at a ladder of pixel sizes; a frame then crops + warps the level that matches its g_c instead.
+The whole-area coarse search (runner/area.py) reads a map window of +-5 km plus the photo footprint at the coarse pixel
+size g_c on every frame, then computes its CFOG features (9 edge-direction channels). The window read alone decodes
+10-100 Mpx of map. Only the map half of the coarse score depends on the map, so it is computed here once, offline, for
+the whole map at a ladder of pixel sizes; a frame then crops and warps the level that matches its g_c instead.
 
 What is built (high_alt.map_prep.prepare.run(build_coarse=True))
 -----------------------------------------------------------------
@@ -14,25 +15,26 @@ What is built (high_alt.map_prep.prepare.run(build_coarse=True))
     coarse_feat.json                 manifest: FEAT_VERSION, CRS, settings, per level grid + stretch + SHA-256
     g<gsd>.feat.npy                  (H, W, 9) uint8, CFOG x 255, grid of the feature CRS at pixel size gsd
     g<gsd>.valid.npy                 (H, W) uint8, 1 where the map has data
-One grid for the union of all map files (first file wins where they overlap, like geo.MosaicRaster). Feature CRS = the
-map's own CRS when it is projected in metres, else the UTM zone of the map centre. Ladder: LADDER (2.0 ... 22.6 m,
-4 steps per octave). Per level: gray from the map (visible bands, as geo.OrthoRaster) area-averaged onto the grid
+One grid covers the union of all map files (the first file wins where they overlap, like geo.MosaicRaster). Feature
+CRS: the map's own CRS when it is projected in metres, else the UTM zone of the map centre. Ladder: LADDER (2.0 ... 22.6 m,
+4 steps per octave). Per level: greyscale from the map (visible bands, as geo.OrthoRaster) area-averaged onto the grid
 (GDAL warp, average, from the cached copy that still has >= 2 source pixels per grid pixel), then runner.area.cfog_torch
-with the SAME settings as the on-the-fly coarse features (Sobel ksize of the run, 9 orientations, sigma 1.0 / 2.5), tile by
-tile with an overlap of the edge-kernel support.
+with the same settings as the on-the-fly coarse features (Sobel ksize of the run, 9 orientations, sigma 1.0 / 2.5), tile
+by tile with an overlap of the edge-kernel support.
 
-Differences from the on-the-fly features (so the coarse SCORES move a little; validate on the dev set before use):
+Differences from the on-the-fly features (the coarse scores therefore move a little; validate on the development set
+before use):
   - contrast stretch and masked-pixel fill: one 1 / 99 % stretch and median for the whole level, not per window;
   - area average onto the grid (GDAL warp) instead of sample_window's decimated read + bilinear warp;
   - the window is resampled from the grid (bilinear on the features, nearest on the mask) and its orientation channels
     are interpolated by the angle between the grid and true north (UTM grid convergence), see Bound.window();
   - uint8 quantisation (step 1/255 on unit-norm features), re-normalised per pixel after the warp;
-  - the coarse pixel size is rounded UP to the next ladder value (at most 19 % coarser, so the window never exceeds max_px).
-The precise checks, re-check, height sweep and tile votes do not use this (their windows are small and follow the photo
-pixel), so the refusal statistic (tile consensus) is computed exactly as before.
+  - the coarse pixel size is rounded up to the next ladder value (at most 19 % coarser, so the window never exceeds max_px).
+The precise checks, the re-check, the height sweep and the tile votes do not use these features (their windows are small
+and follow the photo pixel), so the refusal statistic (tile consensus) is computed exactly as before.
 
-Serve (runner/serve.py, setting coarse_precomputed, False by default): CoarseFeatures.load(dir) (SHA-256 verified, memory-mapped), then
-per frame Locator passes CoarseFeatures.bind(lat_sc, lon_sc) to the coarse search.
+Serve (runner/serve.py, setting coarse_precomputed, False by default): CoarseFeatures.load(dir) (SHA-256 verified,
+memory-mapped); then, for each frame, the Locator passes CoarseFeatures.bind(lat_sc, lon_sc) to the coarse search.
 """
 from __future__ import annotations
 
@@ -54,9 +56,9 @@ TILE = 2048                                                                     
 SAMPLE_PX = 4_000_000                                                                # pixels sampled for the stretch
 
 
-# ----------------------------------------------------------------------------------------------- grid + sources
+# ----------------------------------------------------------------------------------------------- grid and sources
 def feature_crs(paths):
-    """The CRS of the feature grid: the first map's CRS when projected in metres, else the UTM zone of the map centre."""
+    """Return the feature grid's CRS: the first map's CRS when projected in metres, else the UTM zone of the map centre."""
     import rasterio
     from pyproj import CRS
     from rasterio.warp import transform_bounds
@@ -70,6 +72,7 @@ def feature_crs(paths):
 
 
 def _union_bounds(paths, crs):
+    """Return (left, bottom, right, top) of the union of the map files, in `crs`."""
     import rasterio
     from rasterio.warp import transform_bounds
     b = []
@@ -81,7 +84,7 @@ def _union_bounds(paths, crs):
 
 
 def _sources(path):
-    """[(pixel size m, file)] of one map file: the file itself and its hashed cached copies (when they exist)."""
+    """Return [(pixel size m, file)] of one map file: the file itself and its hashed cached copies (where they exist)."""
     import rasterio
     from high_alt.map_prep import cache
     from high_alt.map_prep.geo import pixel_size_m
@@ -98,7 +101,7 @@ def _sources(path):
 
 
 def _pick(sources, g):
-    """Coarsest source that still has >= 2 source pixels per grid pixel (else the finest)."""
+    """Return the coarsest source that still has >= 2 source pixels per grid pixel (else the finest)."""
     best = sources[0]
     for r, p in sources:
         if r <= g / 2.0 + 1e-9:
@@ -107,7 +110,7 @@ def _pick(sources, g):
 
 
 def _grey_block(datasets, dst_transform, crs_wkt, w, h):
-    """Gray of the map on a (h, w) block of the grid, area-averaged; (gray float32, valid bool). First file wins."""
+    """Return (grey float32, valid bool): the map's greyscale on an (h, w) grid block, area-averaged; first file wins."""
     import cv2
     import rasterio
     from rasterio.enums import Resampling
@@ -151,7 +154,9 @@ def _sha256(path, chunk=1 << 22):
 # ----------------------------------------------------------------------------------------------- build
 def build(map_paths, out_dir, log=print, ladder=LADDER, edge_ksize=3, tile=TILE) -> dict:
     """Build the feature levels of the maps `map_paths` (the files serve opens, in their order) into out_dir.
-    Uses the hashed cached copies when the cache root is set (prepare.run builds the cache first). Returns the manifest."""
+
+    Uses the hashed cached copies when the cache root is set (prepare.run builds the cache first). Returns the manifest.
+    """
     import rasterio
     from rasterio.transform import Affine
     from high_alt.map_prep.geo import visible_bands
@@ -187,7 +192,7 @@ def build(map_paths, out_dir, log=print, ladder=LADDER, edge_ksize=3, tile=TILE)
             gray = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float32, shape=(H, W))
             vals = []
             step = max(1, int(math.sqrt(W * H / SAMPLE_PX)))
-            for r0 in range(0, H, tile):                     # pass 1: gray on the grid + a sample for the stretch
+            for r0 in range(0, H, tile):                     # pass 1: greyscale on the grid and a sample for the stretch
                 for c0 in range(0, W, tile):
                     h, w = min(tile, H - r0), min(tile, W - c0)
                     a, v = _grey_block(opened, tr * Affine.translation(c0, r0), crs_wkt, w, h)
@@ -248,7 +253,7 @@ def build(map_paths, out_dir, log=print, ladder=LADDER, edge_ksize=3, tile=TILE)
 
 # ----------------------------------------------------------------------------------------------- serve
 class CoarseFeatures:
-    """The precomputed levels of one preprocess output, memory-mapped. bind(lat0, lon0) -> per-frame accessor."""
+    """Hold one preprocessing output's precomputed levels, memory-mapped; bind(lat0, lon0) returns a per-frame accessor."""
 
     def __init__(self, folder, man, levels):
         from pyproj import CRS
@@ -287,19 +292,23 @@ class CoarseFeatures:
         return out
 
     def snap(self, g):
-        """Smallest ladder pixel size >= g (m) that is at most one ladder step (2 ** (1 / STEPS_PER_OCTAVE), +19 %)
-        coarser than g; None when there is none (g outside the ladder): the caller then computes the features on the fly."""
+        """Return the smallest ladder pixel size >= g (m) that is at most one ladder step coarser than g.
+
+        One step is 2 ** (1 / STEPS_PER_OCTAVE), +19 %. Returns None when there is none (g outside the ladder); the caller
+        then computes the features on the fly.
+        """
         for x in self.ladder:
             if x >= g * (1.0 - 1e-9):
                 return x if x <= g * 2 ** (1.0 / STEPS_PER_OCTAVE) * (1.0 + 1e-9) else None
         return None
 
     def bind(self, lat0, lon0):
+        """Return a Bound accessor for a local frame centred at (lat0, lon0)."""
         return Bound(self, lat0, lon0)
 
 
 class Bound:
-    """The features seen from one frame's local frame (origin = the search centre, as runner.locate's LocalFrame)."""
+    """Read the features in one frame's local frame (origin = the search centre, as runner.locate's LocalFrame)."""
 
     def __init__(self, cf: CoarseFeatures, lat0, lon0):
         from high_alt.map_prep.geo import LocalFrame
@@ -310,8 +319,10 @@ class Bound:
         return self.cf.snap(g)
 
     def window(self, win, as_tensor=False):
-        """Features (win.height, win.width, 9) of the north-up local window `win` (pixel size = a ladder value) and its
-        valid mask -> (features, valid). Features: torch tensor on the compute device when as_tensor, else numpy float32."""
+        """Return (features, valid) of the north-up local window `win` (pixel size = a ladder value).
+
+        Features are (win.height, win.width, 9): a torch tensor on the compute device when as_tensor, else numpy float32.
+        """
         import cv2
         import torch
         from high_alt.common.device import device
@@ -321,7 +332,7 @@ class Bound:
         meta, feat, valid = lv
         g, x0, y0 = float(meta["gsd"]), float(meta["x0"]), float(meta["y0"])
         W, H = win.width, win.height
-        # window pixel -> (N, E) -> feature-CRS (x, y) -> grid pixel (centre based); affine end to end (as sample_window)
+        # Window pixel -> (N, E) -> feature-CRS (x, y) -> grid pixel (centre based); affine end to end, as in sample_window.
         xy = self.frame.ne_to_xy(win.px_to_ne(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])))
         c3 = (xy[:, 0] - x0) / g - 0.5
         r3 = (y0 - xy[:, 1]) / g - 0.5
@@ -331,7 +342,7 @@ class Bound:
         cc, rr = ca + cx * kx + cy * ky, ra + rx * kx + ry * ky
         c0, c1 = max(0, int(np.floor(cc.min())) - 2), min(feat.shape[1], int(np.ceil(cc.max())) + 3)
         r0, r1 = max(0, int(np.floor(rr.min())) - 2), min(feat.shape[0], int(np.ceil(rr.max())) + 3)
-        out = np.zeros((N_ORIENT, H, W), np.uint8)               # channel-first: contiguous planes below
+        out = np.zeros((N_ORIENT, H, W), np.uint8)               # channel-first, so the planes below are contiguous
         vm = np.zeros((H, W), np.uint8)
         if c1 > c0 and r1 > r0:
             M = np.array([[cx, cy, ca - c0], [rx, ry, ra - r0]])
@@ -344,10 +355,10 @@ class Bound:
             vm = cv2.warpAffine(np.ascontiguousarray(valid[r0:r1, c0:c1]), M, (W, H),
                                 flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=0)
         rv = vm.astype(bool)
-        # orientation: a direction at angle phi in the window lies at phi + alpha on the grid (alpha = grid angle of the
-        # window's x axis), so window channel k = grid channel k + alpha / (pi / 9), interpolated circularly
+        # Orientation: a direction at angle phi in the window lies at phi + alpha on the grid (alpha = grid angle of the
+        # window's x axis), so window channel k = grid channel k + alpha / (pi / 9), interpolated circularly.
         shift = math.atan2(rx, cx) * N_ORIENT / math.pi
-        self.last_shift = shift                                   # channels shifted (observability, tests)
+        self.last_shift = shift                                   # channel shift, exposed for inspection and tests
         # Memory (CPU and GPU share the Orin's 16 GB): the uint8 crop goes to the device as is (H*W*9 bytes) and the float
         # output is filled one channel at a time, so the peak is ~1.25 x the float32 window (a 5000 px window: ~1.2 GB),
         # below the on-the-fly path (cfog_torch keeps several float32 9-channel copies alive).

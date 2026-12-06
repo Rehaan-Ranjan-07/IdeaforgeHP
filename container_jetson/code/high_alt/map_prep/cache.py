@@ -1,13 +1,14 @@
-"""Hashed map cache: pre-shrunk copies of a map, verified by SHA-256 before use.
+"""Build and verify the hashed map cache: pre-shrunk copies of a map, checked by SHA-256 before use.
 
 Cache folder: <map dir>/map_cache/ (default) or the root set by set_cache_root() (one flat folder for all maps; two maps
-with the same stem raise CacheError). Built once on CPU by prepare.py:
-    <stem>.x2.tif ... .x16.tif        (k = LEVELS = 2, 4, 8, 10, 12, 14, 16) exact k x k area averages (same dtype, rounded; nodata left out of the mean, like GDAL "average")
+with the same stem raise CacheError). The cache is built once, on the CPU, by prepare.py:
+    <stem>.x2.tif ... .x16.tif        (k = LEVELS = 2, 4, 8, 10, 12, 14, 16) exact k x k area averages (same dtype, rounded, no-data left out of the mean, as GDAL "average")
     <stem>.cache.json                 SHA-256 + size + pixel size of the source, shrink settings, CACHE_VERSION, SHA-256 + size of each copy
-Use (geo.open_map(paths, cache=True)): verify() re-hashes source and copies and raises CacheError on any mismatch (no silent
-fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (same anti-alias
-rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double averaging, dtype rounding).
-The copies are written UNCOMPRESSED (a window read skips the deflate decode; files ~1.3-1.5x larger than deflate).
+Use (geo.open_map(paths, cache=True)): verify() re-hashes the source and the copies and raises CacheError on any mismatch
+(no silent fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (the
+same anti-alias rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double
+averaging, dtype rounding). The copies are written uncompressed (a window read skips the deflate decode; the files are
+~1.3-1.5x larger than with deflate).
 Levels x10 / x12 / x14 / x16 (5.6 / 6.7 / 7.8 / 9.0 m at 0.56 m) cover the map windows of flights up to 3000 m, as
 code_v11_prepalt_maplevels. verify() refuses a cache of another CACHE_VERSION: rebuild it with code/preprocess.
 """
@@ -29,10 +30,12 @@ COPY_COMPRESS = None        # 7.2.0: uncompressed copies (None); "deflate" = the
 
 
 class CacheError(RuntimeError):
+    """Raised when a map cache is missing, stale or inconsistent with its manifest."""
     pass
 
 
 def sha256(path, chunk=1 << 22) -> str:
+    """Return the SHA-256 hex digest of a file, read in chunks."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(chunk), b""):
@@ -41,23 +44,26 @@ def sha256(path, chunk=1 << 22) -> str:
 
 
 _CACHE_ROOT = None      # None: <map dir>/map_cache/
-_ROOT_STEMS = {}        # stem -> map file while a root is set (same stem would share files)
+_ROOT_STEMS = {}        # stem -> map file while a root is set (maps with the same stem would share files)
 
 
 def set_cache_root(path_or_none):
-    """Keep every map's cache in one folder (for a read-only map dir); None = <map dir>/map_cache/. Process-wide."""
+    """Keep every map's cache in one folder (for a read-only map dir); None restores <map dir>/map_cache/. Process-wide."""
     global _CACHE_ROOT
     _CACHE_ROOT = None if path_or_none is None else Path(path_or_none)
     _ROOT_STEMS.clear()
 
 
 def get_cache_root():
-    """The root set by set_cache_root(), or None."""
+    """Return the root set by set_cache_root(), or None."""
     return _CACHE_ROOT
 
 
 def paths_for(map_path):
-    """(cache folder, manifest json, {k: copy path}) of a map file; CacheError if another map with the same stem uses the root."""
+    """Return (cache folder, manifest json, {k: copy path}) of a map file.
+
+    Raises CacheError if another map with the same stem already uses the cache root.
+    """
     p = Path(map_path)
     if _CACHE_ROOT is None:
         d = p.parent / CACHE_DIR
@@ -72,7 +78,7 @@ def paths_for(map_path):
 
 
 def _block_mean(a, k, nodata):
-    """(bands, H, W) -> (bands, H//k, W//k) mean of each k x k cell, nodata excluded (all nodata -> nodata)."""
+    """Return the mean of each k x k cell, (bands, H, W) -> (bands, H//k, W//k); no-data excluded (all no-data -> nodata)."""
     b, h, w = a.shape
     a = a[:, :h // k * k, :w // k * k].reshape(b, h // k, k, w // k, k)
     if nodata is None:
@@ -84,7 +90,7 @@ def _block_mean(a, k, nodata):
 
 
 def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
-    """Write the shrunk copies and manifest of one map file, strip by strip; returns the manifest."""
+    """Write the shrunk copies and the manifest of one map file, strip by strip, and return the manifest."""
     import rasterio
     from rasterio.windows import Window as RWindow
     from high_alt.map_prep.geo import pixel_size_m   # metres, correct for lat/lon maps
@@ -135,7 +141,10 @@ def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
 
 
 def verify(map_path, log=print):
-    """Check a map's cache against its manifest; returns [(res, path), ...] coarse to fine, CacheError on any mismatch."""
+    """Check a map's cache against its manifest and return [(res, path), ...], coarse to fine.
+
+    Raises CacheError on any mismatch.
+    """
     src = Path(map_path)
     d, man_path, _ = paths_for(src)
     if not man_path.is_file():
@@ -159,6 +168,6 @@ def verify(map_path, log=print):
 
 
 def manifest(map_path):
-    """The map's cache manifest (for run logs), or None."""
+    """Return the map's cache manifest (for run logs), or None."""
     _, man_path, _ = paths_for(map_path)
     return json.loads(man_path.read_text()) if man_path.is_file() else None

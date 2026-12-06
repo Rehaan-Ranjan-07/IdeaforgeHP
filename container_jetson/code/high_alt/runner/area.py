@@ -1,4 +1,7 @@
-"""Whole-area search (start point up to ~5 km off): coarse CFOG correlation over the search square, precise check of the top-k peaks, re-check and tilt refinement of the winner."""
+"""Search the whole area around a start point that may be up to ~5 km off.
+
+Coarse CFOG correlation over the search square, precise check of the top-k peaks, then re-check and tilt refinement of the winner.
+"""
 from __future__ import annotations
 
 import time
@@ -22,11 +25,13 @@ def _gauss1d(sigma):
 
 def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5,
                as_tensor: bool = False, lohi=None, fill=None):
-    """Same features as runner.matching.dense.cfog, computed with torch (GPU if available). Returns numpy (H, W, C), or a
-    torch tensor (H, W, C) left on the device when as_tensor=True (saves a big copy for whole-area searches).
-    lohi / fill (7.2.0, used by map_prep.coarse_feat): a fixed contrast stretch (lo, hi) and a fixed value for the masked
-    pixels, instead of this image's own 1 / 99 % limits and median, so features built tile by tile over the whole map do
-    not change from tile to tile. None (the default) = this image's own limits and median."""
+    """Compute the same features as runner.matching.dense.cfog with torch (GPU if available).
+
+    Return numpy (H, W, C), or a torch tensor (H, W, C) left on the device when as_tensor=True (saves a large copy for
+    whole-area searches). lohi / fill (7.2.0, used by map_prep.coarse_feat): a fixed contrast stretch (lo, hi) and a fixed
+    value for the masked pixels, instead of this image's own 1 / 99 % limits and median, so features built tile by tile
+    over the whole map do not change from tile to tile. None (the default) uses this image's own limits and median.
+    """
     import torch
     import torch.nn.functional as F
     from high_alt.common.device import device
@@ -37,7 +42,7 @@ def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma
     gq = bool(_fast.ON.get("gpu_quantile")) and dev == "cuda" and a.size > 0 and lohi is None
     if lohi is not None:
         lo, hi = float(lohi[0]), float(lohi[1])
-    elif gq:      # FAST gpu_quantile: the 1 / 99 % limits on the GPU (same subsampling as below, linear interpolation like numpy)
+    elif gq:      # Fast flag gpu_quantile: the 1 / 99 % limits on the GPU (same subsampling as below, linear interpolation like numpy)
         ta = torch.from_numpy(a).to(dev)
         tm = torch.from_numpy(np.ascontiguousarray(mask, bool)).to(dev) if mask is not None and mask.any() else None
         tv = ta[tm] if tm is not None else ta.reshape(-1)
@@ -50,9 +55,9 @@ def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma
         if v.size > 2_000_000:
             v = v[:: v.size // 2_000_000]
         lo, hi = np.percentile(v, [1, 99]) if v.size else (0.0, 1.0)
-    # contrast stretch + masked fill on the GPU with numpy's exact arithmetic (identical output, ~0.4 s less for a
-    # 5000 px map window): numpy 2 does (a - lo) / d in float64, clips, casts to float32; np.median of float32 =
-    # middle value, or the float32 mean of the middle pair
+    # Contrast stretch and masked fill on the GPU with numpy's exact arithmetic (identical output, ~0.4 s less for a
+    # 5000 px map window): numpy 2 computes (a - lo) / d in float64, clips and casts to float32; np.median of float32
+    # is the middle value, or the float32 mean of the middle pair.
     t = ta if gq else torch.from_numpy(a).to(dev)
     t = ((t.double() - float(lo)) / float(max(hi - lo, 1e-6))).clamp_(0.0, 1.0).float()
     if mask is not None:
@@ -113,7 +118,7 @@ def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma
 
 
 def features(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5):
-    """CFOG features, on the GPU when torch + CUDA are available, else OpenCV on the CPU (identical output)."""
+    """Return CFOG features, on the GPU when torch and CUDA are available, else from OpenCV on the CPU (identical output)."""
     try:
         from high_alt.common.device import device
         if device() == "cuda":
@@ -124,9 +129,9 @@ def features(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_s
 
 
 def flatten(frame: Frame, gsd: float, max_off_nadir_deg: float = 60.0):
-    """PPT-flatten a frame at `gsd` m/px -> (img, mask, drone pixel)."""
+    """Flatten a frame (PPT) at `gsd` m/px and return (img, mask, drone pixel)."""
     from high_alt.runner.pipeline import flat_frame
-    q, qm, win = flat_frame(frame, gsd, max_off_nadir_deg)     # FAST tmpl_cache: one flattening per photo
+    q, qm, win = flat_frame(frame, gsd, max_off_nadir_deg)     # Fast flag tmpl_cache: one flattening per photo
     return q, qm, win.origin_px
 
 
@@ -144,11 +149,11 @@ def shrink(q, qm, uav_px, factor):
 
 
 # "Pooled" fingerprint for the coarse search: edge directions computed at a K-times finer pixel size, then averaged
-# into the coarse cells (like HOG cells). Shrinking the picture first blurs away roads, roof edges and field borders
-# that are only a few metres wide; pooling keeps their directions. Coarse-rank test on the 36 low-altitude dev frames
+# into the coarse cells (like HOG cells). Shrinking the image first blurs away roads, roof edges and field borders
+# that are only a few metres wide; pooling keeps their directions. Coarse-rank test on the 36 low-altitude development frames
 # (2 m cells): true spot in the top 16 for 94% (pool2s3) vs 83% (shrink first).
 def pool_feat(F, K, renorm=True):
-    """(h, w, C) torch features -> (h//K, w//K, C) cell averages, re-normalised per cell."""
+    """Average (h, w, C) torch features into (h//K, w//K, C) cells, re-normalised per cell."""
     import torch.nn.functional as tF
     p = tF.avg_pool2d(F.permute(2, 0, 1)[None], K, K)[0].permute(1, 2, 0)
     if renorm:
@@ -157,8 +162,11 @@ def pool_feat(F, K, renorm=True):
 
 
 def pooled_map_features(ref_sampler, win, K, sigma_space=3.0, tile=2048, pad=24):
-    """Coarse map features (win.height, win.width, 9) on the GPU, from CFOG on a K-times finer map read tile by
-    tile (bounded memory) -> (torch tensor, valid mask). Fine pixel centres K*i + (K-1)/2 = coarse pixel i."""
+    """Build the coarse map features (win.height, win.width, 9) on the GPU from CFOG on a K-times finer map.
+
+    The map is read tile by tile (bounded memory). Return (torch tensor, valid mask). Fine pixel centres
+    K*i + (K-1)/2 = coarse pixel i.
+    """
     import torch
     from high_alt.image_proc.photo.rectify import Window
     from high_alt.runner.matching.dense import edge_support_px
@@ -189,7 +197,7 @@ def pooled_map_features(ref_sampler, win, K, sigma_space=3.0, tile=2048, pad=24)
 
 
 def pooled_template(qq, mm, K, sigma_space=3.0):
-    """Turned fine frame (at coarse/K px) -> pooled coarse features (numpy) + cell mask (only full cells)."""
+    """Return the pooled coarse features (numpy) and cell mask (full cells only) of a turned fine frame (coarse/K px)."""
     h, w = (mm.shape[0] // K) * K, (mm.shape[1] // K) * K
     Q = pool_feat(cfog_torch(qq[:h, :w], mm[:h, :w], as_tensor=True, sigma_space=sigma_space), K).cpu().numpy()
     M = cv2.resize(mm[:h, :w].astype(np.float32), (w // K, h // K), interpolation=cv2.INTER_AREA) > 0.999
@@ -197,7 +205,7 @@ def pooled_template(qq, mm, K, sigma_space=3.0):
 
 
 def top_peaks(score, k, nms_px):
-    """Top-k local maxima of a score map, at least nms_px apart. Returns list of (x, y, value)."""
+    """Return the top-k local maxima of a score map, at least nms_px apart, as a list of (x, y, value)."""
     s = score.copy()
     out = []
     h, w = s.shape
@@ -215,9 +223,12 @@ def top_peaks(score, k, nms_px):
 
 
 def coarse_peaks_gpu(R, rmask, templates, k, nms_px, min_overlap=0.85):
-    """All-on-GPU coarse search: masked normalised correlation of every template (turn tries) against the map
-    features R (H, W, C), max over templates, then the top-k peaks (nms_px apart). Only the peaks leave the GPU.
-    templates: list of (Qz (h, w, C) zero-mean masked features, qm (h, w) mask, tag). Returns [(x, y, score, tag)]."""
+    """Run the coarse search entirely on the GPU and return the top-k peaks [(x, y, score, tag)].
+
+    Masked normalised correlation of every template (turn tries) against the map features R (H, W, C), maximum over
+    templates, then the top-k peaks (nms_px apart); only the peaks leave the GPU.
+    templates: list of (Qz (h, w, C) zero-mean masked features, qm (h, w) mask, tag).
+    """
     import torch
     from high_alt.common.device import device
     dev = device()
@@ -274,8 +285,11 @@ def coarse_peaks_gpu(R, rmask, templates, k, nms_px, min_overlap=0.85):
 
 
 def ref_spectra_gpu(R, rmask):
-    """Map-side FFTs for the masked normalised correlation, one channel at a time (low GPU memory: a 5 km disc at
-    2 m/px is ~5000 x 5000 x 9). R: (H, W, C) numpy or torch. Returns dict(FR=[C x (H, W//2+1)], FE, FM, H, W)."""
+    """Compute the map-side FFTs for the masked normalised correlation, one channel at a time.
+
+    One channel at a time keeps GPU memory low (a 5 km disc at 2 m/px is ~5000 x 5000 x 9). R: (H, W, C) numpy or
+    torch. Return dict(FR=[C x (H, W//2+1)], FE, FM, H, W).
+    """
     import torch
     from high_alt.common.device import device
     dev = device()
@@ -298,20 +312,25 @@ def ref_spectra_gpu(R, rmask):
 
 
 def _rfft2_small(x, H, W):
-    """rfft2 of a small (h, w) array zero-padded to (H, W): row FFTs only over the h non-zero rows, then the column
-    FFTs (= torch.fft.rfft2(x, s=(H, W)), ~30% cheaper for templates much smaller than the map)."""
+    """Return the rfft2 of a small (h, w) array zero-padded to (H, W).
+
+    Row FFTs run only over the h non-zero rows, then the column FFTs (= torch.fft.rfft2(x, s=(H, W)), ~30% cheaper for
+    templates much smaller than the map).
+    """
     import torch
     return torch.fft.fft(torch.fft.rfft(x, n=W, dim=1), n=H, dim=0)
 
 
 def score_map_gpu(spec, templates, min_overlap=0.85, band_bits=None):
-    """Score every template against the map spectra -> (score, tag_idx) in DRONE-PIXEL coordinates of the map
-    window: score[y, x] = best score with the drone at window pixel (x, y).
+    """Score every template against the map spectra and return (score, tag_idx) in drone-pixel coordinates.
+
+    score[y, x] is the best score with the drone at map-window pixel (x, y).
     templates: list of (Qz (h, w, C), qm (h, w), tag, (ux, uy) int drone pixel in the template, band).
-    band_bits (H, W int32): bit b set where band b (a photo scale) may score - the frame scale has to fit the ground
-    height there (a place can accept several neighbouring scales); None = every template scores everywhere.
-    The channel sum is accumulated in place against conj(map spectra) computed once per photo, each band's mask is
-    built once, and only the template's own placement area of the best-score map is updated."""
+    band_bits (H, W int32): bit b is set where band b (a photo scale) may score, because the frame scale has to fit the
+    ground height there (a place can accept several neighbouring scales); None lets every template score everywhere.
+    The channel sum is accumulated in place against conj(map spectra), computed once per photo; each band's mask is
+    built once, and only the template's own placement area of the best-score map is updated.
+    """
     import torch
     from high_alt.common.device import device
     dev = device()
@@ -319,7 +338,7 @@ def score_map_gpu(spec, templates, min_overlap=0.85, band_bits=None):
     HP, WP = spec.get("P", (H, W))        # FFT size (padded); the valid part / map size stays H x W
     t = lambda a: torch.from_numpy(np.ascontiguousarray(a, np.float32)).to(dev)  # noqa: E731
     bb = None if band_bits is None else torch.from_numpy(np.ascontiguousarray(band_bits, np.int32)).to(dev)
-    band_off = {}                          # band -> bool map "this band may NOT score here" (built once per band)
+    band_off = {}                          # band -> bool map "this band may not score here" (built once per band)
 
     def _off(band):
         if band not in band_off:
@@ -379,7 +398,7 @@ _GK = {}
 
 
 def _gk(sigma, dev):
-    """Gaussian kernel tensor, cached per (sigma, device) (the original uploads it on every call)."""
+    """Return the Gaussian kernel tensor, cached per (sigma, device); the original uploads it on every call."""
     import torch
     key = (round(float(sigma), 6), str(dev))
     if key not in _GK:
@@ -388,10 +407,12 @@ def _gk(sigma, dev):
 
 
 def cfog_batch_t(imgs, masks, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5):
-    """CFOG features of B same-size (h, w) images in one pass, left on the GPU: torch (B, h, w, C). Per image the same
-    maths as cfog_torch(img, mask, as_tensor=True) (1-99 % stretch over the valid pixels, median fill, blur, Sobel, 9
-    unsigned directions, blur, orientation smoothing, L2 norm, mask); the percentiles / median come from torch.nanquantile
-    on the GPU (no CPU round trip, no sync): equal to numpy's up to float rounding."""
+    """Compute the CFOG features of B same-size (h, w) images in one pass and leave them on the GPU as (B, h, w, C).
+
+    Per image the same maths as cfog_torch(img, mask, as_tensor=True) (1-99 % stretch over the valid pixels, median fill,
+    blur, Sobel, 9 unsigned directions, blur, orientation smoothing, L2 norm, mask); the percentiles and median come from
+    torch.nanquantile on the GPU (no CPU round trip, no sync) and equal numpy's up to float rounding.
+    """
     import torch
     import torch.nn.functional as F
     from high_alt.common.device import device
@@ -442,9 +463,11 @@ def cfog_batch_t(imgs, masks, n_orient: int = 9, sigma_grad: float = 1.0, sigma_
 
 
 def templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma):
-    """Coarse templates for every (band, turn), built on the GPU in one batch per band (FAST coarse_gpu). Same templates as the
-    loop in _coarse_search_bands, but features, zero-mean and energy stay on the GPU. Returns a list of
-    (Qz (h, w, C) tensor, qmf (h, w) tensor, (rot, band height), (ux, uy) ints, band index, n_q, e_q)."""
+    """Build the coarse templates for every (band, turn) on the GPU, one batch per band (fast flag coarse_gpu).
+
+    Same templates as the loop in _coarse_search_bands, but features, zero-mean and energy stay on the GPU. Return a list
+    of (Qz (h, w, C) tensor, qmf (h, w) tensor, (rot, band height), (ux, uy) ints, band index, n_q, e_q).
+    """
     import torch
     import torch.nn.functional as tF
     from high_alt.common.device import device
@@ -457,7 +480,7 @@ def templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma):
             h, w = (mc.shape[0] // K) * K, (mc.shape[1] // K) * K
             Q = cfog_batch_t([t[0][:h, :w] for t in turned], [t[1][:h, :w] for t in turned], sigma_space=pool_sigma)
             Q = tF.avg_pool2d(Q.permute(0, 3, 1, 2), K, K)
-            Q = (Q / (Q.norm(dim=1, keepdim=True) + 1e-6)).permute(0, 2, 3, 1)               # pool_feat, per cell renorm
+            Q = (Q / (Q.norm(dim=1, keepdim=True) + 1e-6)).permute(0, 2, 3, 1)               # as pool_feat: per-cell renorm
             cells = [cv2.resize(t[1][:h, :w].astype(np.float32), (w // K, h // K), interpolation=cv2.INTER_AREA) > 0.999
                      for t in turned]
             u = (np.asarray(uc, float) + 0.5) / K - 0.5
@@ -477,8 +500,11 @@ def templates_gpu(q, qm, uav, bands, fx, g_c, K, rotations, pool_sigma):
 
 
 def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
-    """score_map_gpu for GPU-resident templates (templates_gpu): the same maths, without the per-template syncs
-    (n_q / e_q are precomputed) and with the three inverse FFTs (correlation, map energy, overlap) in one batched call."""
+    """Score GPU-resident templates (templates_gpu) as score_map_gpu does, with the same maths.
+
+    There are no per-template syncs (n_q / e_q are precomputed), and the three inverse FFTs (correlation, map energy,
+    overlap) run in one batched call.
+    """
     import torch
     from high_alt.common.device import device
     dev = device()
@@ -538,7 +564,7 @@ def score_map_gpu_t(spec, templates, min_overlap=0.85, band_bits=None):
 
 
 def peaks_gpu(score, k, nms_px):
-    """Top-k peaks (x, y, value, index) of a GPU score map, at least nms_px apart."""
+    """Return the top-k peaks (x, y, value) of a GPU score map, at least nms_px apart."""
     import torch
     s = score.clone()
     out = []
@@ -555,12 +581,14 @@ def peaks_gpu(score, k, nms_px):
 
 
 def scale_bands(h, tol, unc, max_bands=6, h_ref=None, up=0.0, info=None):
-    """Band heights on a log grid (spacing 2*tol, anchored at h_ref) that the places in the search disc need: a
-    place with height h may be at any height in h*(1 +- unc), so it needs every grid band within unc + tol of h.
-    Keeps the max_bands bands needed by most places.
-    up > 0 (Locator's coarse_temp_max, 25 C in serve): ASYMMETRIC allowance, a place may also use bands up to `up` (log units, = log f(T) of the
-    barometric height factor) ABOVE the usual range: band centres c with  log h - unc - tol <= c <= log h + up + unc + tol.
-    info (optional dict) gets bands_wanted = how many grid bands at least 1% of the places need (before the max_bands cut)."""
+    """Return the band heights on a log grid (spacing 2*tol, anchored at h_ref) that the places in the search disc need.
+
+    A place with height h may be at any height in h*(1 +- unc), so it needs every grid band within unc + tol of h.
+    Only the max_bands bands needed by most places are kept.
+    up > 0 (Locator's coarse_temp_max, 25 C in serve): asymmetric allowance; a place may also use bands up to `up` (log units, = log f(T) of the
+    barometric height factor) above the usual range: band centres c with log h - unc - tol <= c <= log h + up + unc + tol.
+    info (optional dict) receives bands_wanted = how many grid bands at least 1% of the places need (before the max_bands cut).
+    """
     lh = np.log(np.asarray(h, float))
     lh = lh[np.isfinite(lh)]
     if lh.size == 0:
@@ -580,8 +608,11 @@ def scale_bands(h, tol, unc, max_bands=6, h_ref=None, up=0.0, info=None):
 
 
 def band_fit(lh, hb, unc, tol, up=0.0, shift=0.0):
-    """Which places (log heights lh) may use the band of height hb. Default (up = shift = 0): |log h - log hb| <= unc + tol (the
-    original test). Otherwise: the place's expected height is h x exp(shift) and the band may lie up to `up` (log units) above it."""
+    """Return which places (log heights lh) may use the band of height hb.
+
+    Default (up = shift = 0): |log h - log hb| <= unc + tol (the original test). Otherwise the place's expected height is
+    h x exp(shift) and the band may lie up to `up` (log units) above it.
+    """
     if up or shift:
         d = np.log(hb) - (lh + shift)            # band above (+) / below (-) the place's expected height
         return (d >= -(unc + tol) - 1e-9) & (d <= up + unc + tol + 1e-9)
@@ -589,7 +620,7 @@ def band_fit(lh, hb, unc, tol, up=0.0, shift=0.0):
 
 
 def height_grid(height_fn, win, step_px):
-    """Flying height above ground on a sparse grid of the window (every step_px pixels) -> (h grid, xs, ys)."""
+    """Return the flying height above ground on a sparse grid of the window (every step_px pixels) as (h grid, xs, ys)."""
     xs = np.arange(0, win.width, step_px, dtype=float)
     ys = np.arange(0, win.height, step_px, dtype=float)
     X, Y = np.meshgrid(xs, ys)
@@ -613,8 +644,10 @@ FX_REF = 202.4            # reference focal length (px): the Pokhran camera the 
 
 
 def h_scaled(base_m, h, h_from=H_SCALE_FROM, fx=FX_REF):
-    """base_m x max(1, (h / fx) / (h_from / FX_REF)) - grows with the photo pixel h / fx beyond GSD_REF = h_from / FX_REF.
-    h_from None / 0 = base_m (the old fixed window); fx None = FX_REF."""
+    """Return base_m x max(1, (h / fx) / (h_from / FX_REF)), which grows with the photo pixel h / fx beyond GSD_REF.
+
+    GSD_REF = h_from / FX_REF. h_from None / 0 returns base_m (the old fixed window); fx None means FX_REF.
+    """
     if not h_from or h is None or not np.isfinite(h):
         return float(base_m)
     fx = FX_REF if fx is None or not np.isfinite(fx) or fx <= 0 else float(fx)
@@ -624,17 +657,19 @@ def h_scaled(base_m, h, h_from=H_SCALE_FROM, fx=FX_REF):
 def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations=AREA_COARSE_ROTATIONS, topk=4,
                   max_off_nadir_deg=60.0, height_fn=None, max_bands=4, min_height_m=20.0, smooth_frac=0.5,
                   band_px=4.0, pool=1, pool_sigma=3.0, temp_up=0.0, temp_shift=0.0, coarse_feat=None):
-    """Slide the (shrunk) flattened frame over the whole search square. Returns (candidates, info):
+    """Slide the (shrunk) flattened frame over the whole search square and return (candidates, info).
+
     candidates = list of dict(ne=(n, e), score, rot[, band_h]) in coarse-score order (map frame metres), at most topk.
-    height_fn(ne (N, 2) map-frame metres) -> flying height above the ground there (N,), from the DEM. If given (and
-    CUDA), the frame scale follows the ground height everywhere in the square (up to max_bands photo scales, each
-    scoring only where it fits; places where the drone would be below ground are skipped). Without a DEM: one scale
+    height_fn(ne (N, 2) map-frame metres) -> flying height above the ground there (N,), from the DEM. If it is given (and
+    CUDA is available), the frame scale follows the ground height everywhere in the square (up to max_bands photo scales,
+    each scoring only where it fits; places where the drone would be below ground are skipped). Without a DEM: one scale
     (the metadata altitude) on the GPU, or the CPU fallback.
     pool=K > 1 (with a DEM): pooled fingerprint (see pooled_map_features); K is capped so the fine pixel is never finer
     than the photo's own pixel (active for low frames only).
     coarse_feat (high_alt 7.2.0, opt-in): map_prep.coarse_feat.Bound of this frame. When given and a ladder level fits,
     the coarse pixel is rounded up to that level and the map features are cropped from the precomputed level instead of
-    being read + computed (info["coarse_src"] = "precomputed"); otherwise the original path ("on_the_fly")."""
+    being read and computed (info["coarse_src"] = "precomputed"); otherwise the original path ("on_the_fly").
+    """
     try:
         from high_alt.common.device import device
         on_gpu = device() == "cuda"
@@ -708,14 +743,16 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
 def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
                          height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma,
                          temp_up=0.0, temp_shift=0.0, coarse_feat=None):
-    """GPU coarse search with the frame scale following the ground height (see coarse_search).
-    smooth_frac > 0: the height used for the frame SCALE is averaged over a box of smooth_frac x footprint size
+    """Run the coarse search on the GPU with the frame scale following the ground height (see coarse_search).
+
+    smooth_frac > 0: the height used for the frame scale is averaged over a box of smooth_frac x footprint size
     (the photo's scale follows the mean surface it sees); the below-ground check always uses the raw heights.
     Barometric allowance (both 0 = no allowance, bit-identical to the code without it): temp_up = log f(T) widens the
     allowed band range upward (Locator's coarse_temp_max, 25 C in serve); temp_shift = log f(T) re-centres the bands
     around h x f(T) (coarse_centre_temp, off in serve).
     coarse_feat (7.2.0, opt-in): see coarse_search. Used only when the plain (K = 1) fingerprint is chosen; frames that
-    use the pooled fingerprint (K > 1) keep exactly the original path."""
+    use the pooled fingerprint (K > 1) keep exactly the original path.
+    """
     import torch
     fx = frame.cam.fx
     gsd0 = frame.h / fx
@@ -724,14 +761,14 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
     t0 = time.perf_counter()
 
     def plan(g_c):
-        """Window, height bands and pooling factor of the coarse pass at pixel size g_c."""
+        """Return the window, height bands, pooling factor and band parameters of the coarse pass at pixel size g_c."""
         win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
         step = max(1, int(round(30.0 / g_c)))                    # ~ the DEM grid (30 m)
         hg, xs, ys = height_grid(height_fn, win, step)
         X, Y = np.meshgrid(xs, ys)
         d = win.px_to_ne(np.column_stack([X.ravel(), Y.ravel()])) - np.asarray(start_ne, float)
-        # the search area is the square start +- radius_m in north and east (the map window is that square + the
-        # footprint), so the height bands cover its corners too
+        # The search area is the square start +- radius_m in north and east (the map window is that square plus the
+        # footprint), so the height bands cover its corners too.
         inside = (np.max(np.abs(d), axis=1) <= radius_m).reshape(hg.shape)
         ok = np.isfinite(hg) & (hg >= min_height_m)
         if smooth_frac > 0:
@@ -743,8 +780,8 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
                 hg = np.where(ok, hs_, hg)
         iy = np.minimum(((np.arange(win.height) + step / 2) // step).astype(int), len(ys) - 1)
         ix = np.minimum(((np.arange(win.width) + step / 2) // step).astype(int), len(xs) - 1)
-        # SCALE-AWARE bands: every place may use any band within its plausible height range h*(1 +- unc) (altitude
-        # reading error), bands spaced so the photo edge moves <= ~band_px/2 coarse px between them
+        # Scale-aware bands: every place may use any band within its plausible height range h*(1 +- unc) (altitude
+        # reading error); bands are spaced so the photo edge moves <= ~band_px/2 coarse px between them.
         tpl_px = fp_m / g_c
         tol = float(np.clip(band_px / tpl_px, 0.01, 0.05))
         hv = hg[ok & inside]
@@ -761,7 +798,7 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
             bits |= (band_fit(lh, hb, unc, tol, temp_up, temp_shift) << b).astype(np.int32)
         bits[~ok] = 0
         band_bits = bits[iy][:, ix]
-        # pooled fingerprint: fine pixel g_c/K must not be finer than the photo's pixel at the highest band
+        # Pooled fingerprint: the fine pixel g_c/K must not be finer than the photo's pixel at the highest band.
         K = max(1, min(int(pool), int(np.floor(g_c * fx / max(float(np.max(bands)), 1e-3) + 1e-6)))) if pool > 1 else 1
         return win, band_bits, bands, K, tol, unc, bi
 
@@ -831,17 +868,19 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
 
 
 LEGACY_RECHECK_MARGIN = 0.03   # unused by the pipeline
-RECHECK_MARGIN = 0.0      # re-check moves to any clearly different higher-scoring spot passing the score bar + crop test
+RECHECK_MARGIN = 0.0      # re-check moves to any clearly different higher-scoring spot passing the score bar and crop test
 
 
 def recheck_decision(win_score, rc_score, dist_m, near_m, rc_crop_m, min_score, crop_lim_m, margin=RECHECK_MARGIN):
-    """Decision of the re-check around the winner. rc_* = best spot of the wide (+-250 m) search centred on the
-    winner, dist_m = its distance from the winner. Returns (action, can_move):
+    """Decide the outcome of the re-check around the winner and return (action, can_move).
+
+    rc_* = best spot of the wide (+-250 m) search centred on the winner, dist_m = its distance from the winner.
       'failed'    the wide search gave nothing -> keep the winner;
       'confirmed' its best is the winner itself (within near_m) or nothing farther scores higher -> keep;
-      'moved'     a clearly different spot scores higher AND passes min_score, the crop limit and beats the winner by
+      'moved'     a clearly different spot scores higher, passes min_score and the crop limit, and beats the winner by
                   >= margin -> answer that spot;
-      'kept'      a different spot scores higher but does not pass -> keep the winner."""
+      'kept'      a different spot scores higher but does not pass -> keep the winner.
+    """
     if not (np.isfinite(rc_score) and np.isfinite(dist_m)):
         return "failed", False
     if dist_m <= near_m or not rc_score > win_score:
@@ -853,7 +892,7 @@ def recheck_decision(win_score, rc_score, dist_m, near_m, rc_crop_m, min_score, 
 
 def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotations, scales, try_search, lim,
              min_score, margin=RECHECK_MARGIN, h_scale_from=None):
-    """+-recheck_m precise search centred on the winner b -> the winner to answer (b itself or a moved spot)."""
+    """Run a +-recheck_m precise search centred on the winner b; return the winner to answer (b or a moved spot)."""
     from high_alt.common.scoring import ps_sigma
     tr = time.perf_counter()
     info["recheck_winner_score"] = float(b["fine_score"])
@@ -887,9 +926,12 @@ def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotat
 def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS,
                 max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=1,
                 pool_sigma=3.0, height_fn=None, temp_up=0.0, temp_shift=0.0, coarse_feat=None):
-    """Step 1, coarse search. frame_fn(ne) -> Frame flattened with the ground height at map-frame position ne (DEM);
-    frame_fn(None) -> Frame with the raw altitude. Returns (candidates, info): max(topk, 2) peaks (so the refusal rule
-    always has s1 and s2), in coarse-score order; only the first topk get the precise check (area_fine)."""
+    """Run step 1, the coarse search, and return (candidates, info).
+
+    frame_fn(ne) -> Frame flattened with the ground height at map-frame position ne (DEM); frame_fn(None) -> Frame with
+    the raw altitude. candidates: max(topk, 2) peaks (so the refusal rule always has s1 and s2), in coarse-score order;
+    only the first topk get the precise check (area_fine).
+    """
     F0 = frame_fn(start_ne)
     if not np.isfinite(F0.h) or F0.h < min_height_m:  # start point on high ground: raw altitude for the coarse pass
         F0 = frame_fn(None)
@@ -902,7 +944,7 @@ def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, 
 
 
 def _winner_log(b, cands):
-    """Observability: which candidate won (coarse rank, 0-based; -1 = a spot moved to by the re-check) and its numbers."""
+    """Return, for logging, which candidate won (coarse rank, 0-based; -1 = a spot moved to by the re-check) and its numbers."""
     rank = next((i for i, c in enumerate(cands) if c is b), -1)
     est = b.get("est", (np.nan, np.nan))
     return dict(coarse_rank=rank, source=b.get("source", "candidate"), coarse_score=float(b.get("score", np.nan)),
@@ -915,12 +957,13 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
               min_score=0.10, crop_sigma=0.5, crop_px=4.0, max_off_nadir_deg=60.0, min_height_m=20.0, recheck_m=250.0,
               refine=True, ground_z_fn=None, fine_search_m=None, crop_max_m=None, recheck_margin=RECHECK_MARGIN,
               window_formula=False, winner="checked", h_scale_from=None, deadline=None):
-    """Steps 2-3: precise check of the first topk candidates (coarse order), winner by the COARSE score, re-check,
+    """Run steps 2-3: precise check of the first topk candidates (coarse order), winner by the coarse score, re-check,
     refinement.
-    winner="rank1" (the pipeline, every refusal rule): NO re-ranking. The winner is coarse rank 1 (the first candidate in
+
+    winner="rank1" (the pipeline, every refusal rule): no re-ranking. The winner is coarse rank 1 (the first candidate in
     coarse order that is not below ground); only it gets the precise check (+-fine_m), which is accepted without the score
-    bar or crop test (failed match -> the coarse peak position, fine score -inf). The +-recheck_m re-check then ALWAYS runs
-    around it (guarded move: recheck_decision), then the tilt + position refinement. decided_by "rank1".
+    bar or crop test (failed match -> the coarse peak position, fine score -inf). The +-recheck_m re-check then always runs
+    around it (guarded move: recheck_decision), then the tilt and position refinement. decided_by "rank1".
     winner="checked" (default of this function; not used by serve, kept for tests): the behaviour below.
     window_formula=True: the old window max(60, 3 x coarse cell + 30) m (not used by the pipeline).
     Precise check of a candidate: localize_dense in a +-fine_m window (fine_m = FINE_WINDOW_M = 60 m, 11 turns -10..10
@@ -928,28 +971,29 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     Winner (coarse rank): the highest coarse score among the candidates with fine score >= min_score and
     crop spread <= lim = max(crop_sigma x PS sigma, crop_px photo pixels); since candidates are checked in coarse order,
     that is the first one that passes, so the crop test runs only until one passes. If none passes: the highest
-    coarse score among the matched candidates (decided_by "no_pass"). Why coarse: on Rajasthan the coarse score ranks
+    coarse score among the matched candidates (decided_by "no_pass"). Reason for the coarse score: on Rajasthan it ranks
     the true spot first on 93% of frames, the fine score on 85%, and the fine score was never right where the coarse
     one was wrong.
     Re-check (only when one passed): +-recheck_m precise search centred on the winner; a clearly better spot that
-    passes moves the answer (see recheck_decision). Refinement: tilt + position of the winner from its block matches,
+    passes moves the answer (see recheck_decision). Refinement: tilt and position of the winner from its block matches,
     with the DEM terrain (ground_z_fn), accepted only within fine_m.
     fine_search_m / crop_max_m: fixed fine window / crop limit instead of the formulas (tests only).
     h_scale_from (tile_hscale; the pipeline passes H_SCALE_FROM = 1600): the precise window (fine_m), the refinement's
-    window + acceptance and the re-check window are multiplied by max(1, (h / fx) / (h_scale_from / FX_REF)), h = the
+    window and acceptance, and the re-check window are multiplied by max(1, (h / fx) / (h_scale_from / FX_REF)), h = the
     height above ground of the place checked, fx = the photo's focal length; None = the fixed windows. Same logic otherwise.
-    Returns dict(success, est_n, est_e, dense_score, crop_max_m, decided_by, candidates (the checked ones), info)."""
+    Return dict(success, est_n, est_e, dense_score, crop_max_m, decided_by, candidates (the checked ones), info).
+    """
     from high_alt.common.scoring import ps_sigma
     if winner not in ("checked", "rank1"):
         raise ValueError(f"winner must be 'checked' or 'rank1', got {winner!r}")
     t0 = time.perf_counter()
     F0 = info.get("_F0") or frame_fn(None)
-    # window_formula=True: window max(60, 3 x coarse cell + 30) m instead of the fixed 60 m
+    # window_formula=True: window max(60, 3 x coarse cell + 30) m instead of the fixed 60 m.
     fine_m = fine_search_m if fine_search_m else (max(60.0, 3 * info.get("coarse_gsd", 5.0) + 30.0) if window_formula
                                                    else FINE_WINDOW_M)
-    # crop limit: crop_sigma x PS sigma, but at least crop_px photo pixels (the crop parts of a high-altitude photo
-    # disagree by a few of its ~5-15 m pixels even when right)
-    # tile_hscale: crop_px=None -> exactly crop_sigma x PS sigma (no pixel floor, no max); the pipeline uses 3 sigma
+    # Crop limit: crop_sigma x PS sigma, but at least crop_px photo pixels (the crop parts of a high-altitude photo
+    # disagree by a few of its ~5-15 m pixels even when right).
+    # tile_hscale: crop_px=None gives exactly crop_sigma x PS sigma (no pixel floor, no max); the pipeline uses 3 sigma.
     if crop_max_m is not None:
         lim = crop_max_m
     elif crop_px is None:
@@ -965,7 +1009,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     for c in cands[:int(topk)]:
         Fc = frame_fn(c["ne"])
         if not np.isfinite(Fc.h) or Fc.h < min_height_m:
-            # the ground at this candidate would be (almost) above the drone: physically impossible -> drop it
+            # The ground at this candidate would be (almost) above the drone, which is physically impossible: drop it.
             c.update(fine_ok=False, fine_score=np.nan, crop_max_m=np.inf, est=(np.nan, np.nan), dropped="below_ground")
             results.append(c)
             continue
@@ -977,22 +1021,22 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         c.update(fine_ok=bool(d.get("success")), fine_score=d.get("dense_score", np.nan),
                  crop_max_m=d.get("crop_max_m", np.inf), est=(d.get("est_n", np.nan), d.get("est_e", np.nan)),
                  fine_rot=d.get("dense_rot", np.nan), fine_scale=d.get("dense_scale", np.nan),
-                 # observability: peak / second ratio, second peak score and every turn try [rot, scale, score, ...]
+                 # For logging: peak / second ratio, second peak score and every turn try [rot, scale, score, ...].
                  fine_ratio=d.get("dense_ratio", np.nan), fine_second=d.get("dense_second", np.nan),
                  fine_tries=d.get("dense_tries", []), fine_h=float(Fc.h))
         results.append(c)
         if rank1:
-            # the winner is this candidate whatever its precise result; a failed match keeps the coarse peak position
+            # The winner is this candidate whatever its precise result; a failed match keeps the coarse peak position
             # (fine score -inf, so the re-check can still move it). Its crop spread is measured in the refinement step.
             if not (c["fine_ok"] and np.isfinite(c["fine_score"])):
                 c.update(est=(float(c["ne"][0]), float(c["ne"][1])), fine_score=-np.inf, fine_rot=np.nan,
                          fine_scale=np.nan)
             d.pop("_crop_args", None)
             if "_state" in d:
-                c["_d"] = d                        # FAST reuse_refine: the precise check's answer + its window / features
+                c["_d"] = d                        # Fast flag reuse_refine: the precise check's answer, window and features
             break
-        # lazy crop test: only the first candidate (coarse order) that passes the score bar while no earlier one passes
-        # can still win, so only it needs the (costly) test
+        # Lazy crop test: only the first candidate (coarse order) that passes the score bar while no earlier one passes
+        # can still win, so only it needs the costly test.
         if (c["fine_ok"] and np.isfinite(c["fine_score"]) and c["fine_score"] >= min_score
                 and not any(_passes(x) for x in results[:-1])):
             c["crop_max_m"] = crop_from_state(d).get("crop_max_m", np.inf)
@@ -1001,7 +1045,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     if results and "fine_m" in results[-1]:
         out["fine_search_m"] = results[-1]["fine_m"]   # the last checked candidate's window (rank1: the winner's)
     if rank1:
-        # winner = the checked candidate (the last result, unless every candidate was dropped as below ground)
+        # Winner = the checked candidate (the last result, unless every candidate was dropped as below ground).
         if not results or "dropped" in results[-1]:
             out["decided_by"] = "no_estimate"
             out["info"]["t_fine"] = time.perf_counter() - t0
@@ -1009,7 +1053,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
         b = results[-1]
         out["decided_by"] = "rank1"
         info["winner_pre_recheck"] = _winner_log(b, cands)
-        if recheck_m:   # always, centred on the winner; moves only to a higher spot passing the bar + crop test
+        if recheck_m:   # always, centred on the winner; moves only to a higher spot passing the bar and crop test
             b = _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotations, scales, try_search,
                          lim, min_score, recheck_margin, h_scale_from)
     else:
@@ -1020,7 +1064,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
             out["decided_by"] = "no_estimate"
             out["info"]["t_fine"] = time.perf_counter() - t0
             return out
-        # highest coarse score (ties: the first one = the better coarse rank)
+        # Highest coarse score (ties: the first one, which has the better coarse rank).
         b = max(pool, key=lambda c: float(c["score"]) if np.isfinite(c.get("score", np.nan)) else -np.inf)
         out["decided_by"] = "coarse" if passing else "no_pass"
         info["winner_pre_recheck"] = _winner_log(b, cands)
@@ -1030,16 +1074,17 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
     info["winner_final"] = _winner_log(b, cands)
     est = b["est"]
     need_crop = not np.isfinite(b.get("crop_max_m", np.inf))   # lazy crop: not measured for this candidate yet
-    if refine or need_crop:  # tilt + position refinement for the winner only (+ its crop test if still missing)
+    if refine or need_crop:  # tilt and position refinement for the winner only (plus its crop test if still missing)
         Fb = frame_fn(b["ne"])
-        fine_b = h_scaled(fine_m, Fb.h, h_scale_from, Fb.cam.fx)   # tile_hscale: refinement window + acceptance
-        # same window + frame as the winner's precise check -> its best turn/scale try wins again: try only that one
-        # (identical answer). A re-check winner: full turn walk.
+        fine_b = h_scaled(fine_m, Fb.h, h_scale_from, Fb.cam.fx)   # tile_hscale: refinement window and acceptance
+        # Same window and frame as the winner's precise check, so its best turn/scale try wins again: try only that one
+        # (identical answer). A re-check winner gets the full turn walk.
         wr, ws = b.get("fine_rot", np.nan), b.get("fine_scale", np.nan)
         same = np.isfinite(wr) and np.isfinite(ws)
         if same and "_d" in b and rank1:
-            # FAST reuse_refine: the window, flattened frame and features of the winner's precise check are still
-            # here (the re-check did not move it) -> same numbers as the one-try localize_dense below, nothing re-read
+            # Fast flag reuse_refine: the window, flattened frame and features of the winner's precise check are still
+            # here (the re-check did not move it), giving the same numbers as the one-try localize_dense below without
+            # re-reading anything.
             d = finish_from_state(b["_d"], crop=bool(need_crop), refine=bool(refine), ground_z_fn=ground_z_fn)
         else:
             d = localize_dense(Fb, ref_sampler, b["ne"], Fb.h / Fb.cam.fx, search_m=fine_b,
@@ -1048,7 +1093,7 @@ def area_fine(cands, info, frame_fn, ref_sampler, topk=4, rotations=FINE_ROTATIO
                                feat=features, refine=bool(refine), try_search=try_search, ground_z_fn=ground_z_fn)
         shift = float(np.hypot(d["est_n"] - est[0], d["est_e"] - est[1])) if d.get("success") else np.nan
         accepted = bool(d.get("success")) and shift <= fine_b
-        # observability: what the refinement saw and did (est before = the winner's precise / re-check position)
+        # For logging: what the refinement saw and did (est_before = the winner's precise / re-check position).
         info["refine"] = dict(ran=True, success=bool(d.get("success")), accepted=accepted, shift_m=shift,
                               est_before=(float(est[0]), float(est[1])),
                               est_after=(float(d.get("est_n", np.nan)), float(d.get("est_e", np.nan))),
@@ -1076,7 +1121,7 @@ def area_localize(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000
                   crop_px=4.0, max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0,
                   pool=1, pool_sigma=3.0, recheck_m=250.0, refine=True, height_fn=None, ground_z_fn=None,
                   fine_search_m=None, crop_max_m=None, winner="checked"):
-    """area_coarse + area_fine in one call (no refusal rule; runner.locate applies it between the two)."""
+    """Run area_coarse and area_fine in one call (no refusal rule; runner.locate applies it between the two)."""
     cands, info = area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk, max_px, coarse_rotations,
                               max_off_nadir_deg, min_height_m, max_bands, smooth_frac, band_px, pool, pool_sigma,
                               height_fn)
