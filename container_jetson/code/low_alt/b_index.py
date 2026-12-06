@@ -1,6 +1,6 @@
 """low_alt 2.4.0: B's tile indexes, built by code/preprocess (the source package's B map preprocessing) and checked at serve.
 
-Source: `final_low_jet` (6 Dec code.tar, sha256 c55aa729...), `code/run_f2.sh` steps `overviews`, `B_index` and the whitening that
+Source: the source package's 6 Dec code.tar (sha256 c55aa729...), `code/run_f2.sh` steps `overviews`, `B_index` and the whitening that
 pipeline.locate.Index learns on first load (`final_pipeline.py whiten`). The steps run B's own code, vendored unchanged in
 third_party/b_backend/samf_cfog (`scripts/final_pipeline.py`, `pipeline/build_index.py`, `pipeline/embedders.py`, `SAMF-work/SAMF`,
 `models/dinov2-base/config.json`), in a separate interpreter as B's worker does (B's package names collide with low_alt's).
@@ -17,7 +17,7 @@ Writes <preprocess>/low_alt/B/:
 
 Differences from run_f2.sh, all forced by the container (the code it runs is unchanged):
   - area `--whole` (every map position with data) instead of `--meta <frames csv>`: preprocessing sees the map only, never the frames;
-  - `--max-size 1810` always (3.2.0; 2.4.0-3.1.0: 3620): run_f2.sh's rule is 3620 when the site has frames above 600 m, else 640, and low_alt answers frames up to the
+  - `--max-size 1810` always (3.2.0): run_f2.sh's rule is 3620 when the site has frames above 600 m, else 640, and low_alt answers frames up to the
     router's split (750 m by default);
   - overviews into maps/<rel>.vrt(.ovr) beside a VRT of each map, same levels, resampling and compression as run_f2.sh; if that fails the
     index reads the map files without overviews (a WARNING; reads are slower, the larger tiles' pixels are averaged from full resolution).
@@ -36,7 +36,7 @@ BROOT = os.path.join(B_HOME, "samf_cfog")
 FINAL_PIPELINE = os.path.join(BROOT, "scripts", "final_pipeline.py")
 SUBDIR = "B"                                          # = f2.json b.index_subdir
 INDEXES = ("idx_d1", "idx_cfga")
-MAX_SIZE_M = 1810.0   # 3.2.0 (was 3620): low_alt answers frames below the router's 750 m split; their footprint (320 px x h / fx,
+MAX_SIZE_M = 1810.0   # 3.2.0: low_alt answers frames below the router's 750 m split; their footprint (320 px x h / fx,
                       # ~1.58 h) picks 1280 m up to h ~960 m above ground; 1810 m is one level of margin (DEM height above take-off
                       # altitude, a smaller cam_fx) up to h ~1360 m. D's banks stop at the same size (preprocess SAMF_EVAL_N_LEVELS 8).
 WHITEN_DIM = 1024

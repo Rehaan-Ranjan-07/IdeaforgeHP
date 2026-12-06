@@ -1,8 +1,6 @@
-"""Run an eval driver script with Config A's embedder (DINOv2 + LoRA + SALADHeadV2) monkeypatched in.
+"""Run a mapprep script with Config A's embedder (DINOv2 + LoRA + SALADHeadV2) monkeypatched in.
 
-    python run_with_configA.py q01b_queries_direct.py
-    python run_with_configA.py q02_tiles.py --needed direct
-    NETVLAD_WRAP_MODE=as_second python run_with_configA.py q04_vote_cfog.py direct --second-model dinov2 ...
+    python run_with_configA.py q02_tiles.py --whole-map ...     (code/preprocess: Config A's tile bank)
 """
 import os
 import runpy

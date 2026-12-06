@@ -12,18 +12,19 @@ Independent switches (env vars):
     GEOLOC_PREP=v2                 enable this module; alone it gives the geometry-only full-calibration ortho
                                    (K, k1 k2 k3 p1 p2, fx != fy)
     GEOLOC_PREP_THERMAL=1          ThermalPrep on the raw frame first (devignette + destripe + Restormer); an
-                                   ablation, not a default (rejected as TP1)
+                                   ablation, not a default
     GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
     GEOLOC_PREP_MADCOW_IMPL=numpy|torch   MaDCoW implementation: numpy (default, low_alt/madcow_np.py, torch-free, same
                                    results on the Jetson) or torch (vendored tirpp/madcow.py)
-    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0): sensor fix -> Restormer ->
-                                   MaDCoW -> Wallis below 500 m, sensor fix -> MaDCoW -> Restormer above, one DEM block. Needs
+    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0; order 3.0.0): sensor fix ->
+                                   Restormer -> MaDCoW + Wallis -> CLAHE below 500 m, sensor fix -> MaDCoW + Wallis -> Restormer ->
+                                   CLAHE from 500 m (its own branch switch, not the router's split), one DEM block. Needs
                                    GEOLOC_PREP_WALLIS=match and neither _THERMAL nor _MADCOW; its MaDCoW is low_alt/madcow_np.py
                                    (final_prep/tirpp/madcow.py is a shim), its DEM gate and anchor are its own (nadir_crop_final)
     GEOLOC_PREP_FINAL_FRAME=clahe|plain   which output of the finalised preprocessing is D's frame (low_alt 2.2.0). clahe
-                                   (default): the final image after CLAHE (Restormer + MaDCoW + CLAHE) is BOTH the retrieval
-                                   tile and the match tile (CFOG / X3 / B); plain: the 5 Dec F'' (retrieval = plain ortho,
-                                   match = Wallis ortho)
+                                   (default): the final image after CLAHE (Restormer + MaDCoW + Wallis + CLAHE) is BOTH the
+                                   retrieval tile and the match tile (CFOG / X3 / B); plain: retrieval = `ortho`, match =
+                                   `ortho_wallis` (the frame before CLAHE)
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -79,7 +80,7 @@ DEM_ON = bool(DEM)
 FINAL = os.environ.get("GEOLOC_PREP_FINAL", "")                # folder of the finalised preprocessing (third_party/final_prep); "" = off
 FINAL_FRAME = _env("GEOLOC_PREP_FINAL_FRAME", "clahe", ("clahe", "plain"))   # source: geoloc/prep_v2.py of the 6 Dec package
 CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk frame cache (see nadir_crop_v2)
-H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
+H_FLOOR_M = 10.0         # safety floor: gated height never below this
 
 # Misconfiguration fails loudly rather than silently running the old pipeline or double-applying a step.
 if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON or "GEOLOC_PREP_MADCOW_IMPL" in os.environ):

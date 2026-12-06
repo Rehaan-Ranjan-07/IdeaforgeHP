@@ -82,7 +82,7 @@ if MAP_DIR:
     if not MAPS:
         raise FileNotFoundError(f"no GeoTIFF under SAMF_EVAL_MAP_DIR={MAP_DIR}")
 else:
-    # mideval layout: 931 first, the frames lie inside it
+    # old dev-set layout (931 first); code/preprocess always sets SAMF_EVAL_MAP_DIR
     MAPS = [f"{DATA}/map/268234931/BAND.tif", f"{DATA}/map/268234921/BAND.tif"]
 
 _UTM = []
@@ -185,11 +185,11 @@ def to_utm(lats, lons):
     return np.stack([xs, ys], axis=1)
 
 
-GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"   # G1; off by default
+GRID_NORTH = os.environ.get("GEOLOC_GRID_NORTH") == "1"   # off by default
 
 
 def grid_correction(lat, lon):
-    """G1: (alpha_deg, k) of the map projection at (lat, lon).
+    """(alpha_deg, k) of the map projection at (lat, lon).
     alpha = meridian convergence (true-north bearing b is grid bearing b + alpha);
     k = point scale, map metres per WGS84 ground metre."""
     import numpy as np
@@ -204,13 +204,13 @@ def grid_correction(lat, lon):
     return alpha, float(np.hypot(de, dn)) / (m * math.radians(d))
 
 
-AGL = os.environ.get("GEOLOC_AGL") == "1"   # G2; off by default
+AGL = os.environ.get("GEOLOC_AGL") == "1"   # off by default
 DEM_DIR = os.environ.get("GEOLOC_DEM_DIR", "")   # Copernicus GLO-30 GeoTIFF tiles
 _DEM = []
 
 
 def dem_height(lat, lon):
-    """G2: DEM ground height (m) at (lat, lon), bilinear over the four nearest posts; NaN outside the tiles."""
+    """DEM ground height (m) at (lat, lon), bilinear over the four nearest posts; NaN outside the tiles."""
     import numpy as np
     import rasterio
     from rasterio.windows import Window

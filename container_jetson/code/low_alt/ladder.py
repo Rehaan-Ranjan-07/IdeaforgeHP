@@ -1,4 +1,3 @@
-# low_alt 1.2.0 (2026-12-04). New module.
 """Precomputed map ladder for the CFOG rerank: the map window of every candidate is cropped from a level built once in
 map preprocessing, instead of being read from the GeoTIFF pyramid (and, in "cfog" mode, instead of computing its CFOG).
 

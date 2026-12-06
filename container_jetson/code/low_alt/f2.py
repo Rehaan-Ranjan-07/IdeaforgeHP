@@ -1,6 +1,6 @@
 """low_alt 2.0.0 = F'' on D's side: settings, reach NMS, X4 pose with the BIC accept; 2.2.0: the a-contrario confidence.
 
-Port of final_low_jet/code (kit/ours/code/eval/x4_pose.py + final/x4_bic.py, x3_rerank.py's early stop, q04_vote_cfog.py's
+Port of the source package's code (eval/x4_pose.py + final/x4_bic.py, x3_rerank.py's early stop, q04_vote_cfog.py's
 GEOLOC_NMS_REACH; 2.2.0: x3_rerank.py's GEOLOC_X3_CONF places and f2_combine.py's confidence column, final/confidence.py
 vendored as low_alt/confidence.py). The numbers are the source's, unchanged. Settings come from f2.json; GEOLOC_LOW_MODE=legacy|f2 overrides
 its mode, and legacy turns every F'' part off (the 1.x pipeline, constants.json and rule/ as they were).
@@ -168,7 +168,7 @@ def e0(d_valid, d_en, b, sigma, k_sigma=2.0):
     position, used only to check B). B answers iff status == ok (b = reply dict with est_e / est_n, or None).
       both answer : within k_sigma x sigma -> D's position ("agree"), else refuse
       only D      : D's position
-      only B      : B's position, or D's CFOG position when that agrees with B within k_sigma x sigma ("B+D", as F was scored)
+      only B      : B's position, or D's CFOG position when that agrees with B within k_sigma x sigma ("B+D")
     Returns (source, (e, n) or None)."""
     b_ok = b is not None and b.get("status") == "ok" and b.get("est_e") is not None
     be, bn = (float(b["est_e"]), float(b["est_n"])) if b_ok else (float("nan"), float("nan"))

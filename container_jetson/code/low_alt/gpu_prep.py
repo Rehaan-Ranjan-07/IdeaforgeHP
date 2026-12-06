@@ -11,11 +11,11 @@ runs on the GPU; the CPU only reads the map. It computes the same numbers as the
   matmuls      full fp32 (TF32 off); accumulation order differs from cv2, expect ~1e-6 differences.
 
 Scope (anything else falls back to the CPU function):
-  - TAD off only (GEOLOC_TAD=off, as every scored run).
+  - TAD off only (GEOLOC_TAD=off, as code/preprocess and serve run).
   - tiles at least SAMF_PX on both sides (downscale only), at most MAX_PIXELS in total.
   - GEOLOC_THERMAL_CLAHE off (refused so a future change cannot silently diverge).
 
-Check with eval/q02_gpu_parity.py before trusting a bank built with this. torch is imported inside functions.
+torch is imported inside functions.
 """
 import os
 
@@ -25,7 +25,7 @@ from . import sat_tiles, uav_query
 
 SAMF_PX = uav_query.SAMF_PX
 # Larger windows stay on the CPU. Peak GPU memory is ~13 bytes/px (float32 window, mask, valid values + sorted copy);
-# newD1's largest level (3620 m at 0.28 m/px) is ~167 M px, ~2.2 GB.
+# the largest level (1810 m) at 0.28 m/px is ~42 M px, ~0.5 GB.
 MAX_PIXELS = int(os.environ.get("GEOLOC_GPU_PREP_MAX_PX", 250_000_000))
 
 _W = {}                            # (device, n_in) -> overlap-weight matrix (SAMF_PX x n_in), float32

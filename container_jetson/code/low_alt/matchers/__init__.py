@@ -1,4 +1,4 @@
-"""Stage-2 matcher plug-ins for q05_stage2.
+"""Matcher plug-ins for X3 (locate.py; constants.json x3.matcher).
 
 A matcher is a module in this folder (or any .py path) defining
 
@@ -10,11 +10,10 @@ Inputs:
     q       the north-up UAV frame, uint8 grey (H, W)
     s       the satellite crop, uint8 RGB (Hs, Ws, 3), north-up at q's m/px and larger than q
     q_mask  bool (H, W), True where the frame is real ground, or None
-Return one of:
-    {"pts_q": (N, 2), "pts_s": (N, 2), "conf": (N,) optional}   point matches in pixel (x, y); q05 fits the
-                                                                homography with MAGSAC
-    {"H": 3x3, "score": float}                                  a direct query -> crop transform
-Extra keys in the dict are kept in the results.
+Returns:
+    {"pts_q": (N, 2), "pts_s": (N, 2), "conf": (N,) optional}   point matches in pixel (x, y); locate fits a
+                                                                similarity with RANSAC
+Extra keys in the dict are ignored.
 
 q is already north-up and nadir-rectified, so the residual transform is close to a translation.
 Each model needs its own environment; REPOS and WEIGHTS (SAMF_MATCHER_REPOS / SAMF_MATCHER_WEIGHTS)

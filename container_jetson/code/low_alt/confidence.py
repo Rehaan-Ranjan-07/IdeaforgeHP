@@ -1,4 +1,4 @@
-"""Vendored verbatim from final_low_jet/code/final/confidence.py (6 Dec 2026 package, low_alt 2.2.0); the original docstring follows.
+"""Vendored verbatim from the source package's code/final/confidence.py (6 Dec 2026, low_alt 2.2.0); the original docstring follows.
 
 Confidence of an F'' answer: a-contrario posterior over the distinct places the verifiers found. No fitted numbers.
 

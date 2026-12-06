@@ -4,7 +4,8 @@ Levels are the first N_LEVELS footprints of sat_tiles.footprints(), stepping 0.4
 north-up on each scene's own pixel grid. Tiles more than half no-data are dropped. A tile is also dropped
 if an earlier (newer) scene in MAPS has data at its centre, so each piece of ground is tiled once.
 Tiles are kept whose centre lies in the bounding box of every frame's search circle (RADIUS_M around
-priors()); truth is not used.
+priors()); truth is not used. With --whole-map (what code/preprocess runs) the map's whole extent is
+tiled and no frame is read.
 
 --needed VARIANT keeps only tiles some frame will search (frames at that level, and frames LEVEL_GAP
 levels up whose vote crops search it), reading footprints and offsets from queries{_VARIANT}.npz.
@@ -269,7 +270,7 @@ def main():
                                  if hit is not None and hit[0] == fi else None))
             # reader threads cut windows ahead; this thread preps and embeds them in scan order
             reads = [(fi, c, r, n_x, n_y) for _, _, c, r, e in plan if e is None]
-            # read-ahead bounded by memory: a window is n_x * n_y * 2 bytes (0.3 GB at 3.6 km)
+            # read-ahead bounded by memory: a window is n_x * n_y * 2 bytes (~0.08 GB at 1.81 km and 0.28 m/px)
             ahead = max(2, min(depth, int(a.prefetch_gb * 1e9 // max(n_x * n_y * 2, 1))))
             stream = prefetched(reads, read_window, pool, ahead)
             for cx, cy, c, r, e in plan:

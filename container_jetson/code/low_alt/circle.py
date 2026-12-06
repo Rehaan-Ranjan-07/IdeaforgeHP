@@ -1,21 +1,20 @@
 """low_alt 2.5.0: per-frame search circle. The tile banks stay on disk; each frame reads only the tiles of its 5 km circle.
 
-Before 2.5.0 serve loaded every level of both of D's tile banks into RAM at start-up and whitened them there (and B's worker put both of
-B's indexes, whitened, on the GPU). Now preprocessing writes the same whitened rows once, as flat .npy files, and serve opens them
+Preprocessing writes the whitened rows of both of D's tile banks once, as flat .npy files, and serve opens them
 memory-mapped for one search and closes them after it: a frame brings into memory only the rows inside radius_m + tile/2 of its search
 centre, and they are dropped when the search returns. The query side is unchanged: each level's (mu, W) is still loaded and applied to
 the query.
 
 Same numbers as the in-RAM path: the rows are made by the same function (whiten.whiten_rows; B: pipeline.locate.Index._whiten), read
-back without conversion, and scored by the unchanged _scored / Index._scores arithmetic. Only the machine that whitens changes (the
-preprocessing server instead of the Jetson at start-up), which can move the last bits of a float.
+back without conversion, and scored by the same _scored / Index._scores arithmetic. Only the machine that whitens differs (the
+preprocessing server instead of the serving machine at start-up), which can move the last bits of a float.
 
     export_d(pre, c, log)       D's banks  -> <pre>/circle/<prefix>_L<k>.npy + d_circle.json      (low_alt.preprocess.run)
-    d_levels(pre, c, levels)    serve: per level the .npy path, or None when the export is missing / stale (then the old in-RAM path)
+    d_levels(pre, c, levels)    serve: per level the .npy path, or None when the export is missing / stale (then the in-RAM path)
     open_rows(path)             a read-only memmap of one level (opened per search; dropping it unmaps the file)
 
 B's half: third_party/b_backend/circle_index.py (export run by b_index.export_circle in B's interpreter; CircleIndex in B's worker).
-Off with GEOLOC_LOW_CIRCLE=0 (serve then loads everything as before).
+Off with GEOLOC_LOW_CIRCLE=0 (serve then loads every bank into RAM at start-up and whitens it there).
 
     python -m low_alt.circle <preprocess>/low_alt     export D's banks for an already preprocessed map
 """
@@ -53,7 +52,7 @@ def _source(pre, bank, prefix, k, name):
 
 
 def export_d(pre, c, log=print):
-    """Write D's banks as flat rows, whitened exactly as locate.Localizer.load did at start-up. Resumes (levels already exported from
+    """Write D's banks as flat rows, whitened exactly as locate.Localizer.load does on its in-RAM path. Resumes (levels already exported from
     the same sources are skipped). Returns seconds."""
     from .whiten import load_whiten, whiten_rows
     t0 = time.time()
@@ -93,7 +92,7 @@ def export_d(pre, c, log=print):
 
 def d_levels(pre, c, prefix, levels, n_rows):
     """Serve: the export's path for each level of one bank, or None if any level is missing or was made from other tiles/whitening
-    (the caller then loads the bank into RAM as before). levels: [(file name, footprint)], n_rows: tiles per level."""
+    (the caller then loads the bank into RAM). levels: [(file name, footprint)], n_rows: tiles per level."""
     if not enabled():
         return None
     mp = os.path.join(pre, SUBDIR, MANIFEST)

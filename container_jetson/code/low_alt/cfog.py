@@ -194,8 +194,8 @@ def read_box(srcs, e0, n0, e1, n1, w, h, min_cov=0.05, oversample=2.0):
     Returns (grey, covered mask), or (None, None) when under min_cov of the box has data.
     Scenes are tried in order and the first with data at a pixel wins, matching q02_tiles.py.
 
-    low_alt 1.2.0: split into compose_box (the raw area means) and stretch_box (the stretch), so the precomputed map ladder
-    (ladder.py) builds and stretches the same way. Same numbers as 1.1.0.
+    = compose_box (the raw area means) + stretch_box (the stretch), shared with the precomputed map ladder (ladder.py)
+    so it builds and stretches the same way.
     """
     out, cov = compose_box(srcs, e0, n0, e1, n1, w, h, oversample)
     return stretch_box(out, cov, min_cov)
@@ -227,7 +227,7 @@ def compose_box(srcs, e0, n0, e1, n1, w, h, oversample=2.0):
             continue
         # Scenes may carry shrunk copies (PyramidSource, finest first): read the coarsest one whose pixels are
         # at most 1/oversample of the output pixel. Fewer than ~2 copy pixels per output pixel drifts from the
-        # exact area mean (correlation fell to ~0.96 on newMap's desert texture).
+        # exact area mean (correlation fell to ~0.96 on desert texture).
         ds = src
         for lv in getattr(src, "levels", None) or [src]:
             if lv.res[0] <= min(gx, gy) / oversample * 1.0001:

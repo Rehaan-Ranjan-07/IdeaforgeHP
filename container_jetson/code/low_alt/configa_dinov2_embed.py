@@ -33,7 +33,7 @@ def _build_lora_dinov2(device):
     from peft import LoraConfig, get_peft_model
 
     # Load the repo cached in TORCH_HOME as a local folder. The "facebookresearch/dinov2:main" form queries
-    # github.com (a 504 crashed a run) and touches TORCH_HOME/hub/trusted_list, which fails on the read-only
+    # github.com (no network at serve) and touches TORCH_HOME/hub/trusted_list, which fails on the read-only
     # /data/models. The pretrained weights still come from TORCH_HOME/hub/checkpoints.
     repo = os.path.join(torch.hub.get_dir(), "facebookresearch_dinov2_main")
     if not os.path.isfile(os.path.join(repo, "hubconf.py")):
@@ -92,7 +92,7 @@ def _build_head_module():
 class ConfigADinov2Embedder:
     """Config A embedder; dim = 64*32 + 256 = 2304."""
 
-    dim = NUM_CLUSTERS * CLUSTER_PROJ_DIM + CLS_PROJ_DIM  # 2304
+    dim = NUM_CLUSTERS * CLUSTER_PROJ_DIM + CLS_PROJ_DIM
 
     def __init__(self, models_dir=None, device=None, checkpoint_path=None):
         import torch

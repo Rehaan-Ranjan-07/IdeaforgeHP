@@ -38,5 +38,5 @@ SCRATCH = os.environ.get("TMPDIR", "/tmp")
 # Budgets from the SPEC.
 PER_IMAGE_SECONDS = 30.0      # a later answer counts as no_match
 HARD_TIMEOUT_SECONDS = 60.0   # no answer by here: no_match + container restart
-STARTUP_SECONDS = 600.0       # READY must be printed within 10 minutes (TBD)
+STARTUP_SECONDS = 600.0       # READY must be printed within 10 minutes
 SEARCH_RADIUS_M = 5000.0      # the true position is within 5 km of (lat_sc, lon_sc)

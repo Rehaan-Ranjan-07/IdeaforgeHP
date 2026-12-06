@@ -38,7 +38,7 @@ SAMF_PX = 256
 TAD_TILE = 512           # input pixels per TAD tile; bounds memory at any image size
 TAD_MARGIN = 32          # overlap per side, > the network's receptive radius
 
-THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # TP1; off by default
+THERMAL_CLAHE = os.environ.get("GEOLOC_THERMAL_CLAHE") == "1"   # off by default
 
 _mods = {}
 
@@ -124,7 +124,7 @@ def stretch(img, valid):
 
 
 def clahe01(y, clip=2.0, tiles=8):
-    """TP1 CLAHE on a float32 [0, 1] image at 16-bit precision; embedder input only, never CFOG or vote crops."""
+    """CLAHE on a float32 [0, 1] image at 16-bit precision; embedder input only, never CFOG or vote crops."""
     import cv2
     u16 = np.clip(np.round(y * 65535), 0, 65535).astype(np.uint16)
     out = cv2.createCLAHE(clipLimit=clip, tileGridSize=(tiles, tiles)).apply(u16)

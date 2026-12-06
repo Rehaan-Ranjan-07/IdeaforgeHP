@@ -35,7 +35,7 @@ class Fix:
 
 
 def warn_stub_once():
-    """No-op kept for code/run."""
+    """No-op; nothing calls it."""
 
 
 def _log(msg):
@@ -113,7 +113,7 @@ def _fit_similarity(pq, ps, q_mask, q_shape, s_shape, x3):
 
 class Localizer:
     def __init__(self):
-        self.last = {}                      # last frame's intermediates, for tests only
+        self.last = {}                      # last frame's intermediates (pipeline_low's log line, tests)
 
     def load(self):
         c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
@@ -191,7 +191,7 @@ class Localizer:
                     mu, W = load_whiten(p)
                     B["whiten"][k] = (mu, W)
                     if not disk:
-                        B["emb"][k] = whiten_rows(B["emb"][k], mu, W)  # same loop as before, now shared with circle.export_d
+                        B["emb"][k] = whiten_rows(B["emb"][k], mu, W)  # shared with circle.export_d: same numbers
                     n_fit += 1
             _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw, "
                  + ("per-frame circle reads from " + os.path.join(pre, circle.SUBDIR) if disk else "all in RAM"))
@@ -443,7 +443,7 @@ class Localizer:
         """Fix, or None for no_match. `meta` is io.parse_row's dict; never reads ground truth."""
         c, U, multicrop, C = self.c, self.U, self.multicrop, self.C
         t_start = time.perf_counter()
-        limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS)   # 3.1.0: 30 s (was 0.85 x 30 = 25.5 s)
+        limit = max_seconds if max_seconds is not None else c.get("max_seconds", config.PER_IMAGE_SECONDS)   # 3.1.0: the full 30 s
         trace = self.last = dict(seconds={})
         self._b_client()                                                    # 3.4.0: the first low frame starts B now, so its start overlaps D's whole frame
         m = _meta_row(meta)
@@ -717,7 +717,7 @@ class Localizer:
         """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance.
         Confidence (2.2.0, f2_combine.py; only with f2.json confidence.on, off by default since 2.2.1): a-contrario posterior of the
         answer's place over D's verified places (`places`, from F2.x3_conf_places; None when D stopped before X3) and B's checked
-        place. Off: 2.1.1's value (D: X3's inlier ratio, B alone: 0.5)."""
+        place. Off: D: X3's inlier ratio, B alone: 0.5."""
         rep = self._b_collect(b_req, b_sent, t_start, limit, trace)
         sigma = math.hypot(8.0, 3.0 * max(float(m["alt"]), 100.0) / float(m["cam_fx"]))
         src, en = F2.e0(ok_d, d_en, rep, sigma)
