@@ -17,8 +17,9 @@ Replaces the batch loop of code_v7_fast/code/scripts/run_frame.py for the compet
 load(map_dir, preprocess_dir, models_dir, log)
     1. logs high_alt.versions() and SETTINGS;
     2. high_alt.map_prep.prepare.ensure_prepared(map_dir, preprocess_dir, scratch_dir, verify=True, check_hashes=True)
-       -> the map paths to open and the folder of the hashed map cache (a valid /data/preprocess made from maps with
-       the same SHA-256, else built into scratch_dir under /tmp with a WARNING in the log);
+       -> the map paths to open and the folder of the hashed map cache, from a valid /data/preprocess made from maps with
+       the same SHA-256; missing or not matching raises (serve never builds map artefacts; GEOLOC_PREP_AT_SERVE=1, tests
+       only, builds them into scratch_dir under /tmp), and pipeline_high answers no_match for every high-altitude frame;
     3. high_alt.map_prep.cache.set_cache_root(cache_root), then Locator(maps, map_cache=True, ...) = run_frame.py's
        Locator call with run_tile.sh's flags (SETTINGS below); the map cache is verified by SHA-256 there;
     4. DEM: <models_dir>/dem when it holds .tif/.tiff tiles (the same test as code_v7_fast/run.py find_dem). Without a
@@ -290,7 +291,7 @@ def load(map_dir=MAP_DIR, preprocess_dir=PREPROCESS_DIR, models_dir=MODELS_DIR, 
         cuda = torch.cuda.is_available()
         if cuda:
             torch.backends.cuda.cufft_plan_cache.max_size = CUFFT_PLAN_CACHE
-        # verify=True: SHA-256 of maps + copies (falls back to a fresh build in scratch on a mismatch); check_hashes=True:
+        # verify=True: SHA-256 of maps + copies (a mismatch raises: no build at serve); check_hashes=True:
         # the source maps must also match the manifest's SHA-256, not only path + size
         prep = ensure_prepared(map_dir=map_dir, preprocess_dir=preprocess_dir, scratch_dir=SCRATCH_DIR, log=log,
                                verify=True, check_hashes=True)

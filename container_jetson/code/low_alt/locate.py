@@ -119,6 +119,10 @@ class Localizer:
         c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
         f2 = self.f2 = F2.settings()
         models, pre = config.MODELS, config.PREPROCESS
+        # 2.3.0: the map artefacts come from code/preprocess; serve only checks them (anything essential missing raises here,
+        # before any model is loaded, and pipeline_low answers no_match for every low-altitude frame)
+        from . import assets
+        assets.require(pre, config.MAP, _log, f2["b"]["index_subdir"] if (f2.get("b") or {}).get("on") else None)
         # read by the preprocessing / embedder modules at import
         if f2["mode"] == "f2":                    # F'': the finalised preprocessing (its own thermal / MaDCoW / DEM steps), SAMF-D1
             for k in ("GEOLOC_PREP_THERMAL", "GEOLOC_PREP_MADCOW", "GEOLOC_PREP_MADCOW_IMPL"):

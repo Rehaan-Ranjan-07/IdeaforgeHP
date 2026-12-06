@@ -3,6 +3,18 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.3.0 (2026-12-06): serve checks the map artefacts, never builds them
+
+End-term guidelines 1.1 / 1.3: ideaForge runs `code/preprocess` on the GPU server and the containers only load its output.
+`assets.py` (`require`, called first in `Localizer.load`, before any model is loaded): essential = `map_manifest.json` listing exactly the
+current map files, every pyramid copy (`<scene>_x{2..64}.tif` + `.done`), both tile banks (`samf/tiles`, `cfga/tiles`, same number of
+levels), the `whiten/` folder. Anything missing -> RuntimeError naming every item, and `pipeline_low` answers no_match for every
+low-altitude frame. Optional (a log line): `ladder/`, B's `idx_d1` / `idx_cfga` (only looked for with B on). Before, a missing pyramid
+or whitening was silently tolerated (full-resolution reads, unwhitened embeddings). `code/run` (1.4.0) stops before READY (exit 1)
+when neither pipeline loads. `code/preprocess` is unchanged: it always builds. Answers with complete artefacts never change.
+Checks: `tests/low_alt/test_assets.py` (10: complete set passes; each essential item missing stops; another map stops; optional items only
+log; Localizer.load stops before torch is imported; run serve exits without READY when no pipeline loads).
+
 ## 2.2.1 (2026-12-06): confidence off by default
 
 `f2.json` `confidence.on` = **false** (`GEOLOC_LOW_CONF=1` turns it on). Off: `Fix.confidence` is 2.1.1's again (D: X3's inlier ratio; B

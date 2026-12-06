@@ -9,6 +9,9 @@ windows through rasterio in this process, and the RAM is shared with the GPU).
 1. Load everything (models, /data/preprocess indexes, map tiles), then print READY. Start-up is untimed (limit 10 min),
    so build any TensorRT engines here, under /tmp
    (never ship them in preprocess/; Jetson-only prebuilt engines in models/ are allowed with a build fallback).
+   The map artefacts come from code/preprocess only: each pipeline checks its own in /data/preprocess and never builds them
+   (run 1.4.0). A pipeline whose essential artefacts are missing logs what is missing and answers no_match; when neither
+   pipeline could load, serve stops here (exit 1, no READY).
 2. Read the metadata header line from stdin, then one row per image; the image is /data/dataset/images/<filename>.
 3. For each row print exactly one line within 30 s, flushed:
        RESULT,<filename>,match,<lat>,<lon>,<confidence>
@@ -48,6 +51,10 @@ def main():
         sys.exit("usage: run serve")
     os.environ.setdefault("GDAL_CACHEMAX", "512")      # MB; before any raster is opened (run 1.3.0)
     state = load()
+    states = getattr(state, "states", None)
+    if states and all(v is None for v in states.values()):
+        sys.exit("serve stopped before READY: no pipeline could load (essential map artefacts or models missing; the log above "
+                 "names them). Run code/preprocess on this map into /data/preprocess first.")
     print("READY", flush=True)
     header = next(csv.reader([sys.stdin.readline()]))
     for line in iter(sys.stdin.readline, ""):

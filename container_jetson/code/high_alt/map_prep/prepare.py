@@ -306,15 +306,21 @@ def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scra
                     verify=True, check_hashes=False) -> dict:
     """Serve start-up; returns the load_manifest() result and leaves the cache root set.
 
-    Order: preprocess_dir if its manifest matches the maps now in map_dir; else scratch_dir from an earlier call; else warn
-    and run(map_dir, scratch_dir) (start-up is untimed). verify=True runs cache.verify per map and falls back on CacheError.
-    Never writes into preprocess_dir or map_dir."""
+    Serve loads the artefacts the preprocessing pipeline wrote (end-term guidelines 1.1 / 1.3: ideaForge runs code/preprocess on the GPU
+    server, the containers only load its output). It checks that preprocess_dir holds a manifest of this FORMAT_VERSION for exactly the
+    maps now in map_dir (paths, sizes, SHA-256 if check_hashes), that every map copy and the cache folder exist, and (verify=True) runs
+    cache.verify per map. All present: returns at once. Anything essential missing or not matching: RuntimeError naming it; serve never
+    builds map artefacts by default (pipeline_high then answers no_match for every high-altitude frame).
+    GEOLOC_PREP_AT_SERVE=1 (local tests only) restores the old fallback: a scratch copy from an earlier call, else run(map_dir, scratch_dir).
+    The optional precomputed coarse features may be absent (serve computes them on the fly). Never writes into preprocess_dir or map_dir."""
     t0 = time.perf_counter()
     for d, name in ((preprocess_dir, "preprocess_dir"), (map_dir, "map_dir")):
         if _inside(scratch_dir, d):
             raise ValueError(f"scratch_dir {scratch_dir} is inside {name} {d}, which must stay unwritten")
+    at_serve = os.environ.get("GEOLOC_PREP_AT_SERVE", "0") == "1"
     found = find_maps(map_dir, log)
-    for d, label in ((preprocess_dir, "preprocess output"), (scratch_dir, "scratch copy")):
+    why = None
+    for d, label in ((preprocess_dir, "preprocess output"), (scratch_dir, "scratch copy"))[:2 if at_serve else 1]:
         try:
             res = load_manifest(d, map_dir)
             _check_sources(res["manifest"], map_dir, found, check_hashes)
@@ -324,14 +330,20 @@ def ensure_prepared(map_dir="/data/map", preprocess_dir="/data/preprocess", scra
                     cache.verify(m, log=log)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:   # cache.CacheError is a RuntimeError
             cache.set_cache_root(None)
-            if label == "preprocess output" or Path(d, SUBDIR, MANIFEST).exists():
+            if label == "preprocess output":
+                why = e
+                log(f"WARNING: high_alt {label} in {d} not usable: {e}")
+            elif Path(d, SUBDIR, MANIFEST).exists():
                 log(f"WARNING: high_alt {label} in {d} not usable: {e}")
             continue
         log(f"high_alt maps from the {label} in {d} ({len(res['maps'])} map(s), cache {res['cache_root']}, "
             f"{time.perf_counter() - t0:.0f} s)")
         return res
-    log(f"WARNING: high_alt: preparing the map now into {scratch_dir} (base copy + hashed cache; about 1 min per map "
-        "on a CPU, more on the Jetson); /data/preprocess should have held it (run code/preprocess)")
+    if not at_serve:
+        raise RuntimeError(f"high_alt map artefacts missing or not matching the map in {map_dir}: {why}. Serve does not build "
+                           f"them: run code/preprocess on this map first (it writes {Path(preprocess_dir) / SUBDIR})")
+    log(f"WARNING: high_alt: GEOLOC_PREP_AT_SERVE=1, preparing the map now into {scratch_dir} (base copy + hashed cache; about "
+        "1 min per map on a CPU, more on the Jetson); /data/preprocess should have held it (run code/preprocess)")
     run(map_dir, scratch_dir, log=log, build_coarse=False)   # /tmp is RAM: no precomputed coarse features here
     res = load_manifest(scratch_dir, map_dir)
     _check_sources(res["manifest"], map_dir, found)

@@ -3,6 +3,14 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## Unreleased (2026-12-06): serve never builds the map artefacts
+
+`map_prep.prepare.ensure_prepared` (serve start-up) uses `/data/preprocess` only (end-term guidelines 1.1 / 1.3: the containers load
+what `code/preprocess` wrote): a manifest of this FORMAT_VERSION for exactly the current maps, every map copy and the cache folder, then
+`cache.verify`. Missing or not matching -> RuntimeError ("Serve does not build them: run code/preprocess"), nothing written; `pipeline_high`
+answers no_match for every high-altitude frame. Before, it rebuilt the map into `/tmp` at start-up. `GEOLOC_PREP_AT_SERVE=1` (local tests
+only) restores that fallback. The precomputed coarse features stay optional. Checks: `tests/high_alt/test_serve_assets.py` (4).
+
 ## Unreleased (2026-12-06): neuron-pruned Restormer is the default checkpoint; the loader takes the original or a pruned file
 
 `models/high_alt/weights/restormer_thermal_merged.pth` is now the pruned model (same file name, so no path changes): 3,105 of 19,896 GDFN hidden
