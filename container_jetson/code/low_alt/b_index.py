@@ -17,7 +17,7 @@ Writes <preprocess>/low_alt/B/:
 
 Differences from run_f2.sh, all forced by the container (the code it runs is unchanged):
   - area `--whole` (every map position with data) instead of `--meta <frames csv>`: preprocessing sees the map only, never the frames;
-  - `--max-size 3620` always: run_f2.sh's rule is 3620 when the site has frames above 600 m, else 640, and low_alt answers frames up to the
+  - `--max-size 1810` always (3.2.0; 2.4.0-3.1.0: 3620): run_f2.sh's rule is 3620 when the site has frames above 600 m, else 640, and low_alt answers frames up to the
     router's split (750 m by default);
   - overviews into maps/<rel>.vrt(.ovr) beside a VRT of each map, same levels, resampling and compression as run_f2.sh; if that fails the
     index reads the map files without overviews (a WARNING; reads are slower, the larger tiles' pixels are averaged from full resolution).
@@ -36,7 +36,9 @@ BROOT = os.path.join(B_HOME, "samf_cfog")
 FINAL_PIPELINE = os.path.join(BROOT, "scripts", "final_pipeline.py")
 SUBDIR = "B"                                          # = f2.json b.index_subdir
 INDEXES = ("idx_d1", "idx_cfga")
-MAX_SIZE_M = 3620.0                                   # run_f2.sh NMAX for a site with frames above 600 m
+MAX_SIZE_M = 1810.0   # 3.2.0 (was 3620): low_alt answers frames below the router's 750 m split; their footprint (320 px x h / fx,
+                      # ~1.58 h) picks 1280 m up to h ~960 m above ground; 1810 m is one level of margin (DEM height above take-off
+                      # altitude, a smaller cam_fx) up to h ~1360 m. D's banks stop at the same size (preprocess SAMF_EVAL_N_LEVELS 8).
 WHITEN_DIM = 1024
 OVERVIEWS = [2, 4, 8, 16, 32, 64]                     # run_f2.sh step `overviews`
 MANIFEST = "b_manifest.json"
@@ -102,7 +104,7 @@ def _overview_maps(maps, out, log):
 
 
 def build(maps, models, log, log_path):
-    """run_f2.sh's B map preprocessing for every map: overviews, `final_pipeline.py index` (both models, --whole, --max-size 3620),
+    """run_f2.sh's B map preprocessing for every map: overviews, `final_pipeline.py index` (both models, --whole, --max-size 1810),
     `final_pipeline.py whiten` (whiten_d1024.npz in each index). Resumable (build_index skips finished sizes). Raises on failure."""
     out = os.path.join(config.PREPROCESS, SUBDIR)
     os.makedirs(out, exist_ok=True)

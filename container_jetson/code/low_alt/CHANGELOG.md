@@ -3,6 +3,18 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.2.0 (2026-12-06): tiles only up to 1810 m (D and B), since low_alt only answers frames below 750 m
+
+The router sends frames at >= 750 m to high_alt, so low_alt never needs the 2560 m and 3620 m tiles. Both tilings now stop at 1810 m:
+D's banks (`preprocess.py` SAMF_EVAL_N_LEVELS 10 -> 8: 160, 226, 320, 453, 640, 905, 1280, 1810 m) and B's indexes (`b_index.MAX_SIZE_M` 3620 -> 1810).
+Why 1810 and not 1280: the level is the tile size nearest (log scale) to the frame's footprint, 320 px x h / fx (~1.58 h with fx ~202), where h is the
+height above ground from the DEM gate. At 750 m that is ~1190 m -> 1280 m tiles; 1810 m is only picked above h ~960 m. h can exceed the reported
+altitude (ground below the take-off point) and fx comes from each frame's metadata, so 1810 m is kept as one level of margin (covers h up to ~1360 m).
+Answers: unchanged for every frame below that height: levels are chosen independently and whitened per level, so dropping the top levels changes
+nothing for the others. A frame above ~1360 m height above ground (not expected below 750 m altitude) would get 1810 m tiles instead of larger ones.
+Saves ~0.3 % of tiles (the small levels dominate). Maps preprocessed before 3.2.0 keep working (serve uses the levels that exist). If
+GEOLOC_ALT_SPLIT_M is raised above 750 m, raise MAX_SIZE_M / N_LEVELS with it.
+
 ## 3.1.0 (2026-12-06): per-frame time limit 30 s (was 25.5 s)
 
 `locate.localize_one`: the default limit is now `config.PER_IMAGE_SECONDS` = 30 s instead of 0.85 x 30 = 25.5 s (user decision). The limit decides when D

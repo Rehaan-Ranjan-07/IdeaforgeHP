@@ -8,7 +8,7 @@ to /data/preprocess/preprocess.log. Uses only the map and frozen code/models.
 Writes under <preprocess>/low_alt/ (whole-map tiling):
 
     pyramid/*.tif          shrunk copies of the map (x2 ... x64)                       mapprep/q00_pyramid.py
-    samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   mapprep/q02_tiles.py --whole-map
+    samf/tiles/L*.npz      tile bank + SAMF embeddings, 8 levels (160 m ... 1.81 km)   mapprep/q02_tiles.py --whole-map
     cfga/tiles/L*.npz      the same tiles embedded with Config A                        mapprep/q02_tiles.py --whole-map
     whiten/*.npz           PCA whitening from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
     circle/                both banks as flat whitened rows, read per frame inside the search circle   circle.py (2.5.0)
@@ -50,7 +50,7 @@ def env_for(out_dir):
     e.update({
         "SAMF_EVAL_MAP_DIR": config.MAP, "SAMF_EVAL_MODELS": os.path.join(config.MODELS, "samf"),
         "TORCH_HOME": os.path.join(config.MODELS, "torch"), "GEOLOC_CONFIGA_CKPT": os.path.join(config.MODELS, "configA", "ckpt_best.pth"),
-        "GEOLOC_TAD": "off", "GEOLOC_PYR_X2": "1", "SAMF_EVAL_N_LEVELS": "10",
+        "GEOLOC_TAD": "off", "GEOLOC_PYR_X2": "1", "SAMF_EVAL_N_LEVELS": "8",   # 3.2.0: 160 ... 1810 m (b_index.MAX_SIZE_M)
         "SAMF_EVAL_PYRAMID_DIR": os.path.join(PRE, "pyramid"), "SAMF_EVAL_OUT": out_dir,
         "GEOLOC_SAMF_BATCH": "64", "GEOLOC_CONFIGA_BATCH": "128", "GEOLOC_GPU_PREP_MAX_PX": "100000000",
         "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",

@@ -7,7 +7,7 @@ log at `/data/preprocess/preprocess.log`. It sees the MAP only: no test frame ex
 | Output | What | Step (all validated code, settings unchanged) |
 |---|---|---|
 | `pyramid/*.tif` | shrunk copies of the map, x2 (0.56 m) ... x64 | `mapprep/q00_pyramid.py` |
-| `samf/tiles/L*.npz` | the whole map cut into square tiles at 10 sizes (160 m ... 3.6 km, step 0.4 x size), each embedded with SAMF (8192-d, fp16) | `mapprep/q02_tiles.py --whole-map` |
+| `samf/tiles/L*.npz` | the whole map cut into square tiles at 8 sizes (160 m ... 1.81 km, step 0.4 x size; low_alt 3.2.0, was 10 up to 3.6 km), each embedded with SAMF (8192-d, fp16) | `mapprep/q02_tiles.py --whole-map` |
 | `cfga/tiles/L*.npz` | the same tiles embedded with Config A (2304-d, fp16) | the same, with Config A swapped in |
 | `whiten/*.npz` | PCA whitening (1024 directions) learned from those two banks, per level; a level with fewer than 3000 tiles stays unwhitened | `mapprep/learn_whiten.py` |
 | `map_manifest.json`, `preprocess.log` | what was built, sizes, seconds | `code/preprocess` |
