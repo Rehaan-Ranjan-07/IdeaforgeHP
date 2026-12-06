@@ -1,6 +1,9 @@
 """Serve adapter of the high-altitude pipeline: load() once before READY, localize_one() once per metadata row.
 
-Version 7.2.0 (2026-12-05)
+Version 7.3.0 (2026-12-06)
+7.3.0: setting `confidence` (OFF by default; HIGH_ALT_CONF=1 turns it on): the final_highalt v2 confidence of an answer,
+P(within 2 PS sigma) = clip(tile_cons, 0.02, 0.99), capped at 0.5 for a fallback candidate (runner/confidence.py,
+high_alt/CONFIDENCE.md). Off: the 7.2.0 value. Answers and refusals never change: only the number after `match`.
 7.2.0: setting coarse_precomputed, ON by default (precomputed coarse map features, loaded and SHA-256 verified in load();
 without them in the preprocess output serve logs a WARNING and computes the features on the fly);
 the per-frame log line also gives the time split of the Locator (map read, map features, coarse, fine, height sweep, tile
@@ -54,11 +57,14 @@ localize_one(image_path, meta, state)
     Everything the pipeline prints goes to stderr (stdout is redirected while load / localize_one run), so stdout
     carries only the READY / RESULT lines of code/run.
 
-Confidence = tile consensus (`tile_cons`, in [0, 1]): the share of the 3 x 3 tiles of the flattened photo that, each
-searched +-250 m on its own, land within 2 PS sigma of the answer. v7 computes it for every answered frame (it IS the
+Confidence (setting `confidence` off, the default) = tile consensus (`tile_cons`, clipped to [0, 1]): the share of the
+3 x 3 tiles of the flattened photo that, each searched +-250 m on its own, land within 2 PS sigma of the answer. v7 computes it for every answered frame (it IS the
 refusal statistic of the tile rule, so an answered frame has >= 5/9), it is a calibrated agreement fraction rather than
 a raw correlation (the fine CFOG score is in [-1, 1] and not comparable across terrain), and on the dev sets right
 answers had a median of ~0.89 and wrong ones ~0.1-0.2 (code_v7_fast README_CACHE.md). The scoring does not use it.
+With `confidence` on (7.3.0, HIGH_ALT_CONF=1): runner.confidence.of_values(tile_cons, answer_rank) = clip(tile_cons, 0.02,
+0.99), at most 0.5 when the answer came from coarse rank 2..topk (cand_fallback, on in SETTINGS); calibration audit in
+high_alt/CONFIDENCE.md.
 
 SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every other scripts/run_frame.py default):
     fast                 "all,-prefetch,cand_fallback"
@@ -95,11 +101,15 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
                                           frames >= 500 m: -0.89 s per frame, answers move by a median of 0.5 m (max 5.9 m),
                                           error vs the truth unchanged. Off for a dev run with
                                           HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": false}'.
+    confidence           False            7.3.0: the final_highalt v2 confidence (runner/confidence.py) instead of the
+                                          plain tile consensus as the RESULT confidence. OFF by default; env
+                                          HIGH_ALT_CONF=1 turns it on (0 forces it off). Never changes an answer.
     The Locator's own defaults (max_off_nadir_deg 60, refine True) are not passed, as in run_frame.py.
 
 Environment (local testing; the defaults are the container paths):
     GEOLOC_MAP_DIR (/data/map), GEOLOC_PREPROCESS_DIR (/data/preprocess), GEOLOC_MODELS_DIR (/data/models),
     GEOLOC_SCRATCH_DIR (/tmp/high_alt_prep), HIGH_ALT_WARMUP (auto|0|1), PPT_DEVICE=cpu (force CPU, v7's switch).
+    HIGH_ALT_CONF=1|0: setting `confidence` on / off (default off).
     HIGH_ALT_SETTINGS_JSON: a JSON object merged over SETTINGS, for CPU equivalence tests only (logged as a WARNING;
     never set it in the container).
 """
@@ -113,7 +123,7 @@ import sys
 import time
 import traceback
 
-__version__ = "7.2.0"
+__version__ = "7.3.0"
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")        # as run_tile.sh (only matters where two OpenMP runtimes load)
 
@@ -147,6 +157,7 @@ SETTINGS = dict(
     frame_time_limit_s=25.0,
     trace=False,
     coarse_precomputed=True,
+    confidence=False,
 )
 
 # metadata columns the pipeline reads as numbers (runner/locate.py, image_proc/photo/camera.py camera_from_meta,
@@ -183,7 +194,23 @@ def settings():
         if "height_temps_c" in over and over["height_temps_c"] is not None:
             over["height_temps_c"] = tuple(float(t) for t in over["height_temps_c"])
         s.update(over)
+    conf = os.environ.get("HIGH_ALT_CONF", "").strip()
+    if conf:                                                     # 7.3.0: the confidence switch (no answer depends on it)
+        if conf not in ("0", "1"):
+            raise ValueError(f"HIGH_ALT_CONF={conf!r}: expected 0 or 1")
+        s["confidence"] = conf == "1"
     return s
+
+
+def answer_confidence(o, on):
+    """Confidence printed after `match` for an answered row o of Locator.locate(). on (setting `confidence`, off by default):
+    runner.confidence.of_values (final_highalt v2); off: the tile consensus clipped to [0, 1] (7.2.0)."""
+    stat = o.get("tile_cons", float("nan"))
+    if on:
+        from high_alt.runner import confidence
+        rank = o.get("answer_rank", 1)
+        return confidence.of_values(stat, rank if _finite(rank) else 1)
+    return min(1.0, max(0.0, float(stat) if _finite(stat) else 0.0))
 
 
 def _to_number(v):
@@ -284,9 +311,11 @@ def load(map_dir=MAP_DIR, preprocess_dir=PREPROCESS_DIR, models_dir=MODELS_DIR, 
 
     s = settings()
     log(f"versions: {json.dumps(high_alt.versions(), sort_keys=True)} | serve {__version__}")
-    if s != SETTINGS:
-        log(f"WARNING: HIGH_ALT_SETTINGS_JSON overrides the competition settings: "
-            f"{ {k: v for k, v in s.items() if SETTINGS.get(k) != v} } (tests only)")
+    over = {k: v for k, v in s.items() if SETTINGS.get(k) != v and k != "confidence"}
+    if over:
+        log(f"WARNING: HIGH_ALT_SETTINGS_JSON overrides the competition settings: {over} (tests only)")
+    log(f"confidence: {'final_highalt v2 (clip(tile_cons, 0.02, 0.99), fallback <= 0.5)' if s['confidence'] else 'tile consensus (7.2.0)'}"
+        f"{' [HIGH_ALT_CONF=' + os.environ['HIGH_ALT_CONF'].strip() + ']' if os.environ.get('HIGH_ALT_CONF', '').strip() else ''}")
     log(f"settings: {json.dumps({k: (list(v) if isinstance(v, tuple) else v) for k, v in s.items()})}")
     log(f"folders: map {map_dir} | preprocess {preprocess_dir} | models {models_dir} | scratch {SCRATCH_DIR}")
     fast.set_flags(s["fast"])
@@ -413,8 +442,7 @@ def localize_one(image_path, meta, state):
               f"feat {_s('t_feat')} coarse {_s('t_coarse')} fine {_s('t_fine')} sweep {_s('t_height')} "
               f"tile {_s('t_tile')} [coarse {o.get('coarse_src') or '-'}]")
     if status == "ok" and _finite(o.get("lat")) and _finite(o.get("lon")):
-        conf = float(stat) if _finite(stat) else 0.0
-        conf = min(1.0, max(0.0, conf))
+        conf = answer_confidence(o, (state.get("settings") or {}).get("confidence", False))
         log(f"{name}: ok {o['lat']:.7f} {o['lon']:.7f} conf {conf:.3f} | {detail} | {timing}")
         return float(o["lat"]), float(o["lon"]), conf
     would = (f"would-be answer {o['lat_answer']:.7f} {o['lon_answer']:.7f}"

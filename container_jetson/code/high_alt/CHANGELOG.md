@@ -3,6 +3,24 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 8.1.0 (2026-12-06): final_highalt v2 confidence score, OFF by default
+
+Source: `surefinal_highalt.zip` (`final_highalt` v2, 6 Dec). Compared file by file with the `final_highalt` package reviewed below: the only
+changes are the confidence score (`ppt/search/confidence.py`, `tests/test_confidence.py`, `tools/confidence_audit.py`, `CONFIDENCE.md`, the
+`confidence` column in `scripts/run_frame.py` and a calibration section in `scripts/evaluate.py`). Search, matching, map, photo and preprocessing
+code are byte-identical to the previous package, so nothing else moves.
+
+- `runner/confidence.py`: the source module, only the two path mentions in its docstring changed. `of_values(tile_cons, answer_rank)` =
+  clip(tile_cons, 0.02, 0.99), at most 0.5 for an answer from coarse rank 2..topk (cand_fallback, on in serve's SETTINGS since the entry below); P(answer within 2 PS
+  sigma). Calibration and its limits: `high_alt/CONFIDENCE.md` (the package's CONFIDENCE.md).
+- `runner/serve.py` 7.3.0: setting `confidence`, **False by default**; `HIGH_ALT_CONF=1` turns it on (0 forces it off, anything else raises at
+  load). Off: the RESULT confidence is 7.2.0's (tile_cons clipped to [0, 1]). On: `confidence.of_values`. `load()` logs which one is used.
+  Answers and refusals never change: the number only follows `match` and the harness does not score it.
+- Not ported: `scripts/run_frame.py` / `scripts/evaluate.py` changes and `tools/confidence_audit.py` (serve replaces run_frame.py here and
+  evaluate.py was never ported; the audit imports evaluate.py). Re-run the audit from the package on new labelled runs.
+- Checks: `tests/high_alt/test_confidence.py` (the package's 7 tests, all pass; plus default off, `HIGH_ALT_CONF`, off = 7.2.0's value,
+  on = `of_values`); full `tests/high_alt` on CPU.
+
 ## Unreleased (2026-12-06): cand_fallback on in serve
 
 `runner/serve.py` SETTINGS `fast` is now `"all,-prefetch,cand_fallback"` (was `"all,-prefetch"`). When the tile vote refuses coarse rank 1,
