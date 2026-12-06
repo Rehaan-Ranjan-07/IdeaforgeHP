@@ -1,5 +1,5 @@
 """low_alt 2.3.0: serve checks the map artefacts code/preprocess wrote and never builds them; run serve stops before READY when no
-pipeline loads. CPU only, no weights."""
+pipeline loads. 2.4.0: B's tile indexes (b_index.check) are essential with B on. CPU only, no weights."""
 import json
 import os
 import subprocess
@@ -43,9 +43,16 @@ def _complete(tmp_path, b=True):
             (pre / bank / "tiles" / f"L{k:02d}.npz").write_bytes(b"")
     (pre / "whiten").mkdir()
     (pre / "ladder").mkdir()
-    if b:
+    if b:                                       # B's indexes as b_index.build leaves them (empty shards)
+        (pre / "B").mkdir()
+        (pre / "B" / "b_manifest.json").write_text(json.dumps({"map_files": [os.path.relpath(p, m) for p in maps]}))
         for i in ("idx_d1", "idx_cfga"):
-            (pre / "B" / i).mkdir(parents=True)
+            d = pre / "B" / i
+            d.mkdir()
+            (d / "manifest.json").write_text(json.dumps({"version": 2, "sizes": [160, 226]}))
+            (d / "L160.x1.npz").write_bytes(b"")
+            (d / "L226.x1.npz").write_bytes(b"")
+            np.savez(d / "whiten_d1024.npz", mu_160=np.zeros(2), W_160=np.zeros((2, 2)), mu_226=np.zeros(2), W_226=np.zeros((2, 2)))
     return str(m), str(pre)
 
 
@@ -63,6 +70,10 @@ def test_complete_artefacts_pass(tmp_path):
     ("samf/tiles", "tile bank"),
     ("cfga/tiles/L02.npz", "same levels"),
     ("whiten", "whiten"),
+    ("B/b_manifest.json", "b_manifest.json"),                   # 2.4.0: B's indexes, with B on
+    ("B/idx_cfga/manifest.json", "idx_cfga/manifest.json"),
+    ("B/idx_d1/L226.x1.npz", "shards of sizes [226]"),
+    ("B/idx_d1/whiten_d1024.npz", "whiten_d1024.npz"),
 ])
 def test_missing_essential_artefact_stops(tmp_path, remove, says):
     import shutil
@@ -86,9 +97,19 @@ def test_optional_artefacts_only_log(tmp_path):
     m, pre = _complete(tmp_path, b=False)
     shutil.rmtree(os.path.join(pre, "ladder"))
     logs = []
-    assets.require(pre, m, logs.append)                                        # no raise
-    assert sum("optional artefact missing" in x for x in logs) == 3
-    assert assets.check(pre, m, b_subdir=None)[1] == [x for x in assets.check(pre, m)[1] if "ladder" in x]   # B off: not looked for
+    assets.require(pre, m, logs.append, b_subdir=None)                         # B off: its indexes are not looked for, no raise
+    assert sum("optional artefact missing" in x for x in logs) == 1
+    with pytest.raises(RuntimeError, match="b_manifest.json"):                 # B on (the default): missing indexes stop
+        assets.require(pre, m, lambda *_: None)
+
+
+def test_b_index_for_another_map_or_without_whitening_stops(tmp_path):
+    m, pre = _complete(tmp_path)
+    np.savez(os.path.join(pre, "B", "idx_cfga", "whiten_d1024.npz"), mu_160=np.zeros(2), W_160=np.zeros((2, 2)))
+    _map(os.path.join(m, "scene_c.tif"))
+    missing, _ = assets.check(pre, m)
+    assert any("B indexes for the current map files" in x for x in missing)
+    assert any("no whitening for sizes [226]" in x for x in missing)
 
 
 def _run(src, env):

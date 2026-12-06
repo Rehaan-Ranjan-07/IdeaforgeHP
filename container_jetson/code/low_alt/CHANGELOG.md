@@ -3,6 +3,36 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 2.4.0 (2026-12-06): B's tile indexes built by code/preprocess, checked at serve
+
+Before, B's indexes (`<preprocess>/low_alt/B/idx_d1`, `idx_cfga`) came only from the source package's prebuilt `assets/<site>/B/`; `code/preprocess`
+never built them, so on a new region B was always off and D answered alone. Now `low_alt/b_index.py` runs the source package's B map
+preprocessing (6 Dec `final_low_jet` code.tar, sha256 c55aa729..., `code/run_f2.sh`) with B's own code, vendored unchanged:
+- overviews of every map (levels 2..64, average, DEFLATE, as run_f2.sh), written as external overviews of a VRT per map in `B/maps/` because
+  `/data/map` is read-only (run_f2.sh writes them into the map file); on any failure a WARNING and the map files are indexed without overviews;
+- `scripts/final_pipeline.py index --config cfg_B.json --map <maps> --whole --max-size 3620`: both retrieval models (SAMF-D1 252 px, Config A
+  224 px), tiles 160 m ... 3620 m at a 0.4 step, > 50 % no-data dropped (`pipeline/build_index.py`);
+- `scripts/final_pipeline.py whiten --config cfg_B.json`: `whiten_d1024.npz` in each index (`pipeline.locate.Index._whiten`, learned on the GPU server;
+  serve then only reads it, `/data/preprocess` being read-only there). Layout = the package's `assets/<site>/B/idx_*` (raw shards + whitening cache).
+- `B/cfg_B.json` (the config built with), `B/b_manifest.json` (map files, sizes, overviews used, seconds, bytes); `map_manifest.json` gets `b`.
+Differences from run_f2.sh, forced by the container: `--whole` instead of `--meta <frames>` (preprocessing never sees the frames: the index covers
+every map position with data, not 5 km around the frames' start points), `--max-size` always 3620 (run_f2.sh: 3620 when the site has frames above
+600 m, else 640; low_alt answers up to the router's 750 m split), the overview VRTs. B's config is one function (`b_index.pipe_config`), used both
+for the build and by `locate._start_b`, with the same values as 2.1.0.
+Vendored for the build (byte-identical, `third_party/VENDORED.md`): `SAMF-work/`, `models/dinov2-base/config.json`, `scripts/final_pipeline.py`.
+The build runs in its own interpreter as B's worker does (only `b_backend/stubs` on PYTHONPATH: no faiss / pandas in the image; `TORCH_HOME` =
+`models/low_alt/torch` for Config A's DINOv2, as D's tile banks; offline). Only built with B's back-end on (`f2.json` b.on; `GEOLOC_LOW_B=0` / legacy skip it);
+a failure stops low_alt's preprocessing (`map_manifest.json` is not written).
+
+Serve (`assets.py`): with B on, B's indexes are now **essential** (`b_index.check`): `b_manifest.json` listing exactly the current map files, and per
+index `manifest.json`, the shards of every size it lists and `whiten_d1024.npz` with every size's mean and projection. Missing -> RuntimeError
+before any model loads (pipeline_low answers no_match for every low-altitude frame), as for D's artefacts; `GEOLOC_LOW_B=0` runs D alone without them.
+Before 2.4.0 they were optional (B off, D alone). Answers with B's indexes present are 2.1.x's.
+**Not run or measured** (ported without tests by request): the build itself (time and size on a ~100 x 100 km region are unknown: the
+package's Pokaran index, 5 km around 500 frames, was ~489k D1 tiles / ~8 GB raw; a whole region holds several times that), the overview VRTs,
+B's memory on the Orin with whole-region indexes (the worker loads the raw 8192-d D1 index and whitens it at start: `pipeline.export_whitened`
+would ship a ~1/8-size whitened index instead), `tests/low_alt/test_assets.py` (updated for the new rule, not run).
+
 ## 2.3.0 (2026-12-06): serve checks the map artefacts, never builds them
 
 End-term guidelines 1.1 / 1.3: ideaForge runs `code/preprocess` on the GPU server and the containers only load its output.

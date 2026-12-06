@@ -259,7 +259,7 @@ class Localizer:
 
     def _start_b(self, pre, models, f2):
         """B's back-end worker (F'', 2.1.0), or None: off in legacy mode, no B index in <preprocess>/low_alt/B, or it failed to start
-        (the frames then get D's answer alone). B's two tile indexes come from the source package's assets (assets/<site>/B/idx_d1, idx_cfga)."""
+        (the frames then get D's answer alone). B's two tile indexes are built by code/preprocess (b_index.build, 2.4.0) and checked by assets.require."""
         bc = f2.get("b") or {}
         if not bc.get("on"):
             return None
@@ -270,13 +270,8 @@ class Localizer:
             if not (os.path.isdir(i1) and os.path.isdir(i2)):
                 _log(f"B back-end off: no tile indexes in {bdir} (idx_d1, idx_cfga)")
                 return None
-            cfg = dict(samf_ckpt=os.path.join(models, "samf_d1", "D1bestmodel.pth"), index_dir=i1, radius_m=float(self.c["radius_m"]),
-                       device="cuda", batch=64, whiten_dim=1024, whiten_sample=40000, time_budget_s=float(bc["budget_s"]), block_grid=5,
-                       derived_eps=1.0 / 3.0, log_all_crops=False, max_checks=50, pool_mult=1.0, check_margin_frac=0.4,
-                       check_rot_range=12.0, check_scale_range=0.12, check_tol_px=3.0, check_search="climb",
-                       retrieval_models=["d1", "configa"], fusion="avgraw", configa_ckpt=os.path.join(models, "configA", "ckpt_best.pth"),
-                       index_configa=i2, prep_mode="madcow", restormer_ckpt=os.path.join(models, "thermal", "restormer_thermal_merged.pth"),
-                       wallis=True, budget_after_prep=True)
+            from .b_index import pipe_config
+            cfg = pipe_config(models, i1, i2, radius_m=self.c["radius_m"], budget_s=bc["budget_s"])    # = the config the index was built with
             import tempfile
             fd, path = tempfile.mkstemp(prefix="b_cfg_", suffix=".json", dir=config.SCRATCH)
             with os.fdopen(fd, "w") as fh:

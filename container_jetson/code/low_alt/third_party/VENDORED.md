@@ -64,3 +64,10 @@ The DEM tile itself is data, not code: `data/dem/` (Copernicus GLO-30, N27 E071)
 low_alt 2.2.0 (6 Dec 2026): `main.py` and `tirpp/enhance.py` re-taken from the 6 Dec package (CLAHE after Restormer + MaDCoW, extra output
 `ortho_clahe`; `clahe` no longer imports `denoise`); see `final_prep/PATCHES.md`.
 `samf_d1/` = `kit/ours/d1/` inference files only: `samf_d1_embed.py`, `samf_dinov2/{model,parser.py}`, `dinov2-base/config.json` (training, test and dataset scripts left out).
+
+## b_backend/ (low_alt 2.1.0; index build added in 2.4.0, from the 6 Dec `final_low_jet` package, code.tar sha256 c55aa729...)
+
+`samf_cfog/` = `kit/theirs_current/code/samf_cfog/` (B's code; two docstring/comment lines differ, see CHANGELOG 2.1.0) and `worker.py`.
+2.4.0 adds, byte-identical: `samf_cfog/SAMF-work/` (the D1 model code `pipeline/embedder.py` loads, whole folder),
+`samf_cfog/models/dinov2-base/config.json`, and `samf_cfog/scripts/final_pipeline.py` (= `kit/theirs_current/scripts/final_pipeline.py`;
+from this place its `CODE` resolves to `samf_cfog/`). `low_alt/b_index.py` runs them from `code/preprocess`.

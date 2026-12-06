@@ -1,4 +1,4 @@
-"""Serve start-up check of the low-altitude map artefacts (low_alt 2.3.0).
+"""Serve start-up check of the low-altitude map artefacts (low_alt 2.3.0; B's indexes essential since 2.4.0).
 
 The containers load what the preprocessing pipeline wrote; they never build it (end-term guidelines 1.1 / 1.3: ideaForge runs
 code/preprocess on the GPU server, then the containers on its output). Localizer.load() calls require() first: all essential
@@ -10,7 +10,10 @@ Essential (all written by low_alt/preprocess.py; map_manifest.json is written la
     pyramid/<scene>_x{2..64}.tif + .done   every scene, every factor (CFOG reads them; without them a frame is far over 30 s)
     samf/tiles/L*.npz, cfga/tiles/L*.npz   both tile banks, the same number of levels
     whiten/                  the folder (a level gets a whitening file only with >= 3000 tiles, so files can legitimately be absent)
-Optional (a log line, never a stop): ladder/ (speed-up), B/idx_d1 + B/idx_cfga (B's back-end; without them D answers alone).
+    B/ (2.4.0, only with B's back-end on: f2.json b.on, GEOLOC_LOW_B=0 skips it)   b_index.check: b_manifest.json for the current map
+                             files; idx_d1/ and idx_cfga/ each with manifest.json, the shards of every size it lists, whiten_d1024.npz
+                             with every size's mean and projection (low_alt/b_index.py builds them in code/preprocess)
+Optional (a log line, never a stop): ladder/ (speed-up).
 
 Nothing heavy is imported here (see low_alt/__init__.py).
 """
@@ -28,7 +31,7 @@ def _levels(d):
 
 def check(pre, map_dir, b_subdir="B"):
     """(missing essential, missing optional): two lists of human-readable items, both empty when everything is there.
-    b_subdir None: B's back-end is off, its indexes are not looked for."""
+    b_subdir None: B's back-end is off, its indexes are not looked for; else they are essential (2.4.0, b_index.check)."""
     missing, optional = [], []
     maps = S.map_files(map_dir)
     if not maps:
@@ -64,9 +67,9 @@ def check(pre, map_dir, b_subdir="B"):
         missing.append(f"{os.path.join(pre, 'whiten')}/")
     if not os.path.isdir(os.path.join(pre, "ladder")):
         optional.append(f"{os.path.join(pre, 'ladder')}/ (CFOG reads the map pyramid instead)")
-    for i in (("idx_d1", "idx_cfga") if b_subdir else ()):
-        if not os.path.isdir(os.path.join(pre, b_subdir, i)):
-            optional.append(f"{os.path.join(pre, b_subdir, i)}/ (B's back-end off, D answers alone)")
+    if b_subdir:
+        from . import b_index
+        missing.extend(b_index.check(pre, map_dir, b_subdir))
     return missing, optional
 
 
