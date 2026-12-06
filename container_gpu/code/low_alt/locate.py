@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 
 from . import config
+from . import f2 as F2
 from . import serve_support as S
 from .rule import Rule
 
@@ -93,6 +94,8 @@ def _fit_similarity(pq, ps, q_mask, q_shape, s_shape, x3):
         return dict(info, inliers=0, reason="too few matches")
     M, inl = cv2.estimateAffinePartial2D(pq, ps, method=cv2.RANSAC, ransacReprojThreshold=x3["reproj_px"], maxIters=10000, confidence=0.999)
     info["inliers"] = int(inl.sum()) if inl is not None else 0
+    if inl is not None:                                                  # F'' (X4 input): the inlier pairs
+        info["_inl"] = (pq[inl.ravel() == 1], ps[inl.ravel() == 1])
     if M is None or info["inliers"] < x3["min_inliers"]:
         return dict(info, reason="too few inliers")
     A = M[:2, :2]
@@ -114,9 +117,20 @@ class Localizer:
 
     def load(self):
         c = self.c = json.load(open(os.path.join(CODE_DIR, "constants.json")))
+        f2 = self.f2 = F2.settings()
         models, pre = config.MODELS, config.PREPROCESS
         # read by the preprocessing / embedder modules at import
-        os.environ.update(c["prep"])
+        if f2["mode"] == "f2":                    # F'': the finalised preprocessing (its own thermal / MaDCoW / DEM steps), SAMF-D1
+            for k in ("GEOLOC_PREP_THERMAL", "GEOLOC_PREP_MADCOW", "GEOLOC_PREP_MADCOW_IMPL"):
+                os.environ.pop(k, None)
+            os.environ.update(f2["prep"])
+            os.environ["GEOLOC_PREP_FINAL"] = os.path.join(HERE, "third_party", "final_prep")
+            if f2["samf"] == "d1":
+                os.environ["GEOLOC_SAMF_IMPL"] = "d1"
+        else:
+            os.environ.pop("GEOLOC_PREP_FINAL", None)
+            os.environ.pop("GEOLOC_SAMF_IMPL", None)
+            os.environ.update(c["prep"])
         os.environ["GEOLOC_PREP_THERMAL_CKPT"] = os.path.join(models, "thermal", "restormer_thermal_merged.pth")
         os.environ["TORCH_HOME"] = os.path.join(models, "torch")
         os.environ["GEOLOC_CONFIGA_CKPT"] = os.path.join(models, "configA", "ckpt_best.pth")
@@ -146,9 +160,11 @@ class Localizer:
             raise FileNotFoundError(f"no GeoTIFF under {config.MAP}")
         self.srcs = S.open_maps(self.maps, config.MAP, os.path.join(pre, "pyramid"))
         self.crs = S.map_crs(self.maps)
+        lad, lad_mode = self._ladder(c, pre)
         self.rr = C.Reranker(self.srcs, margin=c["cfog_margin"], scale=c["cfog_scale"], device=self.device,
-                             read_workers=c["read_workers"], oversample=c["oversample"])
+                             read_workers=c["read_workers"], oversample=c["oversample"], ladder=lad, ladder_mode=lad_mode)
 
+        self._check_manifest(pre, f2)
         # tile banks (one per retrieval model, same ladder), whitened once with the transforms learned in preprocessing
         main = _load_levels(os.path.join(pre, "samf", "tiles"))
         second = _load_levels(os.path.join(pre, "cfga", "tiles"))
@@ -176,12 +192,162 @@ class Localizer:
             _log(f"bank {name!r}: {len(levels)} levels, {n_fit} whitened, rest raw")
             self.banks.append(B)
         self.matcher = matchers.load(c["x3"]["matcher"], device=self.device)
-        self.rule = Rule(os.path.join(CODE_DIR, c["rule"]))
+        self.rule = Rule(os.path.join(CODE_DIR, c["rule"])) if f2["answer"] != "x3_valid" else None
         _log(f"Localizer ready on {self.device}: {len(self.maps)} map file(s), DEM {'on' if prep_v2.DEM_ON else 'off'}, "
              f"{len(self.lv_foot)} tile levels ({self.lv_foot[0]:.0f}-{self.lv_foot[-1]:.0f} m)")
+        self._preload()
         if os.environ.get("GEOLOC_WARMUP", "1") != "0":
             self._warmup()
+        self.b = None
+        self._b_args = (pre, models, f2)
+        self._b_state = "idle" if (f2.get("b") or {}).get("on") else "off"
+        if self._b_state == "idle" and f2["b"].get("start", "lazy") == "eager":
+            self._b_boot()                                          # start-up work before READY (untimed)
         return self
+
+    @staticmethod
+    def _ladder(c, pre):
+        """(Ladder or None, mode) for the Reranker (1.2.0). Mode: env GEOLOC_LOW_LADDER, else speed.json ladder.use; off
+        unless grey / cfog. The levels are memory-mapped (np.load mmap_mode='r'): nothing is read into RAM here, a frame
+        pages in only the windows it crops (clean file pages the kernel can drop again), so the ladder's size on disk does
+        not count against the 12 GB. Missing or unreadable ladder -> a log line and the original map reads."""
+        from . import ladder as LD
+        mode = os.environ.get("GEOLOC_LOW_LADDER", LD.settings()["use"]).strip().lower()
+        if mode not in ("grey", "cfog"):
+            return None, "off"
+        try:
+            return LD.Ladder.load(os.path.join(pre, LD.SUBDIR), log=_log), mode
+        except Exception as e:  # noqa: BLE001  (optional speed-up: fall back to the original reads)
+            _log(f"map ladder not usable ({type(e).__name__}: {e}); CFOG windows are read from the map")
+            return None, "off"
+
+    def _preload(self):
+        """Load before READY what the first frame used to load lazily (1.2.0; same objects, so the same answers): the DEM
+        tiles (prep_v2._demblock reads them fully), the vendored nadir / MaDCoW modules, and each CFOG reader thread's own
+        handles on the map scenes (cfog._thread_srcs). Start-up is untimed; the first frame was not."""
+        t0 = time.perf_counter()
+        done = []
+        steps = [("final prep", self.prep._final)] if getattr(self.prep, "FINAL", "") else [
+            ("dem", lambda: self.prep._demblock() if self.prep.DEM_ON else None), ("nadir", self.prep._nadir),
+            ("tirpp", self.prep._tirpp)]
+        for name, fn in steps:
+            try:
+                fn()
+                done.append(name)
+            except Exception as e:  # noqa: BLE001  (the first frame will retry and report it)
+                _log(f"preload {name} skipped: {type(e).__name__}: {e}")
+        pool = self.rr._pool
+        if pool is not None:
+            import threading
+            n = self.rr.read_workers
+            gate = threading.Barrier(n, timeout=60)
+
+            def opener():                    # one job per thread: the barrier keeps a thread from taking two
+                self.C._thread_srcs(self.srcs)
+                gate.wait()
+            try:
+                for f in [pool.submit(opener) for _ in range(n)]:
+                    f.result(timeout=120)
+                done.append(f"{n} reader threads")
+            except Exception as e:  # noqa: BLE001
+                _log(f"preload reader threads skipped: {type(e).__name__}: {e}")
+        _log(f"preloaded {', '.join(done) or 'nothing'} in {time.perf_counter() - t0:.1f} s")
+
+    def _start_b(self, pre, models, f2):
+        """B's back-end worker (F'', 2.1.0), or None: off in legacy mode, no B index in <preprocess>/low_alt/B, or it failed to start
+        (the frames then get D's answer alone). B's two tile indexes come from the Drive assets (assets/<site>/B/idx_d1, idx_cfga)."""
+        bc = f2.get("b") or {}
+        if not bc.get("on"):
+            return None
+        try:
+            from .b_client import BClient
+            bdir = os.path.join(pre, bc["index_subdir"])
+            i1, i2 = os.path.join(bdir, "idx_d1"), os.path.join(bdir, "idx_cfga")
+            if not (os.path.isdir(i1) and os.path.isdir(i2)):
+                _log(f"B back-end off: no tile indexes in {bdir} (idx_d1, idx_cfga)")
+                return None
+            cfg = dict(samf_ckpt=os.path.join(models, "samf_d1", "D1bestmodel.pth"), index_dir=i1, radius_m=float(self.c["radius_m"]),
+                       device="cuda", batch=64, whiten_dim=1024, whiten_sample=40000, time_budget_s=float(bc["budget_s"]), block_grid=5,
+                       derived_eps=1.0 / 3.0, log_all_crops=False, max_checks=50, pool_mult=1.0, check_margin_frac=0.4,
+                       check_rot_range=12.0, check_scale_range=0.12, check_tol_px=3.0, check_search="climb",
+                       retrieval_models=["d1", "configa"], fusion="avgraw", configa_ckpt=os.path.join(models, "configA", "ckpt_best.pth"),
+                       index_configa=i2, prep_mode="madcow", restormer_ckpt=os.path.join(models, "thermal", "restormer_thermal_merged.pth"),
+                       wallis=True, budget_after_prep=True)
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix="b_cfg_", suffix=".json", dir=config.SCRATCH)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(cfg, fh)
+            t0 = time.perf_counter()
+            b = BClient(path, sorted(self.maps))
+            _log(f"B back-end ready in {time.perf_counter() - t0:.0f} s (overlap {'on' if bc['overlap'] else 'off'})")
+            return b
+        except Exception as e:  # noqa: BLE001
+            _log(f"B back-end off ({type(e).__name__}: {e}); D answers alone")
+            return None
+
+    def _b_boot(self):
+        """Start B's worker (blocks until it is ready or has failed). eager: from load(); lazy: from a background thread."""
+        self._b_state = "starting"
+        b = self._start_b(*self._b_args)
+        self.b = b
+        self._b_state = "ready" if b is not None else "off"
+
+    def _b_client(self):
+        """B's client if it is ready, else None (never blocks). Lazy start (2.1.1, `b.start` in f2.json / GEOLOC_B_START): the worker
+        is started in the background by the first LOW-altitude frame, so a run of high-altitude frames never loads it (its two tile
+        indexes and CUDA context cost memory the high-altitude pipeline needs). Until it is ready, frames are answered by D alone."""
+        b = getattr(self, "b", None)
+        if b is not None:
+            return None if b.dead else b
+        if getattr(self, "_b_state", "off") == "idle":
+            import threading
+            self._b_state = "starting"
+            _log("B back-end: starting in the background (first low-altitude frame); frames use D alone until it is ready")
+            threading.Thread(target=self._b_boot, name="b_boot", daemon=True).start()
+        return None
+
+    def _b_request(self, m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn):
+        return dict(alt=float(m["alt"]), cam_fx=float(m["cam_fx"]), grey_match=(np.clip(grey_m, 0, 1) * 255 + 0.5).astype("uint8"),
+                    mask=np.asarray(mask, bool), gsd_m=float(bg), offset_e_m=float(off_e), offset_n_m=float(off_n),
+                    footprint_m=float(foot), search_e=float(Pe), search_n=float(Pn),
+                    q={"d1": np.stack([self.banks[0]["qemb"], self.banks[0]["qinv"]]).astype(np.float32),
+                       "configa": np.stack([self.banks[1]["qemb"], self.banks[1]["qinv"]]).astype(np.float32)})
+
+    def _b_collect(self, req, sent, t_start, limit, trace):
+        """B's reply for this frame (submitted early when overlapped, else now with what is left of the time), or None."""
+        b = getattr(self, "b", None)
+        if b is None or b.dead or req is None:
+            return None
+        bc = self.f2["b"]
+        ts = time.perf_counter()
+        if not sent:
+            left = limit - (ts - t_start)
+            budget = min(float(bc["budget_s"]), left - 4.0 - float(bc["safety_s"]))      # ~4 s for B's shortlist + CFOG order
+            if budget < float(bc["min_budget_s"]):
+                trace["b_skipped"] = f"{left:.1f} s left"
+                return None
+            req["budget_s"] = budget
+            if not b.submit(req):
+                return None
+        rep = b.collect(limit - (time.perf_counter() - t_start))
+        trace.setdefault("seconds", {})["b_wait"] = time.perf_counter() - ts
+        if rep is None:
+            trace["b_skipped"] = "no reply in time"
+        else:
+            trace["b"] = {k: v for k, v in rep.items() if k != "trace"}
+        return rep
+
+    @staticmethod
+    def _check_manifest(pre, f2):
+        """The tile banks must come from the SAMF this process loads (2.0.0: D1 or the paper's; a 1.x manifest means the paper's)."""
+        path = os.path.join(pre, "map_manifest.json")
+        if not os.path.exists(path):
+            return
+        built = (json.load(open(path)).get("retrieval") or {}).get("samf", "paper")
+        want = "d1" if f2["samf"] == "d1" else "paper"
+        if built != want:
+            raise RuntimeError(f"tile banks in {pre} were built with the {built} SAMF but this run loads the {want} one "
+                               f"(GEOLOC_LOW_MODE={f2['mode']}): run code/preprocess again, or set GEOLOC_LOW_MODE to match")
 
     def _warmup(self):
         """Run every network once on dummy data of production shapes so the first frame skips CUDA/cuDNN/cuFFT init and pool growth."""
@@ -225,7 +391,7 @@ class Localizer:
             s[i:i + chunk] = si
         return s
 
-    def _search(self, B, k, q, qi, ce, cn, k_out):
+    def _search(self, B, k, q, qi, ce, cn, k_out, reach=False):
         """Top k_out NMS-distinct tiles of level k with centre in the search circle around (ce, cn); both polarities."""
         xy = B["xy"][k]
         cand = np.where(np.hypot(xy[:, 0] - ce, xy[:, 1] - cn) <= self.c["radius_m"] + self.lv_foot[k] / 2)[0]
@@ -238,7 +404,10 @@ class Localizer:
             qi = _project(qi, mu, W) if qi is not None else None
         s = self._scored(B["emb"][k], cand, q, qi)
         srt = np.argsort(-s)
-        keep = srt[S.nms(xy[cand[srt]], self.c["nms_frac"] * self.lv_foot[k], k=k_out)]
+        if reach:                                    # F'': suppress only inside a kept tile's CFOG reach
+            keep = srt[F2.nms_reach(xy[cand[srt]], self.c["cfog_margin"] * self.lv_foot[k], k_out)]
+        else:
+            keep = srt[S.nms(xy[cand[srt]], self.c["nms_frac"] * self.lv_foot[k], k=k_out)]
         return [dict(centre_e=float(xy[cand[j], 0]), centre_n=float(xy[cand[j], 1]), score=float(s[j]),
                      tile_side=float(self.lv_foot[k]), level=k) for j in keep], len(cand)
 
@@ -253,8 +422,12 @@ class Localizer:
 
         # preprocessing (q01b_queries_direct.main)
         ts = time.perf_counter()
-        gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
-        tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
+        if self.prep.FINAL:                                                 # F'': finalised chain, its own DEM gate (anchor = centre)
+            tile, valid, geo, tile_m = self.prep.nadir_crop_final(image_path, m, centre)
+            dem = dict(dem_w=geo["dem_w"], dem_dz=geo["dem_dz"], dem_h=geo["dem_h"], branch=geo["prep_branch"])
+        else:
+            gmeta, dem = self.prep.dem_meta(m, centre) if self.prep.DEM_ON else (m, {})
+            tile, valid, geo, tile_m = self.prep.nadir_crop_v2(image_path, gmeta)
         rot, rm = S.north_up(tile.astype(np.float32), valid, geo["bearing"])
         q, qm, info = U.to_samf_px(rot, rm, self.tad)
         assert info["tad_down"] == 0 and info["tad_up"] == 0 and info["pre_pool_px"] == 320, info
@@ -284,6 +457,13 @@ class Localizer:
         T = float(self.lv_foot[k])
         pe, pn = S.to_utm(centre[0], centre[1], self.crs)
         Pe, Pn = pe + off_e, pn + off_n                                     # search circle centre on the tile grid
+        b_req = b_sent = None
+        b_cli = self._b_client()
+        if b_cli is not None:
+            b_req = self._b_request(m, grey_m, mask, bg, off_e, off_n, foot, Pe, Pn)
+            if self.f2["b"]["overlap"]:                                     # B works while D votes, reranks and matches
+                b_req["budget_s"] = float(self.f2["b"]["budget_s"])
+                b_sent = b_cli.submit(b_req)
         grey_cfog = S.flatfield(grey_m, mask, c["flatfield"]) if c["flatfield"] > 0 else grey_m
         Hm, Wm = grey.shape[0] * bg, grey.shape[1] * bg
         K_SQ, K_VOTE = c["k_sq"], c["k_vote"]
@@ -291,7 +471,10 @@ class Localizer:
         deadline = (time.perf_counter() + c["cfog_deadline_s"]) if c.get("cfog_deadline_s", 0) > 0 else None
 
         ts = time.perf_counter()
-        found = [self._search(B, k, B["qemb"], B["qinv"], Pe, Pn, max(K_SQ, K_VOTE)) for B in self.banks]
+        nr = self.f2["nms_reach"]
+        reach = bool(nr["on"]) and float(m["alt"]) < nr["max_alt_m"]       # original altitude, as q04 (Q["alt"])
+        trace["nms_reach"] = reach
+        found = [self._search(B, k, B["qemb"], B["qinv"], Pe, Pn, max(K_SQ, K_VOTE), reach) for B in self.banks]
         sqs = [f[0] for f in found]
         sq, n_cand = found[0]
         trace["seconds"]["search"] = time.perf_counter() - ts
@@ -322,7 +505,7 @@ class Localizer:
                     else:
                         e = S.unit(B["model"].queries(crops))
                         ei = S.unit(B["model"].queries(crops_inv))
-                    lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE)[0]
+                    lists = [sqs[b][:K_VOTE]] + [self._search(B, k2, e[j], ei[j], Pe + offs[j][0], Pn + offs[j][1], K_VOTE, reach)[0]
                                                  for j in range(len(crops))]
                     vts[b] = multicrop.vote(lists, [(0.0, 0.0)] + offs, T, T2, k_out=K_SQ)
         vt = vts[0]
@@ -357,9 +540,10 @@ class Localizer:
             back = {d["cid"]: d for d in self.rr([cands[d["cid"]] for d in top[:c["refine_top"]]], sq_q, w_desc=c["w_desc"], deadline=deadline)}
             refined = [back.get(d["cid"], d) for d in top[:c["refine_top"]]]
         trace["seconds"]["refine"] = time.perf_counter() - ts
+        trace["cfog_stats"] = dict(self.rr.stats)                           # 1.2.0: t_read / t_gpu / windows / source (cfog + refine)
         if not refined:
             trace["reason"] = "no candidates"
-            return None
+            return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
         w = refined[0]
         x1 = dict(peak=float(top[0].get("peak", np.nan)), psr=float(top[0].get("psr", np.nan)), shift_m=float(w.get("shift_m", 0.0)),
                   margin=float(top[0].get("peak", np.nan) - (top[1]["peak"] if len(top) > 1 else -1.0)),
@@ -373,7 +557,7 @@ class Localizer:
         trace.update(x1=x1, stage1=s1)
         if time.perf_counter() - t_start > limit:                           # out of time before the matcher: decline rather than answer late
             trace["reason"] = "time budget before X3"
-            return None
+            return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
 
         # X3 (x3_rerank loop body) on the frame CFOG saw, as 8-bit
         ts = time.perf_counter()
@@ -390,6 +574,7 @@ class Localizer:
         sw, sh = round(qx.shape[1] * x3c["crop_scale"]), round(qx.shape[0] * x3c["crop_scale"])
         valid_fits, reasons = [], []
         x3_list = s1[:x3c["n_cands"]]
+        es = int(self.f2["x3_early_stop_inliers"] or 0)
         box = lambda cd: (cd["centre_e"] - sw * g / 2, cd["centre_n"] - sh * g / 2, cd["centre_e"] + sw * g / 2, cd["centre_n"] + sh * g / 2)  # noqa: E731
         pool = self.rr._pool if _opt("X3") else None
         futs = None
@@ -401,7 +586,7 @@ class Localizer:
                     for f_ in futs:
                         f_.cancel()
                 trace["reason"] = "time budget inside X3"
-                return None
+                return self._decide(m, False, None, 0.0, None, None, b_req, b_sent, t_start, limit, trace, None)
             ce, cn = cd["centre_e"], cd["centre_n"]
             if futs is not None:
                 grey_s, _cov = futs[kk].result()
@@ -414,7 +599,13 @@ class Localizer:
             fit = _fit_similarity(pq, ps, mx, qx.shape, s.shape, x3c)
             if "centre_px" in fit:
                 we, wn = _to_world(fit["centre_px"][0], fit["centre_px"][1], ce, cn, g, sw, sh)
-                valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n))
+                valid_fits.append(dict(rank=kk, inliers=fit["inliers"], matches=fit["matches"], e=we - off_e, n=wn - off_n,
+                                       _inl=fit["_inl"], _crop=(ce, cn, sw, sh)))
+                if es and fit["inliers"] >= es:                             # F'': first valid fit with enough inliers ends X3
+                    if futs is not None:
+                        for f_ in futs[kk + 1:]:
+                            f_.cancel()
+                    break
             else:
                 reasons.append(fit["reason"])
         valid_fits.sort(key=lambda d: -d["inliers"])
@@ -432,7 +623,24 @@ class Localizer:
         trace["seconds"]["x3"] = time.perf_counter() - ts
         trace.update(x3=x3, drone_en=(drone_e, drone_n), x3_reasons=reasons)
 
-        # frozen answer rule, then WGS84
+        # answer rule, then WGS84
+        if self.f2["answer"] == "x3_valid":
+            # F'': D answers iff X3 found a valid geometric fit; its position is X4's when the BIC test accepts it, else X3's;
+            # then E0 with B's back-end (no B reply = D alone)
+            ok_d, p = bool(x3["x3_valid"]), float(x3["x3_inlier_ratio"])
+            if ok_d and self.f2["x4"]["on"]:
+                ts = time.perf_counter()
+                win = valid_fits[0]
+                try:
+                    e4, n4, x4 = F2.x4_bic(win["_inl"][0], win["_inl"][1], g, qx.shape[1], qx.shape[0], win["_crop"], (off_e, off_n),
+                                           m["alt"], (drone_e, drone_n), self.f2["x4"])
+                except Exception as e:  # noqa: BLE001  (an X4 failure keeps X3's position, never loses the answer)
+                    _log(f"X4 failed ({type(e).__name__}: {e}); X3 position kept")
+                    e4, n4, x4 = drone_e, drone_n, dict(x4_accepted=0, x4_error=f"{type(e).__name__}: {e}")
+                drone_e, drone_n = e4, n4
+                trace["x4"] = x4
+                trace["seconds"]["x4"] = time.perf_counter() - ts
+            return self._decide(m, ok_d, (drone_e, drone_n), p, x3, None, b_req, b_sent, t_start, limit, trace, image_path)
         sig = Rule.signals(x1, x3, S.texture(image_path))
         ok, p = self.rule.answer(sig)
         trace.update(signals=sig, prob=p, answered=bool(ok))
@@ -440,4 +648,21 @@ class Localizer:
         if not ok:
             return None
         lat, lon = S.to_wgs84(drone_e, drone_n, self.crs)
+        return Fix(lat, lon, p)
+
+    def _decide(self, m, ok_d, d_en, p, x3, _unused, b_req, b_sent, t_start, limit, trace, image_path):
+        """F'' E0: D's answer (X3 valid fit; X4 position) combined with B's back-end reply; sigma = the scoring tolerance."""
+        rep = self._b_collect(b_req, b_sent, t_start, limit, trace)
+        sigma = math.hypot(8.0, 3.0 * max(float(m["alt"]), 100.0) / float(m["cam_fx"]))
+        src, en = F2.e0(ok_d, d_en, rep, sigma)
+        ok = en is not None
+        trace.update(e0=src, prob=p, answered=ok, sigma_m=sigma)
+        if not ok:
+            trace.setdefault("reason", f"e0 {src}")
+        trace["seconds"]["total"] = time.perf_counter() - t_start
+        if not ok:
+            return None
+        if src in ("B", "B+D") and rep is not None and src == "B":
+            p = 0.5
+        lat, lon = S.to_wgs84(en[0], en[1], self.crs)
         return Fix(lat, lon, p)

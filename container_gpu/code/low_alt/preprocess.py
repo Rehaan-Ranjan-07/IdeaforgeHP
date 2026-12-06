@@ -11,6 +11,7 @@ Writes under <preprocess>/low_alt/ (whole-map tiling):
     samf/tiles/L*.npz      tile bank + SAMF embeddings, 10 levels (160 m ... 3.6 km)   mapprep/q02_tiles.py --whole-map
     cfga/tiles/L*.npz      the same tiles embedded with Config A                        mapprep/q02_tiles.py --whole-map
     whiten/*.npz           PCA whitening from the two banks (levels with >= 3000 tiles)   mapprep/learn_whiten.py
+    ladder/                the CFOG rerank's map ladder: grey levels (+ precomputed CFOG levels)   ladder.py (1.2.0)
     map_manifest.json      what was built, sizes, seconds, versions
 
 Deterministic (fixed seeds, sorted scan, no network). A re-run resumes: finished pyramid copies and tile
@@ -31,6 +32,16 @@ MAPPREP = os.path.join(HERE, "mapprep")
 TILE_FLAGS = ["--whole-map", "--gpu-prep", "on", "--read-workers", "6", "--batch", "128", "--prefetch-gb", "3"]
 
 
+def _constants():
+    with open(os.path.join(HERE, "constants.json")) as fh:
+        return json.load(fh)
+
+
+def _speed():
+    from .ladder import speed
+    return speed()
+
+
 def env_for(out_dir):
     e = {k: v for k, v in os.environ.items() if not k.startswith(("GEOLOC_", "SAMF_", "NETVLAD_"))}
     e.update({
@@ -39,10 +50,18 @@ def env_for(out_dir):
         "GEOLOC_TAD": "off", "GEOLOC_PYR_X2": "1", "SAMF_EVAL_N_LEVELS": "10",
         "SAMF_EVAL_PYRAMID_DIR": os.path.join(PRE, "pyramid"), "SAMF_EVAL_OUT": out_dir,
         "GEOLOC_SAMF_BATCH": "64", "GEOLOC_CONFIGA_BATCH": "128", "GEOLOC_GPU_PREP_MAX_PX": "100000000",
-        "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+        "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+        "GEOLOC_PYR_COMPRESS": str(_speed().get("pyramid_compress", "deflate"))})
     # Folder overrides survive the GEOLOC_* strip (resolved) so children's low_alt.config names the same folders; other GEOLOC_* switches stay stripped.
     e.update({"GEOLOC_MAP_DIR": config.MAP, "GEOLOC_MODELS_DIR": config.MODELS_ROOT, "GEOLOC_PREPROCESS_DIR": config.PREPROCESS_ROOT})
+    if _samf_impl() == "d1":                      # 2.0.0: the tile banks and whitening are built with the SAMF serve will load
+        e["GEOLOC_SAMF_IMPL"] = "d1"
     return e
+
+
+def _samf_impl():
+    from .f2 import settings
+    return "d1" if settings()["samf"] == "d1" else "paper"
 
 
 def step(label, cmd, out_dir, log, log_path):
@@ -79,11 +98,37 @@ def run(log, log_path):
     secs["whiten"] = step("whitening", [py, "learn_whiten.py", "--tiles", "samf", os.path.join(PRE, "samf", "tiles"),
                                         "--tiles", "cfga", os.path.join(PRE, "cfga", "tiles"), "--out", os.path.join(PRE, "whiten")],
                           os.path.join(PRE, "whiten"), log, log_path)
-    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten")}
+    ladder_info = _ladder(maps, log, secs)
+    sizes = {d: folder_bytes(os.path.join(PRE, d)) for d in ("pyramid", "samf", "cfga", "whiten", "ladder")}
     man = dict(finished=time.strftime("%Y-%m-%d %H:%M:%S"), map_files=[os.path.relpath(m, config.MAP) for m in maps],
                seconds=secs, bytes=sizes, total_bytes=sum(sizes.values()), levels=len(os.listdir(os.path.join(PRE, "samf", "tiles"))),
-               versions=versions())
+               ladder=ladder_info, retrieval=dict(samf=_samf_impl()), versions=versions())
     with open(os.path.join(PRE, "map_manifest.json"), "w") as fh:
         json.dump(man, fh, indent=1)
     log(f"low_alt preprocess done: {man['total_bytes'] / 2**30:.2f} GB, {sum(secs.values()) / 60:.1f} min")
     return man
+
+
+def _ladder(maps, log, secs):
+    """Build <preprocess>/low_alt/ladder/ (ladder.build) from the map and its pyramid. Not fatal: on any failure the ladder
+    is left without a manifest (serve ignores it) and the run goes on. Returns a summary for map_manifest.json, or None."""
+    t0 = time.time()
+    from . import ladder as LD
+    out = None
+    try:
+        c = _constants()
+        if not LD.settings(c)["build"]:
+            log("[low_alt ladder] not built (speed.json ladder.build is empty)")
+            return None
+        srcs = S.open_maps(maps, config.MAP, os.path.join(PRE, "pyramid"))
+        man = LD.build(srcs, os.path.join(PRE, LD.SUBDIR), log, c)
+        out = dict(levels=len(man["levels"]), bytes=man["total_bytes"], cfog_levels=sum(1 for m in man["levels"].values()
+                                                                                        if "cfog" in m))
+    except Exception as e:  # noqa: BLE001
+        import shutil
+        import traceback
+        shutil.rmtree(os.path.join(PRE, LD.SUBDIR), ignore_errors=True)        # no half-built levels left on disk
+        log(f"[low_alt ladder] WARNING: failed ({type(e).__name__}: {e}); serve reads the map as before\n"
+            f"{traceback.format_exc()}")
+    secs["ladder"] = time.time() - t0
+    return out

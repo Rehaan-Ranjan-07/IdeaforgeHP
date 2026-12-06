@@ -21,9 +21,12 @@ def _gauss1d(sigma):
 
 
 def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma_space: float = 2.5,
-               as_tensor: bool = False):
+               as_tensor: bool = False, lohi=None, fill=None):
     """Same features as ppt.matching.dense.cfog, computed with torch (GPU if available). Returns numpy (H, W, C), or a
-    torch tensor (H, W, C) left on the device when as_tensor=True (saves a big copy for whole-area searches)."""
+    torch tensor (H, W, C) left on the device when as_tensor=True (saves a big copy for whole-area searches).
+    lohi / fill (7.2.0, used by map_prep.coarse_feat): a fixed contrast stretch (lo, hi) and a fixed value for the masked
+    pixels, instead of this image's own 1 / 99 % limits and median, so features built tile by tile over the whole map do
+    not change from tile to tile. None (the default) = the original behaviour, unchanged."""
     import torch
     import torch.nn.functional as F
     from high_alt.common.device import device
@@ -31,8 +34,10 @@ def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma
     a = img.astype(np.float32)
     if a.ndim == 3:
         a = a.mean(-1)
-    gq = bool(_fast.ON.get("gpu_quantile")) and dev == "cuda" and a.size > 0
-    if gq:      # FAST gpu_quantile: the 1 / 99 % limits on the GPU (same subsampling as below, linear interpolation like numpy)
+    gq = bool(_fast.ON.get("gpu_quantile")) and dev == "cuda" and a.size > 0 and lohi is None
+    if lohi is not None:
+        lo, hi = float(lohi[0]), float(lohi[1])
+    elif gq:      # FAST gpu_quantile: the 1 / 99 % limits on the GPU (same subsampling as below, linear interpolation like numpy)
         ta = torch.from_numpy(a).to(dev)
         tm = torch.from_numpy(np.ascontiguousarray(mask, bool)).to(dev) if mask is not None and mask.any() else None
         tv = ta[tm] if tm is not None else ta.reshape(-1)
@@ -53,7 +58,9 @@ def cfog_torch(img, mask=None, n_orient: int = 9, sigma_grad: float = 1.0, sigma
     if mask is not None:
         mt = torch.from_numpy(np.ascontiguousarray(mask, bool)).to(dev)
         med = 0.0
-        if mask.any():
+        if fill is not None:
+            med = float(fill)
+        elif mask.any():
             vals = t[mt]
             n = int(vals.numel())
             if n % 2:
@@ -616,7 +623,7 @@ def h_scaled(base_m, h, h_from=H_SCALE_FROM, fx=FX_REF):
 
 def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations=AREA_COARSE_ROTATIONS, topk=4,
                   max_off_nadir_deg=60.0, height_fn=None, max_bands=4, min_height_m=20.0, smooth_frac=0.5,
-                  band_px=4.0, pool=1, pool_sigma=3.0, temp_up=0.0, temp_shift=0.0):
+                  band_px=4.0, pool=1, pool_sigma=3.0, temp_up=0.0, temp_shift=0.0, coarse_feat=None):
     """Slide the (shrunk) flattened frame over the whole search square. Returns (candidates, info):
     candidates = list of dict(ne=(n, e), score, rot[, band_h]) in coarse-score order (map frame metres), at most topk.
     height_fn(ne (N, 2) map-frame metres) -> flying height above the ground there (N,), from the DEM. If given (and
@@ -624,7 +631,10 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
     scoring only where it fits; places where the drone would be below ground are skipped). Without a DEM: one scale
     (the metadata altitude) on the GPU, or the CPU fallback.
     pool=K > 1 (with a DEM): pooled fingerprint (see pooled_map_features); K is capped so the fine pixel is never finer
-    than the photo's own pixel (active for low frames only)."""
+    than the photo's own pixel (active for low frames only).
+    coarse_feat (high_alt 7.2.0, opt-in): map_prep.coarse_feat.Bound of this frame. When given and a ladder level fits,
+    the coarse pixel is rounded up to that level and the map features are cropped from the precomputed level instead of
+    being read + computed (info["coarse_src"] = "precomputed"); otherwise the original path ("on_the_fly")."""
     try:
         from high_alt.common.device import device
         on_gpu = device() == "cuda"
@@ -633,20 +643,28 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
     if height_fn is not None and on_gpu:
         return _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
                                     height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma,
-                                    temp_up, temp_shift)
+                                    temp_up, temp_shift, coarse_feat=coarse_feat)
     gsd0 = frame.h / frame.cam.fx
     q, qm, uav = flatten(frame, gsd0, max_off_nadir_deg)
     fp_m = max(qm.shape) * gsd0                                   # rough footprint size
     g_c = max(gsd0, (2 * radius_m + fp_m) / max_px)
+    g_pre = coarse_feat.snap(g_c) if coarse_feat is not None else None
+    if g_pre is not None:
+        g_c = g_pre
     qc, mc, uc = shrink(q, qm, uav, gsd0 / g_c)
     t0 = time.perf_counter()
     win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
-    ref, rv = ref_sampler(win)
-    t_map = time.perf_counter() - t0
-    R = cfog_torch(ref, rv, as_tensor=True) if on_gpu else features(ref, rv)
-    del ref
+    if g_pre is not None:
+        R, rv = coarse_feat.window(win, as_tensor=on_gpu)
+        t_map = time.perf_counter() - t0
+    else:
+        ref, rv = ref_sampler(win)
+        t_map = time.perf_counter() - t0
+        R = cfog_torch(ref, rv, as_tensor=True) if on_gpu else features(ref, rv)
+        del ref
     t_feat = time.perf_counter() - t0 - t_map
-    info = dict(coarse_gsd=g_c, frame_px=mc.shape, window_px=rv.shape, footprint_m=fp_m, t_map=t_map, t_feat=t_feat)
+    info = dict(coarse_gsd=g_c, frame_px=mc.shape, window_px=rv.shape, footprint_m=fp_m, t_map=t_map, t_feat=t_feat,
+                coarse_src="precomputed" if g_pre is not None else "on_the_fly")
     nms_px = max(3, int(round(max(150.0, fp_m / 3) / g_c)))
     if on_gpu:  # no DEM: one photo scale, everything on the GPU, only the peaks come back
         tmpl = []
@@ -689,59 +707,78 @@ def coarse_search(frame, ref_sampler, start_ne, radius_m, max_px=5000, rotations
 
 def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotations, topk, max_off_nadir_deg,
                          height_fn, max_bands, min_height_m, smooth_frac, band_px, pool, pool_sigma,
-                         temp_up=0.0, temp_shift=0.0):
+                         temp_up=0.0, temp_shift=0.0, coarse_feat=None):
     """GPU coarse search with the frame scale following the ground height (see coarse_search).
     smooth_frac > 0: the height used for the frame SCALE is averaged over a box of smooth_frac x footprint size
     (the photo's scale follows the mean surface it sees); the below-ground check always uses the raw heights.
     Opt-in barometric allowance (both default 0 = the old behaviour, bit-identical): temp_up = log f(T) widens the
     allowed band range upward (--coarse-temp-max); temp_shift = log f(T) re-centres the bands around h x f(T)
-    (--coarse-centre-temp)."""
+    (--coarse-centre-temp).
+    coarse_feat (7.2.0, opt-in): see coarse_search. Used only when the plain (K = 1) fingerprint is chosen; frames that
+    use the pooled fingerprint (K > 1) keep exactly the original path."""
     import torch
     fx = frame.cam.fx
     gsd0 = frame.h / fx
     q, qm, uav = flatten(frame, gsd0, max_off_nadir_deg)      # one flattening; each band only rescales it
     fp_m = max(qm.shape) * gsd0
-    g_c = max(gsd0, (2 * radius_m + fp_m) / max_px)
     t0 = time.perf_counter()
-    win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
-    step = max(1, int(round(30.0 / g_c)))                    # ~ the DEM grid (30 m)
-    hg, xs, ys = height_grid(height_fn, win, step)
-    X, Y = np.meshgrid(xs, ys)
-    d = win.px_to_ne(np.column_stack([X.ravel(), Y.ravel()])) - np.asarray(start_ne, float)
-    # the search area is the square start +- radius_m in north and east (the map window is that square + the
-    # footprint), so the height bands cover its corners too
-    inside = (np.max(np.abs(d), axis=1) <= radius_m).reshape(hg.shape)
-    ok = np.isfinite(hg) & (hg >= min_height_m)
-    if smooth_frac > 0:
-        k = max(1, int(round(smooth_frac * fp_m / (step * g_c))))
-        if k > 1:  # average only over places the drone can be above (a nearby hill must not drag heights below 0)
-            v = np.where(ok, hg, 0.0).astype(np.float32)
-            wv = ok.astype(np.float32)
-            hs_ = cv2.blur(v, (k, k)) / np.maximum(cv2.blur(wv, (k, k)), 1e-6)
-            hg = np.where(ok, hs_, hg)
-    iy = np.minimum(((np.arange(win.height) + step / 2) // step).astype(int), len(ys) - 1)
-    ix = np.minimum(((np.arange(win.width) + step / 2) // step).astype(int), len(xs) - 1)
-    # SCALE-AWARE bands: every place may use any band within its plausible height range h*(1 +- unc) (altitude reading
-    # error), bands spaced so the photo edge moves <= ~band_px/2 coarse px between them
-    tpl_px = fp_m / g_c
-    tol = float(np.clip(band_px / tpl_px, 0.01, 0.05))
-    hv = hg[ok & inside]
-    h_ref = float(np.median(hv)) if hv.size else frame.h
-    unc = float(np.clip(2.5 / h_ref + 0.012, 0.02, 0.06))    # ~+-3.5% at 100 m, +-2% above ~300 m
-    bi = {}
-    if temp_shift:       # symmetric shift: bands around h x f(T), the usual +-(unc + tol)
-        bands = scale_bands(hv * np.exp(temp_shift), tol, unc, max_bands, h_ref * np.exp(temp_shift), 0.0, bi)
-    else:
-        bands = scale_bands(hv, tol, unc, max_bands, h_ref, temp_up, bi)
-    lh = np.log(np.maximum(np.where(np.isfinite(hg), hg, 1e-3), 1e-3))
-    bits = np.zeros(hg.shape, np.int32)
-    for b, hb in enumerate(bands):
-        bits |= (band_fit(lh, hb, unc, tol, temp_up, temp_shift) << b).astype(np.int32)
-    bits[~ok] = 0
-    band_bits = bits[iy][:, ix]
-    # pooled fingerprint: fine pixel g_c/K must not be finer than the photo's pixel at the highest band
-    K = max(1, min(int(pool), int(np.floor(g_c * fx / max(float(np.max(bands)), 1e-3) + 1e-6)))) if pool > 1 else 1
-    if K > 1:
+
+    def plan(g_c):
+        """Window, height bands and pooling factor of the coarse pass at pixel size g_c (the original code, unchanged)."""
+        win = reference_window(frame, start_ne, g_c, radius_m, max_off_nadir_deg)
+        step = max(1, int(round(30.0 / g_c)))                    # ~ the DEM grid (30 m)
+        hg, xs, ys = height_grid(height_fn, win, step)
+        X, Y = np.meshgrid(xs, ys)
+        d = win.px_to_ne(np.column_stack([X.ravel(), Y.ravel()])) - np.asarray(start_ne, float)
+        # the search area is the square start +- radius_m in north and east (the map window is that square + the
+        # footprint), so the height bands cover its corners too
+        inside = (np.max(np.abs(d), axis=1) <= radius_m).reshape(hg.shape)
+        ok = np.isfinite(hg) & (hg >= min_height_m)
+        if smooth_frac > 0:
+            k = max(1, int(round(smooth_frac * fp_m / (step * g_c))))
+            if k > 1:  # average only over places the drone can be above (a nearby hill must not drag heights below 0)
+                v = np.where(ok, hg, 0.0).astype(np.float32)
+                wv = ok.astype(np.float32)
+                hs_ = cv2.blur(v, (k, k)) / np.maximum(cv2.blur(wv, (k, k)), 1e-6)
+                hg = np.where(ok, hs_, hg)
+        iy = np.minimum(((np.arange(win.height) + step / 2) // step).astype(int), len(ys) - 1)
+        ix = np.minimum(((np.arange(win.width) + step / 2) // step).astype(int), len(xs) - 1)
+        # SCALE-AWARE bands: every place may use any band within its plausible height range h*(1 +- unc) (altitude
+        # reading error), bands spaced so the photo edge moves <= ~band_px/2 coarse px between them
+        tpl_px = fp_m / g_c
+        tol = float(np.clip(band_px / tpl_px, 0.01, 0.05))
+        hv = hg[ok & inside]
+        h_ref = float(np.median(hv)) if hv.size else frame.h
+        unc = float(np.clip(2.5 / h_ref + 0.012, 0.02, 0.06))    # ~+-3.5% at 100 m, +-2% above ~300 m
+        bi = {}
+        if temp_shift:       # symmetric shift: bands around h x f(T), the usual +-(unc + tol)
+            bands = scale_bands(hv * np.exp(temp_shift), tol, unc, max_bands, h_ref * np.exp(temp_shift), 0.0, bi)
+        else:
+            bands = scale_bands(hv, tol, unc, max_bands, h_ref, temp_up, bi)
+        lh = np.log(np.maximum(np.where(np.isfinite(hg), hg, 1e-3), 1e-3))
+        bits = np.zeros(hg.shape, np.int32)
+        for b, hb in enumerate(bands):
+            bits |= (band_fit(lh, hb, unc, tol, temp_up, temp_shift) << b).astype(np.int32)
+        bits[~ok] = 0
+        band_bits = bits[iy][:, ix]
+        # pooled fingerprint: fine pixel g_c/K must not be finer than the photo's pixel at the highest band
+        K = max(1, min(int(pool), int(np.floor(g_c * fx / max(float(np.max(bands)), 1e-3) + 1e-6)))) if pool > 1 else 1
+        return win, band_bits, bands, K, tol, unc, bi
+
+    g_c = max(gsd0, (2 * radius_m + fp_m) / max_px)
+    win, band_bits, bands, K, tol, unc, bi = plan(g_c)
+    src = "on_the_fly"
+    if coarse_feat is not None and K == 1:
+        g_pre = coarse_feat.snap(g_c)
+        if g_pre is not None:
+            p = plan(g_pre)
+            if p[3] == 1:                                        # still the plain fingerprint at the ladder pixel
+                g_c, src = g_pre, "precomputed"
+                win, band_bits, bands, K, tol, unc, bi = p
+    if src == "precomputed":
+        R, rv = coarse_feat.window(win, as_tensor=True)
+        t_map = time.perf_counter() - t0                      # plan + crop/warp of the precomputed level
+    elif K > 1:
         R, rv = pooled_map_features(ref_sampler, win, K, pool_sigma)
         t_map = time.perf_counter() - t0        # read + features together (tile by tile)
     else:
@@ -789,7 +826,7 @@ def _coarse_search_bands(frame, ref_sampler, start_ne, radius_m, max_px, rotatio
                 bands_h=[round(float(b), 1) for b in bands], t_total=time.perf_counter() - t0, pool=K,
                 tol=round(tol, 4), unc=round(unc, 4), t_tmpl=t_b - t_a, t_spec=t_c - t_b, t_score=t_d - t_c,
                 n_tmpl=len(tmpl), bands_wanted=bi.get("bands_wanted"), temp_up=round(float(temp_up), 4),
-                temp_shift=round(float(temp_shift), 4))
+                temp_shift=round(float(temp_shift), 4), coarse_src=src)
     return cands, info
 
 
@@ -849,7 +886,7 @@ def _recheck(b, recheck_m, frame_fn, ref_sampler, info, max_off_nadir_deg, rotat
 
 def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, coarse_rotations=AREA_COARSE_ROTATIONS,
                 max_off_nadir_deg=60.0, min_height_m=20.0, max_bands=4, smooth_frac=0.5, band_px=4.0, pool=1,
-                pool_sigma=3.0, height_fn=None, temp_up=0.0, temp_shift=0.0):
+                pool_sigma=3.0, height_fn=None, temp_up=0.0, temp_shift=0.0, coarse_feat=None):
     """Step 1, coarse search. frame_fn(ne) -> Frame flattened with the ground height at map-frame position ne (DEM);
     frame_fn(None) -> Frame with the raw altitude. Returns (candidates, info): max(topk, 2) peaks (so the refusal rule
     always has s1 and s2), in coarse-score order; only the first topk get the precise check (area_fine)."""
@@ -859,7 +896,7 @@ def area_coarse(frame_fn, ref_sampler, start_ne, radius_m, topk=4, max_px=5000, 
     cands, info = coarse_search(F0, ref_sampler, start_ne, radius_m, max_px, tuple(coarse_rotations), max(int(topk), 2),
                                 max_off_nadir_deg=max_off_nadir_deg, height_fn=height_fn, max_bands=max_bands,
                                 min_height_m=min_height_m, smooth_frac=smooth_frac, band_px=band_px, pool=pool,
-                                pool_sigma=pool_sigma, temp_up=temp_up, temp_shift=temp_shift)
+                                pool_sigma=pool_sigma, temp_up=temp_up, temp_shift=temp_shift, coarse_feat=coarse_feat)
     info["_F0"] = F0
     return cands, info
 

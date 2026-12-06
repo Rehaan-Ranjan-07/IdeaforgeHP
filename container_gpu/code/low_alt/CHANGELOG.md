@@ -3,6 +3,124 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## router 1.2.0 (2026-12-05): GPU cache released after every frame
+
+`altitude_router.release_gpu_cache()` runs `torch.cuda.empty_cache()` after each frame (also in B's worker after each request); `GEOLOC_EMPTY_CACHE=0`
+turns it off. Why: memory log on the Orin during a low-altitude run with B resident: 14.3 GB in use of 15.6 GB, 1.2-1.3 GB available (serve process
+3.1 GB resident, B worker 1.5 GB resident, the rest GPU memory shared with the CPU), after two OOM kills. Answers never change. Cost not measured
+(re-allocation on the next frame); the effect on memory is not measured either: read `mem_map.csv` of the next run against the one before.
+
+## router 1.1.0 (2026-12-05): altitude split 500 m -> 750 m
+
+`altitude_router.ALT_SPLIT_M` default 750 (env `GEOLOC_ALT_SPLIT_M` still overrides): the low-altitude pipeline (F'', with B) now answers frames below 750 m, the
+high-altitude one from 750 m. On the 500-frame Pokaran set that moves the frames of 500-750 m (80) from high_alt to low_alt. Not measured yet: F'' on
+those frames in this port (the Drive's own F'' runs scored all 500 frames through D + B, and B's index has the 1280 m level a 750 m frame needs).
+The 500 m switch inside the finalised preprocessing (Restormer / MaDCoW order) is unrelated and unchanged.
+
+## 2.1.1 (2026-12-05): B's worker starts on the first low-altitude frame (lazy), not at load
+
+Why: on the Jetson (Orin 16 GB, shared CPU/GPU memory) two serve runs were OOM-killed (docker events: `oom`, exit 137, 23:25 and 23:49) right after
+high-altitude frames while B's worker was resident (its CUDA context and two whitened tile indexes, about 2 GB of indexes plus the context) next to the
+high-altitude pipeline's on-the-fly coarse features (GPU peaks 3.5-4 GB). B is only used by low-altitude frames.
+- `b.start` in `f2.json` (`GEOLOC_B_START=lazy|eager`, default **lazy**): the first low-altitude frame starts the worker in a background thread (about
+  40 s) and is answered by D alone, as are the frames until B is ready; a run of high-altitude frames never starts it. `eager` starts it in `load()` as in 2.1.0
+  (use it for a low-altitude-only run so B is there from frame 1). `GEOLOC_LOW_B=0` still turns B off. Answers with B ready are unchanged.
+- **Not fixed:** in a mixed run (the real harness) B stays resident after the first low frame, so the OOM risk for the high-altitude frames after it is
+  unchanged. The fixes are precomputed coarse features for high_alt (smaller peak, much faster) and/or a smaller B; neither is done here.
+
+## 2.1.0 (2026-12-05): B's back-end and E0 (F'' complete)
+
+Answers change: frames D does not answer can now be answered by B, and frames where D and B disagree by more than 2 sigma are refused (F'' E0,
+`f2.e0` = `f2_combine.py`). `GEOLOC_LOW_B=0` or `GEOLOC_LOW_MODE=legacy` turns B off (D alone, 2.0.0 behaviour).
+- `third_party/b_backend/`: B's code unchanged (pipeline/, pipelineB/ppt, prep/, A's geoloc, tirpp from `kit/theirs_current`, stubs) and `worker.py` =
+  `p4_shortlist.py` + `p4_b_backend(_opt).py` for one frame in memory: B's two whitened tile indexes, shared top-50 shortlist from D's query
+  embeddings (SAMF-D1 + Config A, both polarities), cheap CFOG order, merge 0.25, whole-frame checks (heading +-12 deg, scale +-12 %), 5 x 5 block
+  evidence test, answer iff sig >= log10(places / (1/3)), budget 8.5 s from the start of the back-end. Separate interpreter because B's package
+  names (`pipeline`, `ppt`, `prep`, `geoloc`) collide with low_alt's vendored ones (the Drive ran D and B in separate environments).
+- `third_party/b_backend/stubs/pandas.py`: the image has no pandas (requirements.txt), B's `build_index.py` / `relief.py` import it at the top for CLI-only paths; the stub makes the import work and any call raise. (First Jetson start of B failed on exactly this.)
+- `b_client.py`: starts the worker before READY, `submit` / `collect(timeout)`. Any failure disables B for the run (D alone).
+- `locate.py`: D's frame (match frame, mask, gsd, offsets) and query embeddings are sent to B right after D's prep + embedding, so B runs while D
+  votes, reranks and matches (`GEOLOC_B_OVERLAP=0`: after D, with the remaining time: budget = min(8.5, left - 4 - 2) s, skipped under 2 s).
+  The reply is collected at the end (waits at most to the per-frame limit). Frames D abandons early (no candidates, time) can still get B's answer.
+- Needs `<preprocess>/low_alt/B/idx_d1` and `idx_cfga` (B's tile indexes; Drive `assets/<site>/B/`). **Not ported: building them from a map in
+  `code/preprocess`** (B's `final_pipeline.py index` + its embedders); without the folder B is off and a log line says so.
+
+Checks (x86, py3.10; `tests/low_alt`): E0 = the rules of `f2_combine.py` (9 cases); client protocol with a fake worker (reply, timeout, stale
+reply dropped, start failure); every module the worker imports is vendored (clean interpreter). **Not checked:** the worker on a real index and map
+(no assets here), any timing, GPU memory with two processes, any score. Two interpreters double the CUDA context and hold B's indexes (about
+1.6 GB each in fp16 per the B code) in GPU memory next to D's models: unmeasured on the 16 GB Orin.
+
+## 2.0.0 (2026-12-05): F'' on D's side (final_low_jet), MaDCoW stays torch-free
+
+MAJOR: answers change on purpose. Source: Drive folder `final_low_jet` (code.tar; `FINAL_AUDIT.md`, `constants_sweep/`). `GEOLOC_LOW_MODE=legacy`
+restores 1.2.0 exactly (frozen R2na_x3 rule, 1-tile NMS, all 10 X3 candidates, constants.json preprocessing chain, paper SAMF);
+`constants.json` and `rule/` are untouched (SHA-256 test). F'' parts, each a number from the Drive code, in `f2.json`:
+
+- Finalised preprocessing (`third_party/final_prep/`, `prep_v2.GEOLOC_PREP_FINAL`): sensor fix -> Restormer -> MaDCoW below 500 m, sensor fix ->
+  MaDCoW -> Restormer above, one DEM block (0.05 px inverse-map tolerance), Wallis for the match frame. **Its MaDCoW is `madcow_np`**
+  (`final_prep/tirpp/madcow.py` is a shim; the delivered torch file is not vendored), so the 1.1.0 torch-free, Jetson-bit-exact MaDCoW is kept.
+  `camera_maps.npz` is taken from `third_party/newprep/thermal` (identical sha256) when models/ holds only the checkpoint.
+- SAMF-D1 replaces the paper's SAMF (`third_party/samf_d1/`, `GEOLOC_SAMF_IMPL=d1`; checkpoint `<models>/samf_d1/D1bestmodel.pth`). The tile
+  banks and whitening must be built with it: `preprocess` passes the setting and records `retrieval.samf` in `map_manifest.json`; `Localizer.load`
+  refuses a mismatch (a 1.x manifest = paper SAMF).
+- NMS reach below 250 m (`f2.nms_reach`): a tile is suppressed only inside a kept tile's CFOG reach (0.25 x tile side, Chebyshev).
+- X3 stops at the first valid fit with >= 30 inliers (pending candidate windows cancelled).
+- Answer rule: D answers iff X3 has a valid geometric fit (replaces the 14-signal logistic rule and the texture file); position = X4 when accepted.
+  `Fix.confidence` is now X3's inlier ratio (not a probability).
+- X4 (`f2.x4_bic`): free-attitude pose from X3's inlier pairs, kept iff it lowers BIC (n2 ln(rms_fixed^2/rms_free^2) > 3 ln n2) and the solver converged;
+  an X4 error keeps X3's position.
+Not ported (stage 3): B's back-end and the E0 combination (three environments, 8.5 s budget; needs a Jetson timing). D answers alone here.
+
+Checks (x86, Python 3.10, numpy 1.26.4, OpenCV 4.10; `tests/low_alt`: 24 passed): X4 identical to the Drive's `x4_pose.py` + `x4_bic.py` on 24 synthetic
+frames (decisions equal, positions to 1e-9); reach NMS equals a reference loop; 1.x constants byte-identical; `prep_v2` FINAL misconfiguration raises.
+The finalised preprocessing run on 2 synthetic raw frames (250 m branch) through `final_prep` + `madcow_np` vs the Drive's torch-MaDCoW folder: same
+valid masks and offsets, tiles differ by <= 0.0054 on a 0-1 range (corr >= 0.999995; x86 is not the bit-exact platform), MaDCoW 0.18 s vs 0.5-0.76 s.
+**Not checked:** a full frame through `Localizer` (no SAMF-D1 / Config A / MINIMA weights here), the Jetson, any score. The Drive README says F'' with this
+preprocessing has not been scored end to end. Known issues carried over unchanged: the DEM is read at the search centre (`final_prep/dem_block.py:179`
+via `anchor`), only active where a DEM tile exists (Pokaran); X3 thresholds (15 / 4 px / 1.3 / 15 deg) are now the whole rule.
+
+## 1.2.0 (2026-12-05): precomputed map ladder for the CFOG rerank (opt-in), uncompressed pyramid, first-frame loads at start-up
+
+Answers with the shipped settings: **unchanged** (`speed.json` `ladder.use = "off"`; the uncompressed pyramid holds the
+same pixels; `compose_box` + `stretch_box` = the old `read_box`). `constants.json` and `rule/` are untouched (byte-identical).
+Why: on the Jetson (4 Dec 2026, average per frame) CFOG took 3.2 s of 16.5 s, worst frame 22.5 s.
+
+- `ladder.py` (new) + `speed.json` (new): map preprocessing resamples the map once onto a ladder of pixel sizes (1-32 m,
+  4 steps per octave) -> `<preprocess>/low_alt/ladder/` (`g<gsd>.grey.npy` uint16 area means, the same composition as
+  `read_box`; from 2 m also `g<gsd>.cfog.npy`, the level's CFOG with one stretch and one normaliser, uint8). Disk per
+  100 km2: grey ~0.7 GB, cfog ~0.8 GB. Built in-process after whitening; a failure is logged, the partial folder removed, and
+  `map_manifest.json` records `ladder: null`.
+- `cfog.Reranker(ladder=, ladder_mode=)`: `grey` = windows cropped from the ladder (read replaced; same stretch and
+  `cfog_t`), `cfog` = precomputed features straight into the NCC. The rerank pixel is rounded up to the ladder level
+  (<= +19 %); windows lie on whole grid pixels and their true centre is used for the refined position (no bias). No level
+  within one step -> the original reads. `read_box` split into `compose_box` + `stretch_box` (same numbers).
+- `locate.py`: ladder memory-mapped in `load()` when `speed.json` `ladder.use` or env `GEOLOC_LOW_LADDER` is `grey` / `cfog`
+  (missing ladder -> log line, original reads); `_preload()` loads the DEM tiles, the nadir / MaDCoW modules and each reader
+  thread's map handles before READY (they used to load on the first frame); `trace["cfog_stats"]` = read / GPU split.
+- `mapprep/q00_pyramid.py`: compression from `GEOLOC_PYR_COMPRESS` (`speed.json` `pyramid_compress`, now `none`).
+- `code/pipeline_low.py` 1.1.0: the frame log line also prints the step seconds and the CFOG read / GPU split + source.
+
+Checks (x86, CPU, synthetic 2 km map; `tests/low_alt`: 9 passed): a ladder crop on the grid equals `compose_box` exactly;
+refine-pass rerank, true centre found and ranked first in every mode: read peak 0.960 / PSR 22.5 / 0.44 m vs grey 0.964 /
+21.6 / 0.33 m (T = 200 m); read 0.951 / 29.1 / 0.62 m vs cfog 0.941 / 27.8 / 0.68 m (T = 280 m). Reader threads all hold
+their map handles after `_preload`. Not checked here (no weights / CUDA on this laptop): full frames.
+
+To do before switching it on: dev-set run with `GEOLOC_LOW_LADDER=grey` (then `cfog`) on the Jetson: answers, the frozen
+rule's inputs (CFOG peak, PSR, margin), and the `cfog read / gpu` split in the log.
+
+## 1.1.0 (2026-12-04): MaDCoW without torch, same answers
+
+`prep_v2` runs MaDCoW (`GEOLOC_PREP_MADCOW=1`, the serve default from `constants.json`) on the new non-vendored
+`low_alt/madcow_np.py` by default; `GEOLOC_PREP_MADCOW_IMPL=torch` selects the vendored `third_party/newprep/tirpp/madcow.py`
+(unchanged). New modules `madcow_np.py`, `lbfgs_np.py`, `torch_numerics.py` are copies of high_alt 7.1.0's
+`image_proc/tirpp/` files with only the imports changed (vendored `tirpp.geometry`, plain `cv2.remap` as the vendored
+madcow.py, relative imports); `tests/high_alt/test_madcow_np.py::test_low_alt_copies_in_sync` keeps them identical.
+
+Answers unchanged on the Jetson: on aarch64 the default numerics reproduce the Jetson torch wheel's float64 arithmetic,
+so the warp's mesh, map_x, map_y and mask are bit-identical to the vendored madcow.py (checked under qemu cortex-a78ae
+with the Dockerfile's wheel: `tests/jetson/madcow_bit_identical.py`; details in high_alt/CHANGELOG.md 7.1.0). The
+optional frame cache key (`GEOLOC_PREP_CACHE`) now includes the implementation, so old cache entries are recomputed.
+
 ## 1.0.0 (2026-12-04): p1_pipeline (aquibvishesh @ 4f7a57d) ported to the Jetson
 
 Source: IdeaforgeHP `p1_pipeline/` on branch `aquibvishesh` @ 4f7a57d ("unified, all altitudes"; here it answers the frames

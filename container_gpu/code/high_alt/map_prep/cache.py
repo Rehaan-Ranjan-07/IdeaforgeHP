@@ -7,6 +7,8 @@ with the same stem raise CacheError). Built once on CPU by prepare.py:
 Use (geo.open_map(paths, cache=True)): verify() re-hashes source and copies and raises CacheError on any mismatch (no silent
 fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (same anti-alias
 rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double averaging, dtype rounding).
+7.2.0: the copies are written UNCOMPRESSED (same pixels, so the same answers; a window read skips the deflate decode, files are
+~1.3-1.5x larger). A 7.0.0 deflate cache still verifies and reads the same pixels.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import numpy as np
 CACHE_VERSION = 1
 LEVELS = (2, 4, 8)
 CACHE_DIR = "map_cache"
+COPY_COMPRESS = None        # 7.2.0: uncompressed copies (None); "deflate" = the v7 / 7.0.0 files
 
 
 class CacheError(RuntimeError):
@@ -98,8 +101,11 @@ def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
         for k in levels:
             prof = ds.profile.copy()
             prof.update(driver="GTiff", width=ds.width // k, height=ds.height // k, transform=ds.transform * ds.transform.scale(k),
-                        tiled=True, blockxsize=512, blockysize=512, compress="deflate", predictor=2, BIGTIFF="IF_SAFER")
-            prof.pop("photometric", None)
+                        tiled=True, blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
+            for key in ("compress", "predictor", "photometric"):
+                prof.pop(key, None)
+            if COPY_COMPRESS:
+                prof.update(compress=COPY_COMPRESS, predictor=2)
             dst[k] = rasterio.open(outs[k], "w", **prof)
             dst[k].colorinterp = ds.colorinterp
         for r0 in range(0, ds.height, strip_rows):

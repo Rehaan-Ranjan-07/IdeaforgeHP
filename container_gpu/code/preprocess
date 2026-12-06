@@ -3,14 +3,17 @@
 
 Runs as /data/code/preprocess, so /data/code is on sys.path. high_alt then low_alt are each run, logged and timed on
 their own; a failure of one does not stop the other, and the script exits non-zero if either failed.
+New in 7.2.0: /data/preprocess/index.json (each pipeline's folder, manifest, status, seconds), written at the end of every run;
+optional memory-mapped speed-ups high_alt/coarse_feat/ and low_alt/ladder/ (a failure there is a WARNING, not a failed pipeline).
 
     /data/map         read-only: released map (GeoTIFFs)
     /data/models      read-only: low_alt/ weights for the low_alt tile embeddings
     /data/preprocess  writable: everything serve needs
 Writes:
-    high_alt/          base copies, hashed map cache, manifest.json
-    low_alt/           pyramid, SAMF / Config A tiles, whitening, map_manifest.json (needs CUDA)
+    high_alt/          base copies, hashed map cache, coarse_feat/, manifest.json
+    low_alt/           pyramid, SAMF / Config A tiles, whitening, ladder/, map_manifest.json (needs CUDA)
     map_files.json     every file in /data/map with its size
+    index.json         (7.2.0) each pipeline's folder, manifest, status and seconds
     preprocess.log     one summary line per pipeline per run, plus the full run log
 Local-test overrides: GEOLOC_MAP_DIR, GEOLOC_PREPROCESS_DIR, GEOLOC_PREPROCESS_LOG, GEOLOC_MODELS_DIR.
 """
@@ -60,7 +63,7 @@ def main():
     # high_alt
     try:
         from high_alt.map_prep import prepare
-        man = prepare.run(MAP, OUT, log=log)
+        man = prepare.run(MAP, OUT, log=log, build_coarse=False)
     except BaseException as e:
         log_failure("high_alt map preprocessing", t0)
         if isinstance(e, KeyboardInterrupt):
@@ -92,6 +95,15 @@ def main():
                    f"({lman['total_bytes'] / 2**30:.2f} GB) in {time.time() - t1:.1f} s [{vs}]\n")
         logf.flush()
 
+    index = {"format": 1, "written": stamp(), "pipelines": {
+        "high_alt": dict(dir="high_alt", manifest="high_alt/manifest.json", status="failed" if "high_alt" in failed else "ok",
+                         seconds=round(t1 - t0, 1), reader="high_alt.map_prep.prepare.ensure_prepared (serve load)"),
+        "low_alt": dict(dir="low_alt", manifest="low_alt/map_manifest.json", status="failed" if "low_alt" in failed else "ok",
+                        seconds=round(time.time() - t1, 1), reader="low_alt.locate.Localizer.load (serve load)")}}
+    tmp = os.path.join(OUT, "index.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(index, f, indent=1)
+    os.replace(tmp, os.path.join(OUT, "index.json"))
     logf.close()
     if failed:
         sys.exit(f"preprocess FAILED for {', '.join(failed)} after {time.time() - t0:.1f} s; see {LOG}")

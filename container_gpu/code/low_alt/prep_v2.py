@@ -14,6 +14,12 @@ Independent switches (env vars):
     GEOLOC_PREP_THERMAL=1          ThermalPrep on the raw frame first (devignette + destripe + Restormer); an
                                    ablation, not a default (rejected as TP1)
     GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
+    GEOLOC_PREP_MADCOW_IMPL=numpy|torch   MaDCoW implementation: numpy (default, low_alt/madcow_np.py, torch-free, same
+                                   results on the Jetson) or torch (vendored tirpp/madcow.py)
+    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0): sensor fix -> Restormer ->
+                                   MaDCoW -> Wallis below 500 m, sensor fix -> MaDCoW -> Restormer above, one DEM block. Needs
+                                   GEOLOC_PREP_WALLIS=match and neither _THERMAL nor _MADCOW; its MaDCoW is low_alt/madcow_np.py
+                                   (final_prep/tirpp/madcow.py is a shim), its DEM gate and anchor are its own (nadir_crop_final)
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -61,17 +67,28 @@ PREP = _env("GEOLOC_PREP", "v1", ("v1", "v2"))
 ON = PREP == "v2"
 THERMAL = _env("GEOLOC_PREP_THERMAL", "0", ("0", "1")) == "1"
 MADCOW = _env("GEOLOC_PREP_MADCOW", "0", ("0", "1")) == "1"
+MADCOW_IMPL = _env("GEOLOC_PREP_MADCOW_IMPL", "numpy", ("numpy", "torch"))
 WALLIS = _env("GEOLOC_PREP_WALLIS", "off", ("off", "match", "both"))
 DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or folder of them; "" = off
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
 DEM_ON = bool(DEM)
+FINAL = os.environ.get("GEOLOC_PREP_FINAL", "")                # folder of the finalised preprocessing (third_party/final_prep); "" = off
 CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # optional on-disk frame cache (see nadir_crop_v2)
 H_FLOOR_M = 10.0         # G2 safety floor: gated height never below this
 
 # Misconfiguration fails loudly rather than silently running the old pipeline or double-applying a step.
-if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON):
-    raise ValueError("GEOLOC_PREP_THERMAL / _MADCOW / _WALLIS / _DEM are set but GEOLOC_PREP is not 'v2': "
+if not ON and (THERMAL or MADCOW or WALLIS != "off" or DEM_ON or "GEOLOC_PREP_MADCOW_IMPL" in os.environ):
+    raise ValueError("GEOLOC_PREP_THERMAL / _MADCOW / _MADCOW_IMPL / _WALLIS / _DEM are set but GEOLOC_PREP is not 'v2': "
                      "they would be silently ignored")
+if ON and not MADCOW and "GEOLOC_PREP_MADCOW_IMPL" in os.environ:
+    raise ValueError("GEOLOC_PREP_MADCOW_IMPL is set but GEOLOC_PREP_MADCOW is not 1: it would be silently ignored")
+if FINAL and not ON:
+    raise ValueError("GEOLOC_PREP_FINAL needs GEOLOC_PREP=v2")
+if FINAL and (THERMAL or MADCOW or WALLIS != "match"):
+    raise ValueError("GEOLOC_PREP_FINAL does the thermal / MaDCoW steps itself: unset GEOLOC_PREP_THERMAL / _MADCOW and set "
+                     "GEOLOC_PREP_WALLIS=match")
+if FINAL and not os.path.exists(os.path.join(FINAL, "main.py")):
+    raise FileNotFoundError(f"GEOLOC_PREP_FINAL={FINAL!r}: no main.py there")
 if DEM_ON and os.environ.get("GEOLOC_AGL") == "1":
     raise ValueError("GEOLOC_PREP_DEM and GEOLOC_AGL (G2) both replace the height: use one")
 if DEM_ON and not os.path.exists(DEM):
@@ -97,14 +114,17 @@ def _nadir():
 
 
 def _tirpp():
-    """tirpp.enhance always; tirpp.madcow (imports torch) only when MaDCoW is on."""
+    """tirpp.enhance always; the MaDCoW module only when MaDCoW is on: low_alt.madcow_np (GEOLOC_PREP_MADCOW_IMPL=numpy,
+    default; uses the vendored tirpp.geometry) or the vendored tirpp.madcow (=torch, imports torch)."""
     if "tirpp" not in _cache:
         if NEWPREP not in sys.path:
             sys.path.append(NEWPREP)          # append: never shadow existing imports
         from tirpp import enhance, geometry
         madcow = None
-        if MADCOW:
+        if MADCOW and MADCOW_IMPL == "torch":
             from tirpp import madcow
+        elif MADCOW:
+            from . import madcow_np as madcow
         _cache["tirpp"] = (enhance, geometry, madcow)
     return _cache["tirpp"]
 
@@ -279,6 +299,98 @@ def _compute(path, meta):
     return tile, valid, geo, tile_m
 
 
+def _final():
+    """The finalised Preprocessor, loaded once (Restormer, camera maps, DEM block)."""
+    if "final" not in _cache:
+        sys.path.insert(0, FINAL)
+        try:
+            from bridge import load                            # the final folder's modules, isolated from D's own ppt / tirpp
+        finally:
+            sys.path.remove(FINAL)
+        ck = os.environ.get("GEOLOC_PREP_THERMAL_CKPT", "")
+        wdir = os.path.dirname(ck) if ck and os.path.exists(os.path.join(os.path.dirname(ck), "camera_maps.npz")) else \
+            os.path.join(FINAL, "weights")
+        if not os.path.exists(os.path.join(wdir, "restormer_thermal_merged.pth")) and os.path.exists(ck):
+            # The Preprocessor wants the checkpoint and camera_maps.npz in one folder; the models folder is read-only and may hold
+            # only the checkpoint. camera_maps.npz is vendored (newprep/thermal, sha256 ebedd7fc..., = the final chain's).
+            import tempfile
+            wdir = tempfile.mkdtemp(prefix="final_prep_weights_")
+            os.symlink(os.path.abspath(ck), os.path.join(wdir, "restormer_thermal_merged.pth"))
+            os.symlink(os.path.join(NEWPREP, "thermal", "camera_maps.npz"), os.path.join(wdir, "camera_maps.npz"))
+        _cache["F"] = F = load(weights_dir=wdir, dem=DEM or None, dem_type=DEM_TYPE)
+        _cache["final"] = F.pp
+    return _cache["final"]
+
+
+def _compute_final(path, meta, centre):
+    """(tile, valid, geo, tile_match) from the finalised preprocessing. meta keeps the ORIGINAL alt (the branch and the
+    DEM gate are the final chain's); centre = search centre (lat, lon), the DEM anchor."""
+    import cv2
+    t_start = time.perf_counter()
+    pp = _final()
+    R_nc_from_ps, Window = _cache["F"].R_nc_from_ps, _cache["F"].Window
+    raw = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise FileNotFoundError(f"cannot read image: {path}")
+    if raw.ndim == 3:
+        raw = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
+    anchor = (float(centre[0]), float(centre[1])) if centre is not None else None
+    hd = pp.dem.heights(dict(meta), anchor)                    # the same call DemBlock.process makes (deterministic)
+    h = max(float(hd["h"]), 1.0)
+    R = R_nc_from_ps(float(meta["yaw"]), float(meta["pitch"]), float(meta["roll"]))
+    d = R[:, 2]
+    if d[2] <= 1e-6:
+        raise RuntimeError("optical axis does not point at the ground")
+    fx, fy = float(meta["cam_fx"]), float(meta["cam_fy"])
+    gsd = h / (0.5 * (fx + fy))                                # nadir.py's native gsd (h / f): D's tile scale as before
+    t = h / d[2]
+    n_c, e_c = t * d[0], t * d[1]                              # principal ray's ground hit (flat, gated height)
+    half = (CROP_PX - 1) / 2.0
+    win = Window(gsd, CROP_PX, CROP_PX, half - e_c / gsd, half + n_c / gsd)
+    o = pp.process(raw, dict(meta), window=win, gsd=gsd, anchor=anchor)
+    valid = np.asarray(o["mask"], bool)
+    if valid.mean() < MIN_VALID:
+        raise RuntimeError(f"nadir tile is {valid.mean():.0%} valid")
+    tile = np.where(valid, o["ortho"], 0).astype(np.float32)
+    tile_m = np.where(valid, o["ortho_wallis"], 0).astype(np.float32) if o["ortho_wallis"] is not None else None
+    now = time.perf_counter()
+    STATS["frames"] += 1
+    STATS["seconds"] += now - t_start
+    if DEM_ON:
+        STATS["dem_frames"] += 1
+        STATS["dem_active"] += int(o["dem_weight"] > 0)
+        STATS["dem_nodata"] += int(hd["dz"] != hd["dz"])
+    geo = dict(offset_n_m=float(n_c), offset_e_m=float(e_c), bearing=0.0,
+               tilt=float(np.degrees(np.arccos(np.clip(R[2, 2], -1, 1)))), footprint_m=float(CROP_PX * gsd), crop_px=CROP_PX,
+               prep_madcow_ok=1, prep_warp_s=float(o["times_ms"].get("madcow", 0)) / 1e3, prep_s=float(now - t_start),
+               prep_branch=o["branch"], dem_w=float(o["dem_weight"]), dem_mode=o["dem_mode"], dem_h=float(o["h"]),
+               dem_dz=float(hd["dz"]) if hd["dz"] == hd["dz"] else float("nan"))
+    return tile, valid, geo, tile_m
+
+
+def nadir_crop_final(path, meta, centre):
+    """Drop-in for q01b.nadir_crop with the finalised preprocessing (GEOLOC_PREP_FINAL); optional disk cache as v2."""
+    if not CACHE:
+        return _compute_final(path, meta, centre)
+    import json
+    stem = os.path.splitext(os.path.basename(path))[0]
+    c = "none" if centre is None else f"{float(centre[0]):.6f}_{float(centre[1]):.6f}"
+    f = os.path.join(CACHE, f"{stem}_final_d{int(DEM_ON)}_a{float(meta['alt']):.3f}_c{c}.npz")
+    if os.path.exists(f):
+        try:
+            z = np.load(f, allow_pickle=False)
+            return (z["tile"], z["valid"], json.loads(str(z["geo"])), z["tile_m"] if "tile_m" in z.files else None)
+        except Exception:                                           # noqa: BLE001  (a half-written entry is just recomputed)
+            pass
+    tile, valid, geo, tile_m = _compute_final(path, meta, centre)
+    os.makedirs(CACHE, exist_ok=True)
+    extra = {} if tile_m is None else {"tile_m": tile_m}
+    tmp = f + ".tmp.npz"
+    np.savez(tmp, tile=tile, valid=valid, geo=json.dumps(geo), **extra)
+    os.replace(tmp, f)
+    return tile, valid, geo, tile_m
+
+
 def nadir_crop_v2(path, meta):
     """Drop-in for q01b.nadir_crop: (tile, valid, geo, tile_match).
 
@@ -289,7 +401,7 @@ def nadir_crop_v2(path, meta):
         return _compute(path, meta)
     import json
     stem = os.path.splitext(os.path.basename(path))[0]
-    sig = f"t{int(THERMAL)}m{int(MADCOW)}w{WALLIS}d{int(DEM_ON)}_h{float(meta['alt']):.3f}"
+    sig = f"t{int(THERMAL)}m{int(MADCOW)}{MADCOW_IMPL[0] if MADCOW else ''}w{WALLIS}d{int(DEM_ON)}_h{float(meta['alt']):.3f}"
     f = os.path.join(CACHE, f"{stem}_{sig}.npz")
     if os.path.exists(f):
         try:
@@ -309,8 +421,14 @@ def nadir_crop_v2(path, meta):
 def summary():
     """End-of-run line: frames processed and MaDCoW fallbacks."""
     n = max(STATS["frames"], 1)
+    if FINAL:
+        s = f"prep_v2 FINAL ({FINAL}): {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame"
+        if DEM_ON:
+            s += f" dem={os.path.basename(DEM)} ({STATS['dem_active']}/{STATS['dem_frames']} frames with w>0)"
+        return s
     s = (f"prep_v2: {STATS['frames']} frames, {STATS['seconds'] / n:.2f} s/frame, "
-         f"thermal={int(THERMAL)} madcow={int(MADCOW)} (fallbacks {STATS['madcow_fallback']}) wallis={WALLIS}")
+         f"thermal={int(THERMAL)} madcow={int(MADCOW)}{f' ({MADCOW_IMPL})' if MADCOW else ''} "
+         f"(fallbacks {STATS['madcow_fallback']}) wallis={WALLIS}")
     if DEM_ON:
         s += (f" dem={os.path.basename(DEM)} ({STATS['dem_active']}/{STATS['dem_frames']} frames with w>0, "
               f"{STATS['dem_nodata']} without a DEM height)")

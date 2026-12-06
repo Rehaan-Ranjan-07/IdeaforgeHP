@@ -6,17 +6,22 @@ Entry points: code/pipeline_low.py (load() once before READY, localize_one() per
 Modules:
     locate.py          per-frame Localizer: prep -> SAMF + Config A retrieval (whitened) -> multi-crop vote ->
                        CFOG rerank -> MINIMA-ELoFTR check (X3) -> frozen R2na_x3 answer rule
+    madcow_np.py, lbfgs_np.py, torch_numerics.py   torch-free MaDCoW for prep_v2 (copies of high_alt/image_proc/tirpp/)
     sat_tiles.py, gpu_prep.py   tile cutting / GPU tile prep for preprocessing
     config.py          folders (/data/... with GEOLOC_*_DIR overrides)
     constants.json, rule/frozen_R2na_x3.json   frozen constants and answer rule
     mapprep/           map preprocessing scripts run by code/preprocess
     third_party/       vendored code, verbatim
+    b_client.py, third_party/b_backend/   2.1.0 B's back-end as a worker process (B's own packages, unchanged) + E0 in f2.py
+    f2.py, f2.json     2.0.0 F'' settings (GEOLOC_LOW_MODE=legacy restores 1.x), reach NMS, X4 pose with BIC accept
+    speed.json         1.2.0 speed settings (pyramid compression, map ladder build / use), apart from the frozen constants
+    ladder.py          1.2.0 precomputed map ladder of the CFOG rerank (built in preprocessing, memory-mapped crops at serve)
 
 Nothing here may import a GPU library at module import time: code/run must reach READY even when a
 heavy dependency is missing, so cv2/torch imports live inside functions.
 """
-__version__ = "1.0.0"
-SOURCE = "p1_pipeline (aquibvishesh @ 4f7a57d)"
+__version__ = "2.1.1"
+SOURCE = "p1_pipeline (aquibvishesh @ 4f7a57d) + F'' (final_low_jet, 5 Dec 2026): D, B back-end, E0"
 
 __all__ = ["camera", "cfog", "config", "io", "multicrop", "prep_v2", "uav_query", "samf_embed", "sat_tiles"]
 
