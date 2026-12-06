@@ -167,6 +167,44 @@ def test_final_prep_has_no_torch_madcow_and_keeps_the_patched_tolerance():
     assert "import torch" not in open(os.path.join(FINAL, "tirpp", "madcow.py")).read()
 
 
+def test_final_prep_order_is_restormer_first_at_every_altitude():
+    """4.0.0: sensor fix -> Restormer -> MaDCoW for every frame (no 500 m switch); madcow_first is the old high branch."""
+    pytest.importorskip("cv2")
+    r = run_py(f"""
+        import sys, types
+        import numpy as np
+        sys.path.insert(0, {FINAL!r})
+        import main
+        def make(order):
+            pp = object.__new__(main.Preprocessor)
+            calls = []
+            mask = np.ones((256, 320), bool)
+            pp.order, pp.high_sensor_fix, pp.wallis = order, True, True
+            pp.prep = types.SimpleNamespace(day_night=lambda x: ("day", 1000.0),
+                                            devignette=lambda x, dn: (calls.append("fix"), x)[1], destripe=lambda x: x,
+                                            restore=lambda x, valid=None: (calls.append("restormer"), x)[1])
+            W = types.SimpleNamespace(mask=mask, prepare=lambda x: None, undistort=lambda x: (calls.append("madcow"), x)[1])
+            pp._warper = lambda meta: W
+            return pp, calls
+        raw = (np.random.RandomState(0).rand(256, 320) * 1000 + 20000).astype(np.uint16)
+        try:
+            main.Preprocessor(weights_dir="/nonexistent", order="auto")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bad order accepted")
+        for alt in (100.0, 499.0, 500.0, 740.0):
+            pp, calls = make("restormer_first")
+            assert pp.pixels(raw, dict(alt=alt))["branch"] == "low" and calls == ["fix", "restormer", "madcow"], (alt, calls)
+        pp, calls = make("madcow_first")
+        assert pp.pixels(raw, dict(alt=100.0))["branch"] == "high" and calls == ["fix", "madcow", "restormer"], calls
+        import inspect
+        assert inspect.signature(main.Preprocessor).parameters["order"].default == "restormer_first"
+        print("ok")
+    """)
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr + r.stdout
+
+
 # ------------------------------------------------------------------------------------------ prep_v2 FINAL checks
 def test_prep_v2_final_needs_wallis_match_and_no_own_madcow():
     base = {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"}
@@ -551,21 +589,16 @@ def test_release_gpu_cache_per_frame(monkeypatch):
     ar.release_gpu_cache()                                                     # torch not loaded: nothing happens
 
 
-# ------------------------------------------------------------------------------- 2.2.0: CLAHE frame (6 Dec package)
-def test_final_prep_clahe_is_on_by_default_and_needs_no_denoise():
+# --------------------------------------------------------------------- 4.0.0: CLAHE removed, D's frames = plain
+def test_final_prep_has_no_clahe():
     src = open(os.path.join(FINAL, "main.py")).read()
-    assert "clahe_after=True, clahe_clip=2.0, clahe_blend=1.0" in src and "ortho_clahe=" in src
-    assert "fill_invalid" not in open(os.path.join(FINAL, "tirpp", "enhance.py")).read()
+    assert "clahe" not in src.lower().replace("no clahe", "")             # no call, argument, output or CLI flag
     r = run_py(f"""
-        import sys
-        import numpy as np
+        import sys, inspect
         sys.path.insert(0, {FINAL!r})
-        from tirpp.enhance import clahe
-        rs = np.random.RandomState(0)
-        x = rs.rand(64, 80).astype(np.float32) * 0.2 + 0.4
-        v = np.ones(x.shape, bool); v[:, :10] = False
-        y, _ = clahe(x, v, clip=2.0, blend=1.0)
-        assert y.shape == x.shape and (y[~v] == 0).all() and y[v].std() > x[v].std()
+        import main
+        p = inspect.signature(main.Preprocessor).parameters
+        assert not any("clahe" in k for k in p), list(p)
         print("ok")
     """)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
@@ -574,16 +607,16 @@ def test_final_prep_clahe_is_on_by_default_and_needs_no_denoise():
 def test_prep_v2_final_frame_values():
     base = {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"}
     ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", base)
-    assert ok.returncode == 0 and ok.stdout.strip() == "clahe", ok.stderr               # default: the CLAHE frame
+    assert ok.returncode == 0 and ok.stdout.strip() == "plain", ok.stderr               # default and only value
     ok = run_py("from low_alt import prep_v2; print(prep_v2.FINAL_FRAME)", dict(base, GEOLOC_PREP_FINAL_FRAME="plain"))
     assert ok.returncode == 0 and ok.stdout.strip() == "plain", ok.stderr
-    r = run_py("import low_alt.prep_v2", dict(base, GEOLOC_PREP_FINAL_FRAME="wallis"))
-    assert r.returncode != 0 and "GEOLOC_PREP_FINAL_FRAME" in r.stderr
+    for bad in ("clahe", "wallis"):
+        r = run_py("import low_alt.prep_v2", dict(base, GEOLOC_PREP_FINAL_FRAME=bad))
+        assert r.returncode != 0 and "GEOLOC_PREP_FINAL_FRAME" in r.stderr, bad
 
 
-@pytest.mark.parametrize("frame", ["clahe", "plain", "missing"])
-def test_prep_v2_final_frame_picks_the_tiles(tmp_path, frame):
-    """clahe: the CLAHE ortho is both the retrieval and the match tile; plain: ortho / Wallis ortho (5 Dec F'')."""
+def test_prep_v2_final_frame_picks_the_tiles(tmp_path):
+    """plain: retrieval = ortho (no Wallis), match = Wallis ortho; an ortho_clahe key, if any, is ignored."""
     pytest.importorskip("cv2")
     img = tmp_path / "f.png"
     r = run_py(f"""
@@ -594,31 +627,18 @@ def test_prep_v2_final_frame_picks_the_tiles(tmp_path, frame):
         class PP:
             dem = types.SimpleNamespace(heights=lambda meta, anchor: dict(h=200.0, dz=float("nan")))
             def process(self, raw, meta, window=None, gsd=None, anchor=None):
-                o = dict(mask=np.ones((320, 320), bool), ortho=np.full((320, 320), 0.1, np.float32),
-                         ortho_wallis=np.full((320, 320), 0.2, np.float32), ortho_clahe=np.full((320, 320), 0.3, np.float32),
-                         branch="low", dem_weight=0.0, dem_mode="flat", h=200.0, times_ms={{}})
-                if {frame!r} == "missing":
-                    o["ortho_clahe"] = None
-                return o
+                return dict(mask=np.ones((320, 320), bool), ortho=np.full((320, 320), 0.1, np.float32),
+                            ortho_wallis=np.full((320, 320), 0.2, np.float32), ortho_clahe=np.full((320, 320), 0.3, np.float32),
+                            branch="low", dem_weight=0.0, dem_mode="flat", h=200.0, times_ms={{}})
         prep_v2._cache["final"] = PP()
         prep_v2._cache["F"] = types.SimpleNamespace(R_nc_from_ps=lambda y, p, r: np.eye(3), Window=lambda *a: a)
         meta = dict(alt=200.0, yaw=0.0, pitch=0.0, roll=0.0, cam_fx=200.0, cam_fy=200.0)
-        try:
-            tile, valid, geo, tile_m = prep_v2._compute_final({str(img)!r}, meta, None)
-        except RuntimeError as e:
-            print("raised", e)
-        else:
-            print(geo["prep_frame"], float(tile.mean()), float(tile_m.mean()), tile is tile_m)
-    """, {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match",
-          "GEOLOC_PREP_FINAL_FRAME": "clahe" if frame == "missing" else frame})
+        tile, valid, geo, tile_m = prep_v2._compute_final({str(img)!r}, meta, None)
+        print(geo["prep_frame"], float(tile.mean()), float(tile_m.mean()))
+    """, {"GEOLOC_PREP": "v2", "GEOLOC_PREP_FINAL": FINAL, "GEOLOC_PREP_WALLIS": "match"})
     assert r.returncode == 0, r.stderr
     out = r.stdout.split()
-    if frame == "clahe":
-        assert out[0] == "clahe" and abs(float(out[1]) - 0.3) < 1e-6 and abs(float(out[2]) - 0.3) < 1e-6 and out[3] == "False"
-    elif frame == "plain":
-        assert out[0] == "plain" and abs(float(out[1]) - 0.1) < 1e-6 and abs(float(out[2]) - 0.2) < 1e-6
-    else:
-        assert out[0] == "raised" and "ortho_clahe" in r.stdout
+    assert out[0] == "plain" and abs(float(out[1]) - 0.1) < 1e-6 and abs(float(out[2]) - 0.2) < 1e-6
 
 
 # ------------------------------------------------------------------------------- 2.2.0: confidence (6 Dec package)

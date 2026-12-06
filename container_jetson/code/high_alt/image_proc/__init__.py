@@ -1,23 +1,23 @@
-"""Preprocess a thermal frame: Restormer -> MaDCoW-rect + Wallis -> CLAHE, or MaDCoW + Wallis -> Restormer -> CLAHE from 500 m.
+"""Preprocess a thermal frame: sensor fix -> MaDCoW-rect + Wallis -> Restormer, then the DEM gate (in the Locator). No CLAHE.
 
 The DEM height gate is listed as a step name only; it changes no pixels.
 
 Steps (comma list; 'none' = original pipeline):
   restormer  thermal_prep.ThermalPrep on the raw 320 x 256 sensor grid: day/night, devignette, destripe, Restormer.
-  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> adaptive Wallis (always, part of the MaDCoW step) -> [Restormer when alt >= 500 m]
-             -> CLAHE (10.0.0; HIGH_ALT_CONTRAST=wallis drops it), then mapped back onto the raw sensor grid
+  madcow     robust normalise 0.1-99.9 % -> MaDCoW-rect warp -> adaptive Wallis (always, part of the MaDCoW step) -> [Restormer],
+             then mapped back onto the raw sensor grid
              with the inverse of its own warp (nadir_invert.invert_map). The pipeline still flattens with the raw camera
              model; MaDCoW only supplies pixel values.
   demgate    not a pixel step: height above ground h = alt - w * dz (map_prep/dem_gate.py), applied by the Locator.
 Output: uint16 on the raw grid when `madcow` ran (0 = no-data), float32 otherwise.
 
-Altitude-switched order (alt_threshold, default 500 m; code_v9_prepalt):
-  alt <  alt_threshold: sensor fix -> Restormer -> MaDCoW + Wallis -> [CLAHE]
-  alt >= alt_threshold: sensor fix -> MaDCoW + Wallis -> Restormer (with the warp's validity mask) -> [CLAHE]
-Both Wallis and CLAHE run: Wallis with MaDCoW, CLAHE last (default, HIGH_ALT_CONTRAST=clahe; 10.0.0, as low_alt 3.0.0).
-This 500 m switch is separate from the router's split (altitude_router.py sends frames from 750 m upwards here).
-Sensor fix = devignette + destripe, always on the raw 320 x 256 grid. With alt_threshold=None or 0 every frame takes
-the old order, as does a frame whose metadata has no usable `alt`.
+Order (`order`, fixed for every frame, user decision 6 Dec; 11.0.0 replaced the 500 m altitude switch):
+  order="madcow_first" (default, high_alt): sensor fix -> MaDCoW + Wallis -> Restormer (with the warp's validity mask)
+                                            -> DEM gate
+  order="restormer_first" (the low_alt order, not used here): sensor fix -> Restormer -> MaDCoW + Wallis
+The order does not depend on the frame's `alt` (a frame without a usable `alt` takes it too).
+No CLAHE (11.0.0, user decision; 9.0.0-10.1.0 ran it last, HIGH_ALT_CONTRAST is gone). Wallis is part of the MaDCoW step.
+Sensor fix = devignette + destripe, always on the raw 320 x 256 grid.
 
 Weights folder: explicit argument, else $HIGH_ALT_WEIGHTS, else /data/models/high_alt/weights, else the repo copy
 (resolve_weights_dir).
@@ -29,11 +29,7 @@ evaluation).
 """
 from __future__ import annotations
 
-__version__ = "10.0.0"
-import os as _os
-CONTRAST = _os.environ.get("HIGH_ALT_CONTRAST", "clahe").strip().lower()   # clahe (default: Wallis with MaDCoW, CLAHE last, 10.0.0) | wallis (Wallis only, 8.0.0)
-if CONTRAST not in ("clahe", "wallis"):
-    raise ValueError(f"HIGH_ALT_CONTRAST={CONTRAST!r}: expected clahe or wallis")
+__version__ = "11.0.0"
 
 import os
 import sys
@@ -51,6 +47,7 @@ STEPS = ("restormer", "madcow", "demgate")
 MADCOW_ENV = "HIGH_ALT_MADCOW"
 MADCOW_IMPLS = ("numpy", "torch")
 DEFAULT_STEPS = "restormer,madcow,demgate"
+ORDERS = ("madcow_first", "restormer_first")
 
 
 def parse_steps(s: str):
@@ -100,9 +97,11 @@ class Preprocessor:
     Weights are resolved only when `restormer` is among the steps.
     """
 
-    def __init__(self, steps=("restormer", "madcow"), weights_dir=None, alt_threshold=500.0, high_sensor_fix=True):
+    def __init__(self, steps=("restormer", "madcow"), weights_dir=None, order="madcow_first", high_sensor_fix=True):
+        if order not in ORDERS:
+            raise ValueError(f"order={order!r}: expected one of {ORDERS}")
         self.steps = tuple(steps)
-        self.alt_threshold = float(alt_threshold) if alt_threshold else None
+        self.order = order
         self.high_sensor_fix = bool(high_sensor_fix)
         self.prep = None
         self.weights_dir = None
@@ -113,13 +112,9 @@ class Preprocessor:
             self.prep = ThermalPrep(str(self.weights_dir / "camera_maps.npz"), str(self.weights_dir / "restormer_thermal_merged.pth"))
 
     def _high(self, meta):
-        """Return True when this frame takes the warp-first order (requires both Restormer and MaDCoW in the steps)."""
-        if self.alt_threshold is None or self.prep is None or "madcow" not in self.steps:
-            return False
-        try:
-            return float(meta["alt"]) >= self.alt_threshold
-        except (KeyError, TypeError, ValueError):
-            return False
+        """Return True when the frame takes the warp-first order: order="madcow_first" with both Restormer and MaDCoW in the
+        steps. The same for every frame (meta is not read)."""
+        return self.order == "madcow_first" and self.prep is not None and "madcow" in self.steps
 
     def __call__(self, raw, meta):
         high = self._high(meta)
@@ -128,7 +123,7 @@ class Preprocessor:
             x, _ = self.prep(raw)
         if "madcow" not in self.steps:
             return x
-        from high_alt.image_proc.tirpp.enhance import adaptive_wallis, clahe, robust_normalize
+        from high_alt.image_proc.tirpp.enhance import adaptive_wallis, robust_normalize
         from high_alt.image_proc.tirpp.geometry import Camera
         if self.madcow_impl == "torch":
             from high_alt.image_proc.tirpp.madcow import MaDCoWWarper
@@ -153,8 +148,6 @@ class Preprocessor:
             mask = W.mask.copy()
             out = np.clip(self.prep.restore(out, valid=mask), 0, 1).astype(np.float32)   # Restormer also cleans up warp artefacts
             out[~mask] = 0
-        if CONTRAST == "clahe":                     # 10.0.0: CLAHE last at every altitude (clip 2.0, 8 x 8, blend 1.0), as low_alt 3.0.0
-            out, _ = clahe(out, W.mask.copy(), clip=2.0, tiles=8, blend=1.0)
         from high_alt.image_proc.map_recover import maps_or_recover      # 8.1.0: DIS fallback when MaDCoW's map is unusable
         mx, my, self.last_map_source = maps_or_recover(getattr(W, "map_x", None), getattr(W, "map_y", None), out, raw, meta, W.mask)
         ix, iy, iv = invert_map(mx, my, raw.shape[1], raw.shape[0])

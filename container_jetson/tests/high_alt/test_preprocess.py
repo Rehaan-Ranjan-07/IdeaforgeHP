@@ -63,14 +63,19 @@ def _synth_raw():
     return (base + rng.normal(0, 15, base.shape)).astype(np.uint16)
 
 
-def test_altitude_switched_order():
+def test_fixed_order_madcow_first():
+    """10.2.0: MaDCoW -> Restormer for every frame, whatever its altitude (no 500 m switch); restormer_first still selectable."""
     raw = _synth_raw()
     cam = dict(cam_fx=202.4, cam_fy=202.3, cam_cx=163.5, cam_cy=121.7, cam_k1=-0.2776, cam_k2=0.0649, cam_k3=0.0, cam_p1=0.00086, cam_p2=-0.00014)
     pre = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS)
-    assert not pre._high(dict(cam, alt=300.0)) and pre._high(dict(cam, alt=500.0)) and not pre._high(cam)
-    low = pre(raw, dict(cam, alt=300.0))
-    old = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS, alt_threshold=None)(raw, dict(cam, alt=300.0))
-    assert np.array_equal(low, old)                                 # below the threshold = the 7.0.0 result
-    high = pre(raw, dict(cam, alt=1000.0))
+    assert pre.order == "madcow_first"
+    assert all(pre._high(m) for m in (dict(cam, alt=150.0), dict(cam, alt=300.0), dict(cam, alt=1000.0), cam))
+    rf = Preprocessor(("restormer", "madcow"), weights_dir=WEIGHTS, order="restormer_first")
+    assert not any(rf._high(m) for m in (dict(cam, alt=300.0), dict(cam, alt=1000.0)))
+    assert not Preprocessor(("madcow",))._high(dict(cam, alt=1000.0))      # no Restormer: MaDCoW alone
+    with pytest.raises(ValueError):
+        Preprocessor(("madcow",), order="auto")
+    high = pre(raw, dict(cam, alt=300.0))
     assert high.shape == raw.shape and high.dtype == np.uint16 and (high > 0).mean() > 0.9
-    assert not np.array_equal(high, low)
+    assert np.array_equal(high, pre(raw, cam))                      # a frame without alt takes the same order
+    assert not np.array_equal(high, rf(raw, dict(cam, alt=300.0)))

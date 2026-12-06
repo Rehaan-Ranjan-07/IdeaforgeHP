@@ -1,11 +1,14 @@
 """Preprocessing: raw 16-bit thermal frame -> clean, orthorectified tile. One entry point.
 
-    altitude <  500 m :  sensor fix -> Restormer -> MaDCoW -> DEM     (denoise on the raw sensor grid first)
-    altitude >= 500 m :  sensor fix -> MaDCoW -> Restormer -> DEM     (warp first, Restormer also cleans the warp)
+    low_alt (default, order="restormer_first"):  sensor fix -> Restormer -> MaDCoW -> DEM   at every altitude
+    order="madcow_first" (the high_alt order):   sensor fix -> MaDCoW -> Restormer -> DEM   (not used by low_alt)
+
+The order is fixed (user decision, 6 Dec); before low_alt 4.0.0 it switched on the frame's altitude at 500 m.
+Wallis is part of the MaDCoW step. No CLAHE (removed in low_alt 4.0.0, user decision; it ran last, on the Wallis frame).
 
 "sensor fix" = devignette + destripe (camera_maps.npz). It always runs on the RAW 320x256 grid, in both branches:
 stripes follow the sensor columns and the vignetting maps are per sensor pixel, so after a warp they are wrong.
-(Pass --high-no-sensor-fix to skip it in the >= 500 m branch.)
+(Pass --high-no-sensor-fix to skip it in the madcow_first order.)
 
 Everything is loaded once: Restormer weights, camera maps, DEM tiles, one MaDCoW warper per camera calibration.
 
@@ -19,7 +22,7 @@ Folder layout (everything sits next to this file):
 
 Command line (a folder of raw frames + their metadata.csv):
     python main.py --images RAW_DIR --meta metadata.csv --out OUT_DIR
-        [--dem dem_tiles/] [--alt-threshold 500] [--device cuda] [--frames a.png b.png] [--save-warped]
+        [--dem dem_tiles/] [--order restormer_first] [--device cuda] [--frames a.png b.png] [--save-warped]
 
 Outputs per frame (OUT_DIR):
     ortho/<name>.png          north-up ortho, 16-bit; real pixels 1..65535, no-data 0   (no Wallis: retrieval tile)
@@ -50,17 +53,20 @@ sys.path.insert(0, str(HERE))
 
 from dem_block import DemBlock                                   # noqa: E402
 from thermal_prep import ThermalPrep                             # noqa: E402
-from tirpp.enhance import adaptive_wallis, clahe, robust_normalize      # noqa: E402
+from tirpp.enhance import adaptive_wallis, robust_normalize     # noqa: E402  (no CLAHE since low_alt 4.0.0)
 from tirpp.geometry import Camera                                # noqa: E402
 from tirpp.madcow import MaDCoWWarper                            # noqa: E402
 from map_recover import maps_or_recover                          # noqa: E402  (DIS fallback when MaDCoW's map is unusable)
 
 SENSOR_HW = (256, 320)
+ORDERS = ("restormer_first", "madcow_first")
 
 
 class Preprocessor:
-    def __init__(self, weights_dir=HERE / "weights", dem=HERE / "dem_tiles", alt_threshold=500.0, device=None,
-                 high_sensor_fix=True, wallis=True, tta=False, dem_type="dsm", clahe_after=True, clahe_clip=2.0, clahe_blend=1.0):
+    def __init__(self, weights_dir=HERE / "weights", dem=HERE / "dem_tiles", order="restormer_first", device=None,
+                 high_sensor_fix=True, wallis=True, tta=False, dem_type="dsm"):
+        if order not in ORDERS:
+            raise ValueError(f"order={order!r}: expected one of {ORDERS}")
         weights_dir = Path(weights_dir)
         ckpt, maps = weights_dir / "restormer_thermal_merged.pth", weights_dir / "camera_maps.npz"
         for f in (ckpt, maps):
@@ -69,10 +75,9 @@ class Preprocessor:
         self.prep = ThermalPrep(str(maps), str(ckpt), device=device, tta=tta)
         self.dem = DemBlock(dem, dem_type=dem_type)
         self.dem_used = not type(self.dem.dem).__name__.startswith("_No")
-        self.thr = float(alt_threshold)
+        self.order = order
         self.high_sensor_fix = high_sensor_fix
         self.wallis = wallis
-        self.clahe_after, self.clahe_clip, self.clahe_blend = clahe_after, clahe_clip, clahe_blend
         self._warpers = {}
 
     # ------------------------------------------------------------------ helpers
@@ -89,7 +94,8 @@ class Preprocessor:
 
     # ------------------------------------------------------------------ one frame
     def pixels(self, raw16, meta):
-        """Steps before the DEM block (sensor fix / Restormer / MaDCoW in the altitude branch's order, then Wallis).
+        """Steps before the DEM block (sensor fix / Restormer / MaDCoW in self.order, then Wallis).
+        branch: "low" = restormer_first, "high" = madcow_first (the log and cache field names are kept).
         Returns dict(branch, alt, day_night, p99_p1_range, imgs=[frame(, wallis)], mask, warper, times, t0, t_last)."""
         raw = np.asarray(raw16).astype(np.float32)
         if raw.ndim == 3:
@@ -97,7 +103,7 @@ class Preprocessor:
         if raw.shape != SENSOR_HW:
             raise ValueError(f"expected the raw {SENSOR_HW[1]}x{SENSOR_HW[0]} sensor frame, got {raw.shape[1]}x{raw.shape[0]}")
         alt = float(meta["alt"])
-        branch = "low" if alt < self.thr else "high"
+        branch = "low" if self.order == "restormer_first" else "high"
         t = {}
         t0 = time.perf_counter()
         dn, rng = self.prep.day_night(raw)
@@ -137,10 +143,6 @@ class Preprocessor:
             else:
                 wal = frame
             imgs.append(wal)
-        if self.clahe_after:   # low_alt 3.0.0: CLAHE last, at all altitudes (low: Restormer -> MaDCoW + Wallis -> CLAHE;
-            #                    high: MaDCoW + Wallis -> Restormer -> CLAHE); extra ortho image
-            cl, _ = clahe(imgs[1] if self.wallis else frame, mask, clip=self.clahe_clip, blend=self.clahe_blend)
-            imgs.append(cl)
         t4 = time.perf_counter(); t["wallis"] = t4 - t3
 
         return dict(branch=branch, alt=alt, dn=dn, rng=rng, imgs=imgs, mask=mask, W=W, t=t, t0=t0, t4=t4, frame=frame, raw=raw)
@@ -156,7 +158,7 @@ class Preprocessor:
         t["total"] = t5 - t0
         return dict(branch=branch, alt=alt, day_night=dn, p99_p1_range=rng,
                     ortho=d["ortho"][0], ortho_wallis=d["ortho"][1] if self.wallis else None,
-                    ortho_clahe=d["ortho"][-1] if self.clahe_after else None, mask=d["mask"],
+                    mask=d["mask"],
                     window=d["window"], h=d["h"], dem_mode=d["mode"], dem_weight=d["w"],
                     warped=frame, warped_mask=mask, map_x=mx, map_y=my, map_source=map_source,
                     times_ms={k: round(v * 1e3, 1) for k, v in t.items()})
@@ -171,38 +173,36 @@ def to_u16(img01, mask):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Altitude-switched preprocessing (Restormer / MaDCoW / DEM).")
+    ap = argparse.ArgumentParser(description="Preprocessing in a fixed order (Restormer / MaDCoW / DEM).")
     ap.add_argument("--images", type=Path, required=True, help="folder of raw 16-bit 320x256 frames")
     ap.add_argument("--meta", type=Path, required=True, help="metadata.csv (filename, alt, yaw, pitch, roll, cam_*, ...)")
     ap.add_argument("--out", type=Path, default=Path("out_preprocess"))
     ap.add_argument("--weights", type=Path, default=HERE / "weights")
     ap.add_argument("--dem", type=Path, default=HERE / "dem_tiles", help="DEM .tif or folder (empty -> flat ground)")
     ap.add_argument("--dem-type", default="dsm", choices=("dsm", "dtm"))
-    ap.add_argument("--alt-threshold", type=float, default=500.0, help="metres; below -> Restormer first")
+    ap.add_argument("--order", default="restormer_first", choices=ORDERS,
+                    help="restormer_first (low_alt, default): Restormer -> MaDCoW -> DEM; madcow_first: MaDCoW -> Restormer -> DEM")
     ap.add_argument("--device", default=None, help="cuda / cpu (default: cuda if available)")
     ap.add_argument("--frames", nargs="*", default=None)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--no-wallis", action="store_true")
-    ap.add_argument("--no-clahe", action="store_true", help="skip CLAHE (default: ON, writes ortho_clahe/; applied after Restormer + MaDCoW)")
-    ap.add_argument("--clahe-clip", type=float, default=2.0)
-    ap.add_argument("--clahe-blend", type=float, default=1.0)
     ap.add_argument("--high-no-sensor-fix", action="store_true",
-                    help="skip devignette/destripe in the >= threshold branch")
+                    help="skip devignette/destripe in the madcow_first order")
     ap.add_argument("--tta", action="store_true", help="Restormer x8 test-time augmentation (slower)")
     ap.add_argument("--save-warped", action="store_true", help="also save the MaDCoW frame and its maps")
     a = ap.parse_args()
 
-    pp = Preprocessor(a.weights, a.dem, a.alt_threshold, a.device, not a.high_no_sensor_fix, not a.no_wallis,
-                      a.tta, a.dem_type, not a.no_clahe, a.clahe_clip, a.clahe_blend)
+    pp = Preprocessor(a.weights, a.dem, a.order, a.device, not a.high_no_sensor_fix, not a.no_wallis,
+                      a.tta, a.dem_type)
     print(f"Restormer on {pp.prep.dev} | DEM: {'tiles from ' + str(a.dem) if pp.dem_used else 'none -> flat ground'} | "
-          f"threshold {pp.thr:.0f} m", flush=True)
+          f"order {pp.order}", flush=True)
     meta = {r["filename"]: r for r in csv.DictReader(open(a.meta))}
     names = a.frames or [n for n in meta if (a.images / n).exists()]
     if a.limit:
         names = names[:a.limit]
     if not names:
         sys.exit("no frame of the metadata file was found in --images")
-    subs = ["ortho", "mask"] + ([] if a.no_wallis else ["ortho_wallis"]) + ([] if a.no_clahe else ["ortho_clahe"]) + (["warped", "maps"] if a.save_warped else [])
+    subs = ["ortho", "mask"] + ([] if a.no_wallis else ["ortho_wallis"]) + (["warped", "maps"] if a.save_warped else [])
     for s in subs:
         (a.out / s).mkdir(parents=True, exist_ok=True)
 
@@ -220,8 +220,6 @@ def main():
         cv2.imwrite(str(a.out / "mask" / f"{stem}.png"), o["mask"].astype(np.uint8) * 255)
         if o["ortho_wallis"] is not None:
             cv2.imwrite(str(a.out / "ortho_wallis" / f"{stem}.png"), to_u16(o["ortho_wallis"], o["mask"]))
-        if o["ortho_clahe"] is not None:
-            cv2.imwrite(str(a.out / "ortho_clahe" / f"{stem}.png"), to_u16(o["ortho_clahe"], o["mask"]))
         if a.save_warped:
             cv2.imwrite(str(a.out / "warped" / f"{stem}.png"), to_u16(o["warped"], o["warped_mask"]))
             np.savez_compressed(a.out / "maps" / f"{stem}.npz", map_x=o["map_x"], map_y=o["map_y"])

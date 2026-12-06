@@ -17,6 +17,13 @@
 - Use in F'' (low_alt 2.2.0, `prep_v2.GEOLOC_PREP_FINAL_FRAME=clahe`, the default): the final image after CLAHE is D's frame for both
   retrieval and matching; B's back-end receives D's match frame, so it sees it too. `GEOLOC_PREP_FINAL_FRAME=plain` = the 5 Dec F''.
 
+## low_alt 4.0.0 (6 Dec 2026): fixed order Restormer -> MaDCoW -> DEM (no 500 m switch), no CLAHE
+- `main.py`: `Preprocessor(..., order="restormer_first", ...)` replaces `alt_threshold=500.0` (CLI `--order` replaces `--alt-threshold`).
+  restormer_first (default) = the old low branch for every frame: sensor fix -> Restormer -> MaDCoW + Wallis -> CLAHE -> DEM.
+  madcow_first = the old high branch. `branch` in the output and the log keeps its values ("low" / "high") and now names the order.
+- `main.py`: CLAHE removed (user decision): no `clahe_after` / `clahe_clip` / `clahe_blend` arguments, no `ortho_clahe` output, no CLI
+  `--no-clahe` / `--clahe-clip` / `--clahe-blend`, no `ortho_clahe/` folder. `tirpp/enhance.py` is unchanged (its `clahe` is unused).
+
 ## low_alt 3.0.0 (6 Dec 2026): Wallis inside the MaDCoW step, CLAHE last (final order)
 - `main.py` `pixels()`: high branch: Wallis right after the MaDCoW warp, before Restormer (MaDCoW + Wallis -> Restormer); low branch unchanged
   (Restormer -> MaDCoW, then Wallis). CLAHE is applied to the Wallis output in both (was: to the plain frame, side by side with Wallis).

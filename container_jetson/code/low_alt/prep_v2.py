@@ -16,15 +16,14 @@ Independent switches (environment variables):
     GEOLOC_PREP_MADCOW=1           MaDCoW "rect" warp (in memory) before the ortho
     GEOLOC_PREP_MADCOW_IMPL=numpy|torch   MaDCoW implementation: numpy (default, low_alt/madcow_np.py, torch-free, same
                                    results on the Jetson) or torch (vendored tirpp/madcow.py)
-    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0; order 3.0.0): sensor fix ->
-                                   Restormer -> MaDCoW + Wallis -> CLAHE below 500 m, sensor fix -> MaDCoW + Wallis -> Restormer ->
-                                   CLAHE from 500 m (its own branch switch, not the router's split), one DEM block. Needs
+    GEOLOC_PREP_FINAL=<folder>     the finalised preprocessing (third_party/final_prep, low_alt 2.0.0; order 4.0.0): sensor fix ->
+                                   Restormer -> MaDCoW + Wallis -> one DEM block, at every altitude, no CLAHE (3.0.0-3.4.0 took
+                                   MaDCoW + Wallis -> Restormer from 500 m and ended with CLAHE). Needs
                                    GEOLOC_PREP_WALLIS=match and neither _THERMAL nor _MADCOW; its MaDCoW is low_alt/madcow_np.py
                                    (final_prep/tirpp/madcow.py is a shim); its DEM gate and anchor are its own (nadir_crop_final)
-    GEOLOC_PREP_FINAL_FRAME=clahe|plain   which output of the finalised preprocessing is D's frame (low_alt 2.2.0). clahe
-                                   (default): the final image after CLAHE (Restormer + MaDCoW + Wallis + CLAHE) is both the
-                                   retrieval tile and the match tile (CFOG / X3 / B); plain: retrieval = `ortho`, match =
-                                   `ortho_wallis` (the frame before CLAHE)
+    GEOLOC_PREP_FINAL_FRAME=plain  D's frames from the finalised preprocessing: retrieval = `ortho` (no Wallis), match
+                                   (CFOG / X3 / B) = `ortho_wallis`. The only value since low_alt 4.0.0 (CLAHE removed; 2.2.0-3.4.0
+                                   defaulted to "clahe", the CLAHE frame for both); any other value is refused
     GEOLOC_PREP_WALLIS=off|match|both
                                    adaptive Wallis contrast. "match": only the frame CFOG / X3 see (retrieval and
                                    vote keep the stretch look SAMF and Config A were trained on); "both": retrieval too
@@ -78,7 +77,7 @@ DEM = os.environ.get("GEOLOC_PREP_DEM", "")                    # GeoTIFF or fold
 DEM_TYPE = _env("GEOLOC_PREP_DEM_TYPE", "dsm", ("dsm", "dtm"))
 DEM_ON = bool(DEM)
 FINAL = os.environ.get("GEOLOC_PREP_FINAL", "")                # Folder of the finalised preprocessing (third_party/final_prep); "" = off.
-FINAL_FRAME = _env("GEOLOC_PREP_FINAL_FRAME", "clahe", ("clahe", "plain"))   # Source: geoloc/prep_v2.py of the 6 Dec package.
+FINAL_FRAME = _env("GEOLOC_PREP_FINAL_FRAME", "plain", ("plain",))   # 4.0.0: CLAHE removed, so "clahe" is refused.
 CACHE = os.environ.get("GEOLOC_PREP_CACHE", "")                # Optional on-disk frame cache (see nadir_crop_v2).
 H_FLOOR_M = 10.0         # Safety floor: the gated height is never below this.
 
@@ -364,14 +363,8 @@ def _compute_final(path, meta, centre):
     valid = np.asarray(o["mask"], bool)
     if valid.mean() < MIN_VALID:
         raise RuntimeError(f"nadir tile is {valid.mean():.0%} valid")
-    if FINAL_FRAME == "clahe":                                 # The final image after CLAHE is the frame everywhere.
-        if o.get("ortho_clahe") is None:
-            raise RuntimeError("GEOLOC_PREP_FINAL_FRAME=clahe but the preprocessing produced no ortho_clahe (clahe_after off?)")
-        tile = np.where(valid, o["ortho_clahe"], 0).astype(np.float32)
-        tile_m = tile.copy()
-    else:
-        tile = np.where(valid, o["ortho"], 0).astype(np.float32)
-        tile_m = np.where(valid, o["ortho_wallis"], 0).astype(np.float32) if o["ortho_wallis"] is not None else None
+    tile = np.where(valid, o["ortho"], 0).astype(np.float32)   # retrieval: no Wallis; match: Wallis (4.0.0: no CLAHE frame)
+    tile_m = np.where(valid, o["ortho_wallis"], 0).astype(np.float32) if o["ortho_wallis"] is not None else None
     now = time.perf_counter()
     STATS["frames"] += 1
     STATS["seconds"] += now - t_start
@@ -394,7 +387,8 @@ def nadir_crop_final(path, meta, centre):
     import json
     stem = os.path.splitext(os.path.basename(path))[0]
     c = "none" if centre is None else f"{float(centre[0]):.6f}_{float(centre[1]):.6f}"
-    f = os.path.join(CACHE, f"{stem}_final_{FINAL_FRAME}_d{int(DEM_ON)}_a{float(meta['alt']):.3f}_c{c}.npz")
+    # 3.5.0: the step order is in the name, so an entry written by the old 500 m switch (no order in its name) is never reused
+    f = os.path.join(CACHE, f"{stem}_final_{FINAL_FRAME}_{_final().order}_d{int(DEM_ON)}_a{float(meta['alt']):.3f}_c{c}.npz")
     if os.path.exists(f):
         try:
             z = np.load(f, allow_pickle=False)

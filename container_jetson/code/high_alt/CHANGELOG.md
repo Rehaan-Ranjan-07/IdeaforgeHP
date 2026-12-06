@@ -3,6 +3,21 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 11.0.0 (2026-12-06): image preprocessing MaDCoW -> Restormer -> DEM for every frame, no CLAHE
+
+MAJOR: answers change on purpose for every frame. `image_proc` 10.0.0 -> 11.0.0; `high_alt` 10.1.0 -> 11.0.0. Two user decisions (6 Dec):
+1. Fixed order: sensor fix -> MaDCoW + Wallis -> Restormer, then the DEM gate (Locator), for every frame. Up to 10.1.0 `image_proc.Preprocessor`
+   took Restormer first below 500 m and for a frame without a usable `alt`.
+   `Preprocessor(steps, weights_dir, order="madcow_first", high_sensor_fix=True)` replaces `alt_threshold=500.0`; `_high()` no longer reads
+   `alt`. `order="restormer_first"` keeps the old low order selectable; an unknown order raises. Frames the router sends here with an `alt`
+   (all >= 750 m) already took MaDCoW first; only a frame without a usable `alt` (router fallback) changes order.
+2. CLAHE removed: the frame after Wallis (and Restormer) is mapped back to the sensor grid with no CLAHE. `HIGH_ALT_CONTRAST` and
+   `image_proc.CONTRAST` are gone (an exported `HIGH_ALT_CONTRAST` is now ignored). `tirpp/enhance.clahe` stays, unused.
+Map preprocessing and FORMAT_VERSION unchanged. Not measured on the dev set or the Jetson.
+Tests: `tests/high_alt/test_preprocess.py::test_fixed_order_madcow_first` (replaces `test_altitude_switched_order`);
+`tests/high_alt/test_no_clahe.py` (replaces `test_clahe.py`): CLAHE never runs, Wallis runs, step order at 150 m and 1400 m (MaDCoW first)
+and with `order="restormer_first"`.
+
 ## 10.1.0 (2026-12-06): map files with the same name in different sub-folders get their own artefacts
 
 `map_prep` 8.1.0, `runner` 7.4.1 (`serve` 7.3.1); `high_alt` 10.0.0 -> 10.1.0. **Answers unchanged** for a flat map folder (the file names
