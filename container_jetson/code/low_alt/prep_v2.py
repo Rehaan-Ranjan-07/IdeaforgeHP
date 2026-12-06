@@ -316,6 +316,9 @@ def _final():
             import tempfile
             wdir = tempfile.mkdtemp(prefix="final_prep_weights_")
             os.symlink(os.path.abspath(ck), os.path.join(wdir, "restormer_thermal_merged.pth"))
+            cj = os.path.splitext(os.path.abspath(ck))[0] + ".json"
+            if os.path.exists(cj):                                  # pruned checkpoint with its widths in a side file
+                os.symlink(cj, os.path.join(wdir, "restormer_thermal_merged.json"))
             os.symlink(os.path.join(NEWPREP, "thermal", "camera_maps.npz"), os.path.join(wdir, "camera_maps.npz"))
         _cache["F"] = F = load(weights_dir=wdir, dem=DEM or None, dem_type=DEM_TYPE)
         _cache["final"] = F.pp

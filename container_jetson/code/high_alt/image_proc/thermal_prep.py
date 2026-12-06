@@ -34,12 +34,9 @@ class ThermalPrep:
         self.net, self.dev = None, device
         if restormer_ckpt:
             import torch
-            from high_alt.image_proc.restormer_arch import Restormer
+            from high_alt.image_proc.restormer_arch import load_restormer
             self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
-            ck = torch.load(restormer_ckpt, map_location="cpu", weights_only=True)
-            self.net = Restormer(1, 1)
-            self.net.load_state_dict(ck.get("params", ck))
-            self.net = self.net.to(self.dev).eval()
+            self.net = load_restormer(restormer_ckpt, weights_only=True).to(self.dev).eval()   # original or pruned (widths in the checkpoint)
 
     # ------------------------------------------------------------------ checks
     def _check_sensor_grid(self, x, step):
