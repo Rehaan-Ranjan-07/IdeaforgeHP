@@ -293,9 +293,9 @@ class Localizer:
         self._b_state = "ready" if b is not None else "off"
 
     def _b_client(self):
-        """B's client if it is ready, else None (never blocks). Lazy start (2.1.1, `b.start` in f2.json / GEOLOC_B_START): the worker
-        is started in the background by the first LOW-altitude frame, so a run of high-altitude frames never loads it (its two tile
-        indexes and CUDA context cost memory the high-altitude pipeline needs). Until it is ready, frames are answered by D alone."""
+        """B's client if it is ready, else None (never blocks). Default since 3.3.0: eager start (`b.start` in f2.json), the worker is
+        already up from load(). Lazy start (2.1.1, GEOLOC_B_START=lazy): the worker is started in the background by the first
+        LOW-altitude frame, so a run of high-altitude frames never loads it; until it is ready, frames are answered by D alone."""
         b = getattr(self, "b", None)
         if b is not None:
             return None if b.dead else b

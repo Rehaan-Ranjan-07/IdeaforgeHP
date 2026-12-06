@@ -3,6 +3,23 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.3.0 (2026-12-06): B's worker starts eagerly, before READY
+
+`f2.json` `b.start` lazy -> **eager** (user decision): `Localizer.load()` starts B's worker (`_b_boot`), so it is ready before READY instead of being
+started in the background by the first low-altitude frame. `GEOLOC_B_START=lazy` restores 2.1.1's lazy start.
+Why: with the lazy start, frames that arrive while B is still loading are answered by D alone, and a worker that starts during a frame competes with
+D's per-frame GPU memory. Eager start does the loading in the untimed start-up.
+Answers: change only where the lazy start left B out (the frames before B was ready, or every frame when B failed to start); with B up from the start
+every low frame gets B's reply. Start-up: +10 s (Orin Nano: READY after 63 s instead of 53 s; limit 10 min).
+**Memory: needs the Orin NX 16 GB.** Measured on the Orin Nano 8 GB (main 351a7c2, 50 Pokaran frames < 750 m, whole-map assets):
+- lazy (3.2.0): B's worker failed to start with CUDA out of memory (D already resident), so all 50 frames were D alone: accuracy 0.854, 1 frame lost
+  to a cuFFT error.
+- eager: B's worker started (7 s, per-frame circle reads), but then B replied `status=error` (CUDA out of memory) on every frame it logged (7 of 7),
+  and D failed with a CUDA / NVML out-of-memory error on 5 of 22 and 3 of 10 frames (two runs, both stopped early); system memory peaked at 7.1 of
+  7.6 GB with 1.9 GB in swap (serve ~4-5 GB RSS + B's worker ~1.5-2 GB, plus GPU memory).
+On the NX (~13 GB available) that demand (~9 GB) fits. **Not yet run on an NX**: check there that no frame logs a CUDA / NVML error and that B replies
+`ok`. B's worker is now resident even when every frame goes to high_alt (~1.5-2 GB), memory high_alt shares.
+
 ## 3.2.0 (2026-12-06): tiles only up to 1810 m (D and B), since low_alt only answers frames below 750 m
 
 The router sends frames at >= 750 m to high_alt, so low_alt never needs the 2560 m and 3620 m tiles. Both tilings now stop at 1810 m:

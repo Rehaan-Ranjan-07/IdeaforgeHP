@@ -324,19 +324,41 @@ def test_vendored_b_backend_imports_are_complete():
     assert set(eval(r.stdout.split("ok", 1)[1].strip())) <= {"cv2", "cython_runtime", "numpy", "torch", "torchgen", "typing_extensions"}, r.stdout
 
 
-# ------------------------------------------------------------------------------------- lazy B start (2.1.1)
+# ------------------------------------------------------------------------------------- B start: eager by default (3.3.0), lazy (2.1.1) on request
+def test_b_start_defaults_to_eager_and_lazy_stays_selectable(monkeypatch):
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+    assert F2.settings()["b"]["start"] == "eager"                              # 3.3.0: B's worker starts in load(), before READY
+    monkeypatch.setenv("GEOLOC_B_START", "lazy")
+    assert F2.settings()["b"]["start"] == "lazy"
+    monkeypatch.setenv("GEOLOC_B_START", "soon")
+    with pytest.raises(ValueError):
+        F2.settings()
+
+
+def test_b_eager_start_runs_in_load_before_ready(monkeypatch):
+    pytest.importorskip("cv2")
+    from low_alt.locate import Localizer
+    monkeypatch.delenv("GEOLOC_B_START", raising=False)
+
+    class FakeClient:
+        dead = False
+
+    started = []
+    monkeypatch.setattr(Localizer, "_start_b", lambda self, *a: started.append(1) or FakeClient())
+    loc = Localizer.__new__(Localizer)
+    f2 = F2.settings()
+    loc.b, loc._b_args, loc._b_state = None, (None, None, f2), "idle"
+    if loc._b_state == "idle" and f2["b"].get("start", "lazy") == "eager":   # the end of Localizer.load()
+        loc._b_boot()
+    assert started == [1] and loc._b_state == "ready"
+    assert isinstance(loc._b_client(), FakeClient) and started == [1]          # the first low frame gets B at once, no second worker
+
+
 def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
     import time
     pytest.importorskip("cv2")
     from low_alt.locate import Localizer
-    monkeypatch.delenv("GEOLOC_B_START", raising=False)
-    assert F2.settings()["b"]["start"] == "lazy"
-    monkeypatch.setenv("GEOLOC_B_START", "eager")
-    assert F2.settings()["b"]["start"] == "eager"
-    monkeypatch.setenv("GEOLOC_B_START", "soon")
-    with pytest.raises(ValueError):
-        F2.settings()
-    monkeypatch.delenv("GEOLOC_B_START")
+    monkeypatch.setenv("GEOLOC_B_START", "lazy")
 
     started = []
 
@@ -351,6 +373,7 @@ def test_b_starts_lazily_in_the_background_on_the_first_low_frame(monkeypatch):
     monkeypatch.setattr(Localizer, "_start_b", fake_start)
     loc = Localizer.__new__(Localizer)
     loc.b, loc._b_args, loc._b_state = None, (None, None, F2.settings()), "idle"
+    assert loc._b_args[2]["b"]["start"] == "lazy"
     time.sleep(0.2)
     assert not started and loc.b is None                                       # a run of high-altitude frames never calls _b_client
     t0 = time.monotonic()
