@@ -1,7 +1,7 @@
 # Jetson submission checklist (team 5624)
 
 What the end-term evaluation expects inside the Jetson submission, and the rule behind each item. Written against
-origin/main `2cfd6fe` (high_alt 10.0.0, low_alt 3.4.0) and the end-term team kit (`EXPORTED_FROM bf4dc0c`).
+origin/main `72e0209` (high_alt 10.1.0, low_alt 3.4.0) and the end-term team kit (`EXPORTED_FROM bf4dc0c`).
 
 Sources, cited as:
 - **SPEC** = kit `interface/SPEC.md` v3, by section. The SPEC wins over the tools and over the guidelines wherever they disagree (SPEC preamble).
@@ -158,8 +158,8 @@ on it, and freeze again (SPEC 4, SPEC 5).
 3. **30 s is not a hard stop in high_alt** (`runner/serve.py:92`, checked between stages): a slow frame answers late (no_match,
    counted 30 s); above 60 s the container restarts (start-up again), and three in a row end the run.
 4. **Memory headroom on the NX** (lowest 920 MB available in p7) with B's worker starting inside a frame (3.4.0, not run on the NX).
-5. **Current versions not re-run on the target**: the NX runs used high_alt 8.0.0 / low_alt 2.1.1; main is high_alt 10.0.0 /
-   low_alt 3.4.0 (answers changed on purpose in 9.x/10.0, 3.x).
+5. **Current versions not re-run on the target**: the NX runs used high_alt 8.0.0 / low_alt 2.1.1; main is high_alt 10.1.0 /
+   low_alt 3.4.0 (answers changed on purpose in 9.x/10.0, 3.x; 10.1.0 changes no answer for a flat map folder).
 6. **Storage**: the duplicate Restormer (92 MB) and the legacy `samf_best_model.pth` (356 MB) inflate the second tie-breaker.
 7. **DEM is region-specific**: the shipped tiles cover Pokhran (N26-N27, E071); the evaluation map needs its own tiles in `models/dem/`
    before the final freeze, or both pipelines run without the DEM gate.
