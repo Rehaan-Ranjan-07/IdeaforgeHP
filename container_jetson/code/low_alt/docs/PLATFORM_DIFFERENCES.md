@@ -1,7 +1,7 @@
 # PLATFORM_DIFFERENCES.md
 
 Both platforms (Jetson Orin NX 16 GB at 15 W, and the x86_64 GPU server) run the SAME `code/` and the SAME `models/`: the same models, thresholds and
-decision logic. Status 1 Dec 2026: only the x86_64 Windows development machine has run it; nothing has run on aarch64 / JetPack yet.
+decision logic. Status 1 Dec 2026: only the x86_64 development machine has run it; nothing has run on aarch64 / JetPack yet.
 
 | # | Difference | Platform | Why | Effect on answers |
 |---|---|---|---|---|

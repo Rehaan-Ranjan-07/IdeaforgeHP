@@ -9,7 +9,7 @@ factor = tile m/px / satellite m/px. All our tiles (0.5-1.8 m/px) are coarser th
 Shrinking (factor <= 1) uses INTER_AREA only; --upsampler bicubic skips TAD.
 
 The image is scaled about its centre, so the centre stays on the same ground point.
-TAD runs on the GPU when the installed torch has CUDA (RTX 4050: ~0.3 s/frame vs
+TAD runs on the GPU when the installed torch has CUDA (~0.3 s/frame vs
 ~8.6 s/frame on CPU); a pass that runs out of GPU memory falls back to the CPU.
 """
 import sys

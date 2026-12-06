@@ -15,7 +15,7 @@ log at `/data/preprocess/preprocess.log`. It sees the MAP only: no test frame ex
 This is the training-on-the-map step the organisers allow: PCA whitening is the only thing learned from the map. No network, no manual step.
 
 ## Expected run time and output size
-NOT YET MEASURED for the whole-map mode. What we have, measured on the development laptop (RTX 4050 6 GB), newD1 map (41.6 GB, four scenes):
+NOT YET MEASURED for the whole-map mode. What we have, measured on the development machine, newD1 map (41.6 GB, four scenes):
 * the previous (frame-pruned) preparation of the newD1 banks plus queries and whitening took about 2.4 h elapsed;
 * its output was 8.8 GB: pyramid 5.8 GB, SAMF tiles 2.2 GB, Config A tiles 0.6 GB, whitening 0.24 GB.
 Whole-map output will be larger than the pruned one by the ratio of map area to the area around the frames. TO DO: run `code/preprocess` on the newD1 map and write both numbers here, then again on the organisers' server specification once published (4 December).
