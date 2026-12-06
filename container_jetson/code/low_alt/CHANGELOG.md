@@ -3,6 +3,17 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `low_alt/__init__.py`.
 
+## 3.0.1 (2026-12-06): B's Config A loads DINOv2 from the local hub folder, no network
+
+B's `pipeline/embedders.py` `_build_lora_dinov2` called `torch.hub.load("facebookresearch/dinov2", "dinov2_vitb14", trust_repo=True)`. In that form
+torch.hub (`_parse_repo_info`) opens `https://github.com/facebookresearch/dinov2/tree/main/` on every call (B's worker start, B's index build) and only
+falls back to the cache when there is no connection; it also writes `TORCH_HOME/hub/trusted_list`. Now it loads `<TORCH_HOME>/hub/facebookresearch_dinov2_main`
+with `source="local"`, exactly as D's `configa_dinov2_embed.py` already did (FileNotFoundError if the folder is missing). Same repo files and weights
+(`hub/checkpoints`), so the same model: answers unchanged. 2.4.1's scratch TORCH_HOME with a `trusted_list` (`b_index.writable_torch_home`, used by the build
+and `b_client`) is removed: local loading reads nothing it needs and writes nothing, so the read-only `/data/models` works as is.
+Test: `tests/low_alt/test_assets.py::test_b_config_a_loads_dinov2_from_the_local_hub_folder_without_network` (network calls raise, hub folder read-only);
+it fails on the old code with `network access: https://github.com/facebookresearch/dinov2/tree/main/`.
+
 ## 3.0.0 (2026-12-06): final preprocessing order: Wallis inside the MaDCoW step, CLAHE last, at all altitudes
 
 MAJOR: answers change on purpose for every frame. Final order (user decision, 6 Dec), in `third_party/final_prep/main.py`:

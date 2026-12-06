@@ -52,28 +52,10 @@ def pipe_config(models, i1, i2, radius_m=5000.0, budget_s=8.5):
                 restormer_ckpt=os.path.join(models, "thermal", "restormer_thermal_merged.pth"), wallis=True, budget_after_prep=True)
 
 
-def writable_torch_home(torch_home):
-    """B's Config A calls torch.hub.load("facebookresearch/dinov2", trust_repo=True), which writes <TORCH_HOME>/hub/trusted_list; /data/models
-    is read-only, so that raised OSError (build and B's worker). A scratch TORCH_HOME whose hub/ links to the models' hub/ entries plus a
-    trusted_list holding the one owner this repo is loaded from. Returns its path (torch_home itself when it has no hub/)."""
-    src = os.path.join(torch_home, "hub")
-    if not os.path.isdir(src):
-        return torch_home
-    dst = os.path.join(config.SCRATCH, "low_alt_torch_home")
-    os.makedirs(os.path.join(dst, "hub"), exist_ok=True)
-    for name in os.listdir(src):
-        link = os.path.join(dst, "hub", name)
-        if name != "trusted_list" and not os.path.lexists(link):
-            os.symlink(os.path.join(src, name), link)
-    with open(os.path.join(dst, "hub", "trusted_list"), "w") as fh:
-        fh.write("facebookresearch\n")
-    return dst
-
-
 def _env(models):
     """B's interpreter: only B's folders and stubs on the path (no faiss / pandas / googledrivedownloader in the image), offline."""
     e = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith("GEOLOC_PREP")}
-    e.update(PYTHONPATH=os.path.join(B_HOME, "stubs"), TORCH_HOME=writable_torch_home(os.path.join(models, "torch")), PYTHONUNBUFFERED="1",
+    e.update(PYTHONPATH=os.path.join(B_HOME, "stubs"), TORCH_HOME=os.path.join(models, "torch"), PYTHONUNBUFFERED="1",
              PYTHONUTF8="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     return e
 

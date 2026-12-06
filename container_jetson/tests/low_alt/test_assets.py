@@ -149,19 +149,30 @@ def test_run_serve_stops_without_ready_when_no_pipeline_loads(tmp_path):
     assert r.returncode == 1 and "READY" not in r.stdout and "no pipeline could load" in r.stderr, (r.stdout, r.stderr)
 
 
-def test_writable_torch_home_links_hub_and_trusts_dinov2(tmp_path, monkeypatch):
-    from low_alt import b_index, config
-    th = tmp_path / "torch"
-    (th / "hub" / "checkpoints").mkdir(parents=True)
-    (th / "hub" / "facebookresearch_dinov2_main").mkdir()
-    monkeypatch.setattr(config, "SCRATCH", str(tmp_path / "scratch"))
-    os.chmod(th / "hub", 0o555)                                  # read-only, as /data/models
+def test_b_config_a_loads_dinov2_from_the_local_hub_folder_without_network(tmp_path):
+    """low_alt 3.0.1: B's Config A must not reach github.com (torch.hub's "owner/repo" form does) nor write TORCH_HOME (read-only)."""
+    hub = tmp_path / "torch" / "hub" / "facebookresearch_dinov2_main"
+    hub.mkdir(parents=True)
+    (hub / "hubconf.py").write_text(
+        "import torch.nn as nn\n"
+        "class _Attn(nn.Module):\n    def __init__(self):\n        super().__init__(); self.qkv = nn.Linear(4, 12); self.proj = nn.Linear(4, 4)\n"
+        "class _Blk(nn.Module):\n    def __init__(self):\n        super().__init__(); self.attn = _Attn()\n"
+        "class _M(nn.Module):\n    def __init__(self):\n        super().__init__(); self.blocks = nn.ModuleList([_Blk() for _ in range(12)])\n"
+        "def dinov2_vitb14(**k):\n    return _M()\n")
+    os.chmod(tmp_path / "torch" / "hub", 0o555)
     try:
-        out = b_index.writable_torch_home(str(th))
-        assert out != str(th)
-        assert sorted(os.listdir(os.path.join(out, "hub"))) == ["checkpoints", "facebookresearch_dinov2_main", "trusted_list"]
-        assert open(os.path.join(out, "hub", "trusted_list")).read().strip() == "facebookresearch"
-        assert b_index.writable_torch_home(str(th)) == out        # idempotent
-        assert b_index.writable_torch_home(str(tmp_path / "nohub")) == str(tmp_path / "nohub")
+        r = _run(f"""
+            import sys, types, urllib.request, torch.hub
+            def no_net(*a, **k):
+                raise AssertionError("network access: " + repr(a[:1]))
+            urllib.request.urlopen = torch.hub.urlopen = no_net
+            sys.modules["peft"] = types.SimpleNamespace(LoraConfig=lambda **k: k, get_peft_model=lambda m, cfg: m)
+            sys.path.insert(0, {os.path.join(os.path.abspath(CODE), 'low_alt', 'third_party', 'b_backend', 'samf_cfog')!r})
+            from pipeline import embedders
+            m = embedders._build_lora_dinov2("cpu")
+            print("ok", type(m).__name__)
+        """, dict(TORCH_HOME=str(tmp_path / "torch")))
     finally:
-        os.chmod(th / "hub", 0o755)
+        os.chmod(tmp_path / "torch" / "hub", 0o755)
+    assert r.returncode == 0 and "ok _M" in r.stdout, (r.stdout, r.stderr[-2000:])
+    assert sorted(os.listdir(tmp_path / "torch" / "hub")) == ["facebookresearch_dinov2_main"]       # nothing written (no trusted_list)

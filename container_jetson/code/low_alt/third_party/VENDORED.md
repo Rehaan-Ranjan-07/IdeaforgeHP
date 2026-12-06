@@ -74,5 +74,7 @@ low_alt 3.0.0: `main.py` final order, Wallis inside the MaDCoW step and CLAHE la
 2.4.0 adds, byte-identical: `samf_cfog/SAMF-work/` (the D1 model code `pipeline/embedder.py` loads, whole folder),
 `samf_cfog/models/dinov2-base/config.json`, and `samf_cfog/scripts/final_pipeline.py` (= `kit/theirs_current/scripts/final_pipeline.py`;
 from this place its `CODE` resolves to `samf_cfog/`). `low_alt/b_index.py` runs them from `code/preprocess`.
+3.0.1: `samf_cfog/pipeline/embedders.py` `_build_lora_dinov2` loads DINOv2 from `<TORCH_HOME>/hub/facebookresearch_dinov2_main` with `source="local"`
+instead of `torch.hub.load("facebookresearch/dinov2", ...)`, which contacts github.com (the only change to `samf_cfog/`; see CHANGELOG 3.0.1).
 2.5.0 adds `circle_index.py` (ours, not vendored: the per-frame circle export and `CircleIndex`); `worker.py` builds its indexes with
-`circle_index.make_index`. `samf_cfog/` is unchanged.
+`circle_index.make_index`. `samf_cfog/` unchanged by 2.5.0.
