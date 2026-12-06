@@ -7,8 +7,8 @@ two things before a run, and nothing else:
    downloads them from the public AWS bucket (no login) into `container_jetson/models/dem/` (the default `--dem-dir`). That
    is the folder `runner/serve.py find_dem` reads (`/data/models/dem`); without it serve runs without the DEM gate. The
    evaluation is offline, so run this before the freeze.
-2. **Map cache**: the pipeline's own cache (`high_alt.map_prep.cache`: x2/x4/x8, uncompressed, SHA-256 manifest, cache
-   version 1) in `<map folder>/map_cache/`. A map finer than 0.56 m (Cartosat-3 0.28 m) is first averaged down with
+2. **Map cache**: the pipeline's own cache (`high_alt.map_prep.cache`: x2..x16, uncompressed, SHA-256 manifest, cache
+   version 2) in `<map folder>/map_cache/`. A map finer than 0.56 m (Cartosat-3 0.28 m) is first averaged down with
    `high_alt.map_prep.prepare.base_copy` into `<map folder>/ppt_derived/`. For host-side checks and x86 runs against
    the map folder. In the container, `code/preprocess` builds the cache that serve actually loads (under
    `/data/preprocess/high_alt/`). It skips `map_cache/` and `ppt_derived/` when it looks for maps.
@@ -30,8 +30,8 @@ not followed), and the cache is written next to it.
 
 ## Changes from v11
 - **Cache**: v11's `map_cache.py` writes cache version 2 (x2..x16, for `code_v10/v11_maplevels`). This pipeline
-  (`map_prep/cache.py`, `CACHE_VERSION = 1`) refuses that with `CacheError`, so the tool imports the pipeline's
-  `high_alt.map_prep.cache` from `../../code` instead. v11's `map_cache.py` is not shipped.
+  (`map_prep/cache.py`, `CACHE_VERSION = 2` since high_alt 9.1.0, the same levels x2..x16) writes the same
+  levels; the tool imports the pipeline's `high_alt.map_prep.cache` from `../../code`. v11's `map_cache.py` is not shipped.
 - **Base copy**: v11's own copy of the averaging is replaced by `prepare.base_copy`. Same k x k area average, but the
   pixel size comes from `geo.pixel_size_m`, which is in metres for lat/lon maps too; v11 used `abs(transform.a)`. It is
   written to `.part.tif` and renamed at the end.

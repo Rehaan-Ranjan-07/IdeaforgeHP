@@ -4,7 +4,9 @@ Version 7.3.0 (2026-12-06)
 7.3.0: setting `confidence` (OFF by default; HIGH_ALT_CONF=1 turns it on): the final_highalt v2 confidence of an answer,
 P(within 2 PS sigma) = clip(tile_cons, 0.02, 0.99), capped at 0.5 for a fallback candidate (runner/confidence.py,
 high_alt/CONFIDENCE.md). Off: the 7.2.0 value. Answers and refusals never change: only the number after `match`.
-7.2.0: setting coarse_precomputed, ON by default (precomputed coarse map features, loaded and SHA-256 verified in load();
+7.4.0: frame_time_limit_s 30.0 (was 25.0); coarse_precomputed OFF by default (features computed per frame; serve loads no
+coarse_feat/ and logs no warning; HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}' for a dev run).
+7.2.0: setting coarse_precomputed (ON by default until 7.4.0) (precomputed coarse map features, loaded and SHA-256 verified in load();
 without them in the preprocess output serve logs a WARNING and computes the features on the fly);
 the per-frame log line also gives the time split of the Locator (map read, map features, coarse, fine, height sweep, tile
 vote) and where the coarse map features came from (coarse_src).
@@ -92,10 +94,10 @@ SETTINGS (the one place; = code_v7_fast/run_tile.sh with FAST=all and every othe
     fallback_thr / fallback_min_score / fallback_gate   None / 0.10 / 5/9   run_frame defaults (bars used by cand_fallback)
     coarse_temp_max      25.0             run_frame default (code_v7_fast: coarse bands allow +3.9 % barometric error)
     coarse_centre_temp   None             run_frame default (off)
-    frame_time_limit_s   25.0             --frame-time-limit default (the protocol allows 30 s per row)
+    frame_time_limit_s   30.0             9.1.0: 30 s, the protocol's limit per row (was 25.0, run_frame's default); checked between stages
     trace                False            run_tile.sh writes --trace; it only adds a JSON log column (never an answer),
                                           so serve leaves it off
-    coarse_precomputed   True             7.2.0: the coarse search crops the precomputed map features
+    coarse_precomputed   False            7.2.0 (OFF again since 7.4.0: the coarse map features are computed per frame): the coarse search crops the precomputed map features
                                           (<preprocess>/high_alt/coarse_feat/, map_prep/coarse_feat.py) instead of reading
                                           the +-5 km map window and computing its features every frame. Orin Nano, 50 dev
                                           frames >= 500 m: -0.89 s per frame, answers move by a median of 0.5 m (max 5.9 m),
@@ -154,9 +156,9 @@ SETTINGS = dict(
     fallback_gate=5 / 9,
     coarse_temp_max=25.0,
     coarse_centre_temp=None,
-    frame_time_limit_s=25.0,
+    frame_time_limit_s=30.0,
     trace=False,
-    coarse_precomputed=True,
+    coarse_precomputed=False,
     confidence=False,
 )
 

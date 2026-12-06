@@ -4,4 +4,4 @@
 
 Target: Python 3.10, torch 2.8.0, numpy 1.26.4, OpenCV 4.10.0.84, scipy 1.15.3.
 """
-__version__ = "7.3.0"
+__version__ = "7.4.0"

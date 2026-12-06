@@ -2,26 +2,29 @@
 
 Cache folder: <map dir>/map_cache/ (default) or the root set by set_cache_root() (one flat folder for all maps; two maps
 with the same stem raise CacheError). Built once on CPU by prepare.py:
-    <stem>.x2.tif, .x4.tif, .x8.tif   exact k x k area averages (same dtype, rounded; nodata left out of the mean, like GDAL "average")
+    <stem>.x2.tif ... .x16.tif        (k = LEVELS = 2, 4, 8, 10, 12, 14, 16) exact k x k area averages (same dtype, rounded; nodata left out of the mean, like GDAL "average")
     <stem>.cache.json                 SHA-256 + size + pixel size of the source, shrink settings, CACHE_VERSION, SHA-256 + size of each copy
 Use (geo.open_map(paths, cache=True)): verify() re-hashes source and copies and raises CacheError on any mismatch (no silent
 fallback); each window is read from the coarsest copy whose pixel x 1.25 is still <= the window's pixel (same anti-alias
 rule as geo.OrthoRaster.sample_window). Results differ slightly from a full-resolution read (double averaging, dtype rounding).
 7.2.0: the copies are written UNCOMPRESSED (same pixels, so the same answers; a window read skips the deflate decode, files are
 ~1.3-1.5x larger). A 7.0.0 deflate cache still verifies and reads the same pixels.
+8.0.0 (CACHE_VERSION 2): levels x10 / x12 / x14 / x16 added (5.6 / 6.7 / 7.8 / 9.0 m at 0.56 m) for flights up to 3000 m, as
+code_v11_prepalt_maplevels. A version 1 cache (x2 / x4 / x8) no longer verifies: rebuild it with code/preprocess.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
 
 import numpy as np
 
-CACHE_VERSION = 1
-LEVELS = (2, 4, 8)
+CACHE_VERSION = 2          # 8.0.0: levels below; a version 1 cache (x2/x4/x8) is refused by verify() and must be rebuilt
+LEVELS = (2, 4, 8, 10, 12, 14, 16)
 CACHE_DIR = "map_cache"
 COPY_COMPRESS = None        # 7.2.0: uncompressed copies (None); "deflate" = the v7 / 7.0.0 files
 
@@ -65,7 +68,7 @@ def paths_for(map_path):
         other = _ROOT_STEMS.setdefault(p.stem, key)
         if other != key:
             raise CacheError(f"two map files share the stem {p.stem!r} ({other} and {p}): their caches would share "
-                             f"the files {p.stem}.x2/.x4/.x8.tif in {d}; rename one of them")
+                             f"the files {p.stem}.x2 ... .x16.tif in {d}; rename one of them")
     return d, d / f"{p.stem}.cache.json", {k: d / f"{p.stem}.x{k}.tif" for k in LEVELS}
 
 
@@ -90,8 +93,8 @@ def build(map_path, levels=LEVELS, strip_rows=1024, log=print):
     d, man_path, outs = paths_for(src)
     d.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
-    big = max(levels)
-    strip_rows = max(big, strip_rows // big * big)          # every strip holds whole cells of every level
+    cell = math.lcm(*levels)                                # 1680 for 2..16: a multiple of every level, not only the largest
+    strip_rows = max(cell, strip_rows // cell * cell)       # every strip holds whole cells of every level
     with rasterio.open(src) as ds:
         info = dict(width=ds.width, height=ds.height, count=ds.count, dtype=ds.dtypes[0], res=pixel_size_m(ds),
                     nodata=ds.nodata, crs=str(ds.crs))

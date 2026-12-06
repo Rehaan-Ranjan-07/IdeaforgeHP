@@ -40,7 +40,7 @@ def test_build_writes_exact_means_and_verifies(smooth_map):
     assert np.abs(x2[20:120, :200].astype(float) - blk).max() <= 0.5          # rounded exact mean
     assert (x2[:20] == 0).all()                                                # nodata stays nodata
     lv = cache.verify(p, log=lambda *_: None)
-    assert [round(r, 2) for r, _ in lv] == [4.0, 2.0, 1.0] and man["levels"]["8"]["factor"] == 8
+    assert [round(r, 2) for r, _ in lv] == [8.0, 7.0, 6.0, 5.0, 4.0, 2.0, 1.0] and man["levels"]["8"]["factor"] == 8   # x2..x16 at 0.5 m
 
 
 def test_verify_refuses_a_changed_map_or_copy(smooth_map):

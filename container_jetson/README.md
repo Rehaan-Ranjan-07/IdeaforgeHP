@@ -58,8 +58,8 @@ Platform: JetPack 6.x / L4T R36.4, Ubuntu 22.04, Python 3.10, CUDA 12.6, cuDNN 9
   `GEOLOC_PREPROCESS_LOG`.
 - Router: `GEOLOC_ALT_SPLIT_M` (metres), `GEOLOC_ALT_FALLBACK` (`high` / `low` for a missing altitude).
 - High-altitude pipeline: `HIGH_ALT_WEIGHTS` (weights folder), `HIGH_ALT_WARMUP` (`auto` / `0` / `1`),
-  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning; `'{"coarse_precomputed": false}'`
-  switches the precomputed coarse features off).
+  `PPT_DEVICE=cpu` (force CPU), `HIGH_ALT_SETTINGS_JSON` (CPU equivalence tests only; logged as a warning; `'{"coarse_precomputed": true}'`
+  switches the precomputed coarse features on; they are off by default since high_alt 9.1.0).
 - Low-altitude pipeline: folders as above (`<models>/low_alt`, `<preprocess>/low_alt`), `GEOLOC_WARMUP=0` (skip its warm-up),
   `GEOLOC_LOW_LADDER` (`off` / `grey` / `cfog`: the CFOG rerank's map ladder; default from `low_alt/speed.json`, `off`).
 - `GDAL_CACHEMAX` (MB, default 512 set by `code/run`).

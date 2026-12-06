@@ -137,7 +137,7 @@ def test_prepare_run_builds_and_serve_loads_coarse_features(tmp_path):
     shutil.move(path, mdir / "map.tif")
     pre = tmp_path / "pre"
     man = prepare.run(mdir, pre, log=lambda *_: None, build_coarse=True)       # off by default since 8bffa59
-    assert man["format_version"] == 2 and man["coarse_feat"]["path"] == "high_alt/coarse_feat"
+    assert man["format_version"] == 3 and man["coarse_feat"]["path"] == "high_alt/coarse_feat"
     res = prepare.load_manifest(pre, mdir)
     assert res["coarse_feat"] == str((pre / "high_alt" / "coarse_feat").absolute())
     cf = coarse_feat.CoarseFeatures.load(res["coarse_feat"], log=lambda *_: None)

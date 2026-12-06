@@ -2,7 +2,7 @@
 """map_preprocessing (from final_highalt map_preprocessing_v11): DEM tiles and map cache for a satellite map. Host-side tool,
 needs the internet for the DEM; NOT part of code/ (the evaluation runs offline; serve reads the DEM from <models>/dem).
 
-  1  MAP CACHE   the container pipeline's own cache (high_alt.map_prep.cache: x2 / x4 / x8, uncompressed, SHA-256 manifest,
+  1  MAP CACHE   the container pipeline's own cache (high_alt.map_prep.cache: x2 .. x16, uncompressed, SHA-256 manifest,
                  cache version 1) in <map folder>/map_cache/, so it is exactly the cache the pipeline verifies. A map finer
                  than --base-res (organisers' Cartosat-3 0.28 m) is first averaged down to 0.56 m with
                  high_alt.map_prep.prepare.base_copy (<map folder>/ppt_derived/<stem>.base.tif). A valid cache is only
@@ -178,7 +178,7 @@ def map_cache_for(path):
             man.unlink(missing_ok=True)
     import rasterio
     with rasterio.open(p) as ds:
-        need = ds.width * ds.height * ds.count * np.dtype(ds.dtypes[0]).itemsize * 0.40       # x2/x4/x8 uncompressed ~ 0.33 of the map
+        need = ds.width * ds.height * ds.count * np.dtype(ds.dtypes[0]).itemsize * 0.40       # x2..x16 uncompressed ~ 0.35 of the map
     free = shutil.disk_usage(p.parent).free
     if free < need:
         raise Fail(f"not enough free disk space in {p.parent} for the cache of {p.name}: about {need / 1e9:.1f} GB needed, "

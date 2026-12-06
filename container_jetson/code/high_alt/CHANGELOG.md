@@ -3,6 +3,18 @@
 One entry per version: what changed, whether answers changed, and how that was checked.
 Versioning rules: `high_alt/__init__.py`.
 
+## 9.1.0 (2026-12-06): map cache x2..x16, coarse map features per frame, 30 s frame limit
+
+`map_prep` 8.0.0, `runner` 7.4.0; `high_alt` 9.0.0 -> 9.1.0 (on top of 9.0.0's CLAHE -> Wallis chain, untouched). **Answers change** (different map windows and coarse features); high_alt was not re-scored on a dev set when this entry was written.
+- `map_prep/cache.py`: `LEVELS = (2, 4, 8, 10, 12, 14, 16)`, `CACHE_VERSION = 2` (code_v11_prepalt_maplevels' cache; x10..x16 = 5.6..9.0 m at 0.56 m, for
+  windows of flights up to 3000 m). The build strip is the lcm of the levels (1680 rows), not the largest level, so every strip holds whole cells of every level.
+  `map_prep.FORMAT_VERSION` 2 -> 3: a /data/preprocess made by 7.x (x2/x4/x8) is refused at serve start ("run code/preprocess"); rerun `code/preprocess`.
+- `runner/serve.py`: `coarse_precomputed` is **False** by default again, so the coarse search computes the map features per frame (reads the +-5 km window,
+  `cfog_torch`). `coarse_feat/` is neither loaded nor required (preprocess already builds it only with `build_coarse=True`, default False).
+  `HIGH_ALT_SETTINGS_JSON='{"coarse_precomputed": true}'` brings back 7.2.0's behaviour for a dev run.
+- `runner/serve.py`: `frame_time_limit_s` 25.0 -> 30.0 (the protocol's limit per row; the Locator checks it between stages, so a frame can still end later than 30 s).
+  `Locator`'s own default stays 25.0.
+
 ## 9.0.0 (2026-12-06): CLAHE is its own step before Wallis (Wallis runs again), CLAHE still ON by default
 
 MAJOR: answers change on purpose for every frame (the versioning rule in `high_alt/__init__.py`). `image_proc` 9.0.0; `high_alt` 8.1.0 -> 9.0.0.
